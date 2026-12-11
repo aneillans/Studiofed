@@ -1,0 +1,62 @@
+name: Publish Client
+run-name: Publish @studiofed/client ${{ github.ref_name }}
+
+# Publishes src/Studiofed.Client to npmjs.com as @studiofed/client when a client-v* tag is pushed
+# (for example client-v0.2.0, matching "version" in its package.json). Needs the NPM_TOKEN secret:
+# an npm automation token that can publish to the @studiofed scope.
+
+on:
+  push:
+    tags: ['client-v*']
+
+permissions:
+  contents: read
+
+concurrency: publish-client
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm provenance, when the repository is public
+    defaults:
+      run:
+        shell: bash
+        working-directory: src/Studiofed.Client
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+          cache: npm
+          cache-dependency-path: src/Studiofed.Client/package-lock.json
+
+      - name: Check the tag matches package.json
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "client-v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} doesn't match package.json version ${version} (expected client-v${version})."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check, build and test
+        run: npm run typecheck && npm test
+
+      # npm only records provenance for builds from public repositories.
+      - name: Publish
+        run: npm publish --access public ${{ github.event.repository.private && ' ' || '--provenance' }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

@@ -1,0 +1,86 @@
+using Studiofed.Web.Services;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Studiofed.Web.Tests;
+
+public sealed class MediaRenditionServiceTests
+{
+    private const string Original = "2026/01/01/abc.jpg";
+
+    [Theory]
+    [InlineData(1, 480)]
+    [InlineData(480, 480)]
+    [InlineData(481, 960)]
+    [InlineData(1600, 1600)]
+    [InlineData(99999, 2400)]
+    public void SnapWidth_RoundsUpToASupportedWidth(int requested, int expected)
+    {
+        Assert.Equal(expected, MediaRenditionService.SnapWidth(requested));
+    }
+
+    [Fact]
+    public async Task Open_ServesStoredRendition_WithoutRendering()
+    {
+        var (service, storage, processor) = Build();
+        storage.Objects[MediaRenditionService.KeyFor(Original, 960)] = ("stored"u8.ToArray(), "image/webp");
+
+        using var media = await service.OpenAsync(Original, 960);
+
+        Assert.Equal("stored", await ReadText(media!));
+        Assert.Empty(processor.RenderedWidths);
+    }
+
+    [Fact]
+    public async Task Open_RendersStoresAndServes_WhenMissing()
+    {
+        var (service, storage, processor) = Build();
+        storage.Objects[Original] = ([1, 2, 3], "image/jpeg");
+
+        using var media = await service.OpenAsync(Original, 960);
+
+        Assert.Equal("rendition:960", await ReadText(media!));
+        Assert.Equal("image/webp", media!.ContentType);
+        Assert.StartsWith("\"", media.ETag);
+        Assert.Equal([960], processor.RenderedWidths);
+        Assert.Equal("image/webp", storage.Objects["2026/01/01/abc.jpg.w960.webp"].ContentType);
+    }
+
+    [Fact]
+    public async Task Open_ReturnsNull_WhenOriginalMissing_OrNotAnImage()
+    {
+        var (missing, _, _) = Build();
+        Assert.Null(await missing.OpenAsync(Original, 480));
+
+        var (undecodable, storage, _) = Build(new FakeImageProcessor { Undecodable = true });
+        storage.Objects[Original] = ("<svg/>"u8.ToArray(), "image/svg+xml");
+        Assert.Null(await undecodable.OpenAsync(Original, 480));
+        Assert.Empty(storage.Writes);
+    }
+
+    [Fact]
+    public async Task CreateAll_RendersOnlyMissingWidths_ReadingTheOriginalOnce()
+    {
+        var (service, storage, processor) = Build();
+        storage.Objects[Original] = ([1, 2, 3], "image/jpeg");
+        storage.Objects[MediaRenditionService.KeyFor(Original, 480)] = ("old"u8.ToArray(), "image/webp");
+
+        await service.CreateAllAsync(Original);
+
+        Assert.Equal([960, 1600, 2400], processor.RenderedWidths);
+        Assert.Single(storage.Reads, key => key == Original);
+        Assert.Equal("old", System.Text.Encoding.UTF8.GetString(storage.Objects[MediaRenditionService.KeyFor(Original, 480)].Content));
+    }
+
+    private static (MediaRenditionService, InMemoryMediaStorage, FakeImageProcessor) Build(FakeImageProcessor? processor = null)
+    {
+        var storage = new InMemoryMediaStorage();
+        processor ??= new FakeImageProcessor();
+        return (new MediaRenditionService(storage, processor, NullLogger<MediaRenditionService>.Instance), storage, processor);
+    }
+
+    private static async Task<string> ReadText(MediaObject media)
+    {
+        using var reader = new StreamReader(media.Content);
+        return await reader.ReadToEndAsync();
+    }
+}

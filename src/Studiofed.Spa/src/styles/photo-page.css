@@ -1,0 +1,72 @@
+/* Photo page: the owner's "appreciated by" list, opened from the appreciation count. */
+
+.photo-likes__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.photo-likes__toggle:hover {
+  color: var(--fg);
+}
+
+.photo-likes__toggle svg {
+  width: 14px;
+  height: 14px;
+  transform: rotate(90deg);
+  transition: transform 0.18s var(--ease);
+}
+
+.photo-likes__toggle[aria-expanded='true'] svg {
+  transform: rotate(-90deg);
+}
+
+.photo-likers {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+/* Comments, under the image details. The row layout (.comment, .comment-form) is in app.css. */
+
+.comment-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.comment-list .comment + .comment {
+  border-top: 1px solid var(--border);
+}
+
+.comment__body .author-link {
+  color: var(--fg);
+}
+
+.comment__text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.comment__foot a,
+.comment__foot button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.comment__foot a:hover {
+  color: var(--fg);
+}
+
+.comment__foot .comment__danger {
+  color: var(--danger);
+}

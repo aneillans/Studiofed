@@ -1,0 +1,159 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: src/Studiofed.Web/Dockerfile
+    image: studiofed-api:dev
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=studiofed;Username=studiofed;Password=${POSTGRES_PASSWORD:-studiofed}
+      S3__Endpoint: rustfs:9000
+      S3__AccessKey: ${RUSTFS_ACCESS_KEY:-studiofed}
+      S3__SecretKey: ${RUSTFS_SECRET_KEY:-studiofed-secret}
+      S3__Bucket: images
+      S3__UseSsl: "false"
+      S3__ForcePathStyle: "true"
+      Ops__ApiToken: ${ADMIN_API_TOKEN:-change-me}
+      Registration__Mode: ${REGISTRATION_MODE:-Open}
+      Registration__Invites: ${REGISTRATION_INVITES:-Everyone}
+      Auth__MinPasswordLength: ${AUTH_MIN_PASSWORD_LENGTH:-12}
+      Auth__ExposePasswordResetTokenInResponse: "false"
+      Federation__DefaultAdminUsername: admin
+      # Lets this instance federate with others on the same machine (private addresses, plain http).
+      Federation__AllowLocalNetwork: "true"
+      ReplayProtection__RedisConnectionString: valkey:6379
+      ReplayProtection__KeyPrefix: "studiofed:replay:"
+      # OpenTelemetry (see README, Observability). Empty endpoints leave a signal off.
+      Telemetry__ServiceName: ${OTEL_SERVICE_NAME:-studiofed-api}
+      Telemetry__Otlp__Endpoint: ${OTEL_ENDPOINT:-}
+      Telemetry__Otlp__Protocol: ${OTEL_PROTOCOL:-grpc}
+      Telemetry__Otlp__Headers: ${OTEL_HEADERS:-}
+      Telemetry__Traces__Endpoint: ${OTEL_TRACES_ENDPOINT:-}
+      Telemetry__Metrics__Endpoint: ${OTEL_METRICS_ENDPOINT:-}
+      Telemetry__Logs__Endpoint: ${OTEL_LOGS_ENDPOINT:-}
+      Telemetry__TraceSampleRatio: ${OTEL_TRACE_SAMPLE_RATIO:-1}
+      Telemetry__Browser__Enabled: ${OTEL_BROWSER_ENABLED:-false}
+      Telemetry__Browser__Endpoint: ${OTEL_BROWSER_ENDPOINT:-}
+      Telemetry__Browser__SampleRatio: ${OTEL_BROWSER_SAMPLE_RATIO:-1}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rustfs:
+        condition: service_started
+      valkey:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8080/api/health/live || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+
+  spa:
+    build:
+      context: .
+      dockerfile: src/Studiofed.Spa/Dockerfile
+    image: studiofed-frontend:dev
+    environment:
+      API_BASE_URL: ${API_BASE_URL:-/api}
+    depends_on:
+      - web
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    ports:
+      - "3000:80"
+
+  user-bootstrap:
+    image: curlimages/curl:8.14.1
+    environment:
+      OPS_TOKEN: ${ADMIN_API_TOKEN:-change-me}
+      BOOTSTRAP_USERNAME: ${BOOTSTRAP_USERNAME:-devuser}
+      BOOTSTRAP_EMAIL: ${BOOTSTRAP_EMAIL:-devuser@localhost}
+      BOOTSTRAP_PASSWORD: ${BOOTSTRAP_PASSWORD:-dev-password-change-me}
+      BOOTSTRAP_DISPLAY_NAME: ${BOOTSTRAP_DISPLAY_NAME:-Dev User}
+      BOOTSTRAP_SUMMARY: ${BOOTSTRAP_SUMMARY:-Local development test user}
+      BOOTSTRAP_IS_ADMIN: ${BOOTSTRAP_IS_ADMIN:-true}
+      BOOTSTRAP_AUTO_APPROVE_FOLLOWS: ${BOOTSTRAP_AUTO_APPROVE_FOLLOWS:-false}
+    depends_on:
+      web:
+        condition: service_started
+    restart: "no"
+    command:
+      - sh
+      - -ec
+      - |
+        for i in $$(seq 1 60); do
+          if curl -fsS http://web:8080/nodeinfo/2.0 > /dev/null; then
+            break
+          fi
+          sleep 2
+        done
+
+        payload=$$(printf '{"username":"%s","displayName":"%s","summary":"%s","isAdmin":%s,"autoApproveFollows":%s,"email":"%s","password":"%s"}' \
+          "$$BOOTSTRAP_USERNAME" "$$BOOTSTRAP_DISPLAY_NAME" "$$BOOTSTRAP_SUMMARY" "$$BOOTSTRAP_IS_ADMIN" "$$BOOTSTRAP_AUTO_APPROVE_FOLLOWS" "$$BOOTSTRAP_EMAIL" "$$BOOTSTRAP_PASSWORD")
+
+        status=$$(curl -sS -o /tmp/bootstrap-response.json -w "%{http_code}" \
+          -H "Content-Type: application/json" \
+          -H "X-Ops-Token: $$OPS_TOKEN" \
+          -d "$$payload" \
+          http://web:8080/api/ops/users)
+
+        if [ "$$status" = "201" ] || [ "$$status" = "409" ]; then
+          echo "Bootstrap user ensured (status=$$status)."
+          exit 0
+        fi
+
+        echo "Bootstrap failed with status=$$status"
+        cat /tmp/bootstrap-response.json
+        exit 1
+
+  postgres:
+    image: docker.io/pgautoupgrade/pgautoupgrade:latest
+    environment:
+      POSTGRES_DB: studiofed
+      POSTGRES_USER: studiofed
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-studiofed}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U studiofed -d studiofed"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  rustfs:
+    image: docker.io/rustfs/rustfs:latest
+    command: server /data
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-studiofed}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-studiofed-secret}
+      RUSTFS_CONSOLE_ENABLE: "true"
+    volumes:
+      - rustfs_data:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+
+  valkey:
+    image: docker.io/valkey/valkey:8-alpine
+    command: valkey-server --save 60 1 --loglevel warning
+    volumes:
+      - valkey_data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  postgres_data:
+  rustfs_data:
+  valkey_data:
+
+

@@ -1,0 +1,128 @@
+/* Home page: hero, recent work, what's different, call to action and footer. */
+
+.index-wrap { padding: 0 clamp(20px, 5vw, 64px) 80px; }
+.index-hero {
+  display: grid;
+  grid-template-columns: 1.05fr 0.95fr;
+  gap: clamp(28px, 4vw, 64px);
+  align-items: center;
+  padding: clamp(40px, 6vw, 88px) 0 clamp(36px, 4vw, 60px);
+  border-bottom: 1px solid var(--border);
+}
+.index-hero__eyebrow {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 22px;
+}
+.index-hero h1 {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: clamp(46px, 6vw, 84px);
+  line-height: 0.98;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+  margin-bottom: 22px;
+}
+.index-hero h1 em { font-style: italic; color: var(--accent); }
+.index-hero p {
+  color: var(--muted);
+  font-size: clamp(16px, 1.4vw, 18px);
+  line-height: 1.6;
+  max-width: 52ch;
+  margin-bottom: 30px;
+}
+.index-hero__cta { display: flex; flex-wrap: wrap; gap: 12px; }
+.index-collage {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-auto-rows: 92px;
+  gap: 12px;
+}
+.index-collage .photo { width: 100%; height: 100%; border-radius: var(--radius); }
+.c1 { grid-column: 1 / 3; grid-row: 1 / 3; }
+.c2 { grid-column: 3; grid-row: 1 / 3; }
+.c3 { grid-column: 1; grid-row: 3 / 5; }
+.c4 { grid-column: 2 / 4; grid-row: 3 / 5; }
+
+/* Recent work: a justified strip of the newest public posts, each as wide as its proportions allow at one height. */
+.index-section { padding: clamp(40px, 5vw, 64px) 0 0; }
+.index-section__head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 20px; margin-bottom: 22px;
+}
+.index-section__head h2 {
+  font-family: var(--font-display); font-weight: 400;
+  font-size: clamp(28px, 3vw, 40px); letter-spacing: -0.01em;
+}
+.index-section__more {
+  display: inline-flex; align-items: center; gap: 6px;
+  color: var(--muted); font-size: 14px;
+}
+.index-section__more:hover { color: var(--fg); }
+.index-section__more svg { width: 16px; height: 16px; }
+.recent-strip {
+  display: flex; flex-wrap: wrap; gap: 10px;
+  max-height: calc(2 * var(--recent-row) + 10px); overflow: hidden;
+  --recent-row: clamp(160px, 18vw, 240px);
+}
+/* Fills the last row's leftover space so its photos keep their height. */
+.recent-strip::after { content: ''; flex: 999 1 0; }
+.recent-tile {
+  position: relative; display: block; height: var(--recent-row);
+  border-radius: var(--radius); overflow: hidden; background: var(--surface);
+}
+.recent-tile img, .recent-tile video { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .4s var(--ease); }
+.recent-tile:hover img, .recent-tile:hover video { transform: scale(1.03); }
+.recent-tile__by {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  padding: 22px 12px 10px; font-size: 13px; color: #fff;
+  background: linear-gradient(transparent, rgb(0 0 0 / 0.6));
+  opacity: 0; transition: opacity .2s var(--ease);
+}
+.recent-tile:hover .recent-tile__by, .recent-tile:focus-visible .recent-tile__by { opacity: 1; }
+.recent-empty {
+  border: 1px dashed var(--border-strong); border-radius: var(--radius-lg);
+  padding: 36px; color: var(--muted); text-align: center;
+}
+.recent-empty a { color: var(--accent); }
+
+/* What's different: plain text columns, no stand-in imagery. */
+.index-points {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: clamp(20px, 3vw, 44px);
+  margin-top: clamp(48px, 6vw, 80px); padding-top: clamp(32px, 4vw, 48px);
+  border-top: 1px solid var(--border);
+}
+.index-point svg { width: 22px; height: 22px; color: var(--accent); margin-bottom: 14px; }
+.index-point h3 { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; margin-bottom: 8px; }
+.index-point p { color: var(--muted); font-size: 14px; line-height: 1.6; max-width: 38ch; }
+.index-point code { font-family: var(--font-mono); font-size: 13px; color: var(--fg); }
+
+/* Closing call to action, depending on whether the visitor is signed in. */
+.index-cta {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 20px 32px;
+  margin-top: clamp(48px, 6vw, 80px); padding: clamp(24px, 3vw, 36px) clamp(24px, 3vw, 40px);
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+}
+.index-cta h2 { font-family: var(--font-display); font-weight: 400; font-size: clamp(26px, 2.6vw, 34px); letter-spacing: -0.01em; }
+.index-cta p { color: var(--muted); font-size: 14px; margin-top: 4px; }
+.index-cta__actions { display: flex; flex-wrap: wrap; gap: 12px; }
+
+.index-foot {
+  margin-top: clamp(40px, 5vw, 64px); padding-top: 26px;
+  border-top: 1px solid var(--border);
+  display: flex; flex-wrap: wrap; gap: 16px 40px; align-items: baseline; justify-content: space-between;
+}
+.index-foot__word { font-family: var(--font-display); font-size: 24px; letter-spacing: -0.01em; }
+.index-foot__word span { font-family: var(--font-mono); font-size: 12px; color: var(--faint); margin-left: 10px; letter-spacing: 0.04em; }
+.index-foot__links { display: flex; flex-wrap: wrap; gap: 22px; color: var(--muted); font-size: 14px; }
+.index-foot__links a:hover { color: var(--fg); }
+.index-foot small { color: var(--faint); font-family: var(--font-mono); font-size: 12px; letter-spacing: 0.04em; }
+
+@media (max-width: 860px) {
+  .index-hero { grid-template-columns: 1fr; }
+  .index-collage { grid-auto-rows: 72px; }
+  .index-points { grid-template-columns: 1fr; }
+}

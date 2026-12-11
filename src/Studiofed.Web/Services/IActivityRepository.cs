@@ -1,0 +1,46 @@
+using Studiofed.Web.Models;
+
+namespace Studiofed.Web.Services;
+
+public interface IActivityRepository
+{
+    Task<FederatedActivity> AddInboundAsync(FederatedActivity activity, CancellationToken cancellationToken = default);
+    Task<FederatedActivity> AddOutboundAsync(FederatedActivity activity, CancellationToken cancellationToken = default);
+
+    /// <summary>Whether an outbound activity with this ActivityId is already stored. The default (for test doubles) says no.</summary>
+    Task<bool> HasOutboundAsync(string activityId, CancellationToken cancellationToken = default) => Task.FromResult(false);
+
+    /// <summary>Queues an outbound activity unless one with the same ActivityId is already stored. False if it was.</summary>
+    async Task<bool> AddOutboundOnceAsync(FederatedActivity activity, CancellationToken cancellationToken = default)
+    {
+        if (await HasOutboundAsync(activity.ActivityId, cancellationToken))
+        {
+            return false;
+        }
+
+        await AddOutboundAsync(activity, cancellationToken);
+        return true;
+    }
+
+    /// <summary>Removes an outbound activity by its ActivityId, such as a post's outbox entry. False if there was none.</summary>
+    Task<bool> RemoveOutboundAsync(string activityId, CancellationToken cancellationToken = default);
+    Task<FederatedActivity?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<FederatedActivity>> ListOutboxAsync(string username, int limit, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<FederatedActivity>> ListPendingOutboundAsync(int limit, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<FederatedActivity>> ListRecentAsync(int limit, CancellationToken cancellationToken = default);
+    Task MarkDeliveredAsync(Guid id, bool success, string? statusMessage, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<FederatedActivity>> ListReadyForRetryAsync(int limit, CancellationToken cancellationToken = default);
+    Task ScheduleRetryAsync(Guid id, int attemptNumber, CancellationToken cancellationToken = default);
+    Task MarkAsDeadLetterAsync(Guid id, string reason, CancellationToken cancellationToken = default);
+    Task<bool> RequeueDeadLetterAsync(Guid id, bool resetAttempts = false, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Takes up to <paramref name="limit"/> outbound activities that are due (new, or failed and due a retry) and not
+    /// held by another worker, and holds them for <paramref name="lease"/>. Recording the attempt releases them.
+    /// The default (for test doubles) lists without holding; the Postgres repository holds them, so any number of
+    /// replicas can deliver at once without sending anything twice.
+    /// </summary>
+    async Task<IReadOnlyList<FederatedActivity>> ClaimOutboundAsync(int limit, TimeSpan lease, CancellationToken cancellationToken = default)
+        => [.. await ListPendingOutboundAsync(limit, cancellationToken), .. await ListReadyForRetryAsync(limit, cancellationToken)];
+}
+

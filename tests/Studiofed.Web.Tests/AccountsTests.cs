@@ -1,0 +1,251 @@
+using System.Text.Json;
+using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Studiofed.Web.Data;
+using Studiofed.Web.Models;
+using Studiofed.Web.Options;
+using Studiofed.Web.Services;
+
+namespace Studiofed.Web.Tests;
+
+public sealed class AccountsTests
+{
+    private const string Base = "https://studiofed.example";
+
+    [Fact]
+    public async Task Suspend_HidesTheAccountAndWhatItPosted_UntilLifted()
+    {
+        var h = new Harness();
+        var (alice, post) = h.UserWithPost("alice");
+        var bob = h.User("bob");
+        h.Db.Comments.Add(new Comment { PostId = post.Id, LocalUserId = bob.Id, Content = "Nice", Uri = $"{Base}/c/1" });
+        h.Db.LikeActivities.Add(new LikeActivity { PostId = post.Id, LocalUserId = bob.Id, ActivityId = "like-1" });
+        h.Db.UserSessions.Add(new UserSession { LocalUserId = alice.Id, TokenHash = "t", ExpiresUtc = DateTimeOffset.UtcNow.AddDays(1) });
+        await h.Db.SaveChangesAsync();
+
+        Assert.Null(await h.Accounts.SuspendAsync(h.Request, bob.Id, alice.Id));
+        Assert.Null(await h.Accounts.SuspendAsync(h.Request, alice.Id, bob.Id));
+        h.Db.ChangeTracker.Clear();
+
+        Assert.Empty(await h.Db.LocalUsers.ToListAsync());
+        Assert.Empty(await h.Db.ImagePosts.ToListAsync());
+        Assert.Empty(await h.Db.Comments.ToListAsync());
+        Assert.Empty(await h.Db.LikeActivities.ToListAsync());
+        Assert.NotNull((await h.Db.UserSessions.IgnoreQueryFilters().SingleAsync()).RevokedUtc);
+        Assert.Equal(2, await h.Db.FederatedActivities.CountAsync(x => x.Type == "ProfileUpdateFanout"));
+
+        Assert.Null(await h.Accounts.UnsuspendAsync(h.Request, alice.Id));
+        h.Db.ChangeTracker.Clear();
+        Assert.Single(await h.Db.ImagePosts.ToListAsync());
+        Assert.Equal("alice", (await h.Db.LocalUsers.SingleAsync()).Username);
+    }
+
+    [Fact]
+    public async Task Admins_CantSuspendOrDeleteThemselves()
+    {
+        var h = new Harness();
+        var admin = h.User("admin", isAdmin: true);
+
+        Assert.NotNull(await h.Accounts.SuspendAsync(h.Request, admin.Id, admin.Id));
+        Assert.NotNull(await h.Accounts.DeleteAsync(h.Request, admin.Id, admin.Id));
+        Assert.Equal("Account not found.", await h.Accounts.DeleteAsync(h.Request, Guid.NewGuid(), admin.Id));
+        Assert.True((await h.Db.LocalUsers.SingleAsync()).IsActive);
+    }
+
+    [Fact]
+    public async Task DeleteOwn_NeedsTheUsernameAndPassword_AndAnotherAdmin()
+    {
+        var h = new Harness();
+        var admin = h.User("admin", isAdmin: true, password: "correct horse");
+
+        Assert.Equal("Type your username to confirm.", await h.Accounts.DeleteOwnAsync(h.Request, admin.Id, "someone", "correct horse"));
+        Assert.Equal("Current password is incorrect.", await h.Accounts.DeleteOwnAsync(h.Request, admin.Id, "admin", "wrong"));
+        Assert.StartsWith("You're the only admin", await h.Accounts.DeleteOwnAsync(h.Request, admin.Id, "@admin", "correct horse"));
+
+        h.User("other", isAdmin: true);
+        Assert.Null(await h.Accounts.DeleteOwnAsync(h.Request, admin.Id, "@admin@studiofed.example", "correct horse"));
+        var gone = await h.Db.LocalUsers.IgnoreQueryFilters().SingleAsync(x => x.Id == admin.Id);
+        Assert.NotNull(gone.DeletedUtc);
+        Assert.Null(gone.PasswordHash);
+        Assert.Null(gone.Email);
+        Assert.NotNull(gone.PrivateKeyPem);
+    }
+
+    [Fact]
+    public async Task Delete_SendsTheActorsDelete_ToFollowersFollowedAndRelays_OncePerInbox()
+    {
+        var h = new Harness(relayInboxes: ["https://relay.example/inbox"]);
+        var alice = h.User("alice");
+        h.Db.FollowRequests.AddRange(
+            new FollowRequest { LocalUserId = alice.Id, RemoteActorId = "https://a.example/users/x", RemoteInbox = "https://a.example/inbox", Approved = true },
+            new FollowRequest { LocalUserId = alice.Id, RemoteActorId = "https://a.example/users/y", RemoteInbox = "https://a.example/inbox", Approved = true },
+            new FollowRequest { LocalUserId = alice.Id, RemoteActorId = "https://b.example/users/z", RemoteInbox = "https://b.example/inbox", Approved = false });
+        var carol = new RemoteActor { Uri = "https://c.example/users/carol", Username = "carol", Domain = "c.example", Inbox = "https://c.example/users/carol/inbox", SharedInbox = "https://c.example/inbox" };
+        h.Db.RemoteActors.Add(carol);
+        h.Db.RemoteFollows.Add(new RemoteFollow { LocalUserId = alice.Id, RemoteActorId = carol.Id, FollowActivityId = "f", State = RemoteFollowState.Accepted });
+        await h.Db.SaveChangesAsync();
+
+        Assert.Null(await h.Accounts.DeleteAsync(h.Request, alice.Id, null));
+
+        var deliveries = await h.Db.FederatedActivities.Where(x => x.Type == "Delete").ToListAsync();
+        Assert.Equal(
+            ["https://a.example/inbox", "https://c.example/inbox", "https://relay.example/inbox"],
+            deliveries.Select(x => x.DestinationInbox).Order());
+        using var payload = JsonDocument.Parse(deliveries[0].PayloadJson);
+        Assert.Equal($"{Base}/users/alice", payload.RootElement.GetProperty("object").GetString());
+        Assert.Equal($"{Base}/users/alice", payload.RootElement.GetProperty("actor").GetString());
+        Assert.Equal("alice", deliveries[0].Username);
+    }
+
+    [Fact]
+    public async Task Purge_RemovesPostsImagesAndInteractions_ButKeepsTheTombstoneAndItsDelete()
+    {
+        var h = new Harness();
+        var (alice, post) = h.UserWithPost("alice");
+        var (bob, bobsPost) = h.UserWithPost("bob");
+        var key = post.Media.Single().ObjectKey;
+        h.Storage.Objects[key] = ([1], "image/jpeg");
+        h.Storage.Objects[$"{key}.w640.webp"] = ([1], "image/webp");
+        h.Storage.Objects["avatars/alice.png"] = ([1], "image/png");
+        alice.IconUrl = "avatars/alice.png";
+        h.Db.Comments.Add(new Comment { PostId = bobsPost.Id, LocalUserId = alice.Id, Content = "Hi", Uri = $"{Base}/c/2" });
+        h.Db.LikeActivities.Add(new LikeActivity { PostId = bobsPost.Id, LocalUserId = alice.Id, ActivityId = "like-2" });
+        h.Db.FollowRequests.Add(new FollowRequest { LocalUserId = bob.Id, FollowerUserId = alice.Id, RemoteActorId = $"{Base}/users/alice", Approved = true });
+        h.Db.FollowRequests.Add(new FollowRequest { LocalUserId = alice.Id, RemoteActorId = "https://a.example/users/x", RemoteInbox = "https://a.example/inbox", Approved = true });
+        h.Db.Invites.Add(new Invite { Code = "abc", CreatedById = alice.Id });
+        h.Db.Albums.Add(new Album { OwnerId = alice.Id, Title = "Trips", Items = [new AlbumItem { PostId = post.Id }] });
+        h.Db.FederatedActivities.Add(new FederatedActivity { ActivityId = $"{post.Id}:outbox", Username = "alice", Type = "Create", Direction = ActivityDirection.Outbound });
+        await h.Db.SaveChangesAsync();
+
+        await h.Accounts.DeleteAsync(h.Request, alice.Id, null);
+        Assert.Equal(1, await h.Accounts.RunDueAsync());
+        h.Db.ChangeTracker.Clear();
+
+        Assert.Equal([bobsPost.Id], await h.Db.ImagePosts.IgnoreQueryFilters().Select(x => x.Id).ToListAsync());
+        Assert.Equal(Array.Empty<string>(), h.Storage.Objects.Keys.ToArray());
+        Assert.Empty(await h.Db.Comments.IgnoreQueryFilters().ToListAsync());
+        Assert.Empty(await h.Db.LikeActivities.IgnoreQueryFilters().ToListAsync());
+        Assert.Empty(await h.Db.FollowRequests.IgnoreQueryFilters().ToListAsync());
+        Assert.Empty(await h.Db.Invites.IgnoreQueryFilters().ToListAsync());
+        Assert.Empty(await h.Db.Albums.IgnoreQueryFilters().ToListAsync());
+        var left = await h.Db.FederatedActivities.SingleAsync();
+        Assert.Equal("Delete", left.Type);
+        var tombstone = await h.Db.LocalUsers.IgnoreQueryFilters().SingleAsync(x => x.Id == alice.Id);
+        Assert.NotNull(tombstone.PurgedUtc);
+        Assert.Null(tombstone.IconUrl);
+        Assert.Equal(0, await h.Accounts.RunDueAsync());
+    }
+
+    [Fact]
+    public async Task Suspensions_TurnIntoDeletions_AfterTheConfiguredDays()
+    {
+        var h = new Harness(new AccountOptions { SuspendedDeletionDays = 30 });
+        var old = h.User("old");
+        var recent = h.User("recent");
+        old.SuspendedUtc = DateTimeOffset.UtcNow.AddDays(-31);
+        old.LifecycleBaseUrl = Base;
+        recent.SuspendedUtc = DateTimeOffset.UtcNow.AddDays(-29);
+        await h.Db.SaveChangesAsync();
+
+        await h.Accounts.RunDueAsync();
+
+        var users = await h.Db.LocalUsers.IgnoreQueryFilters().ToDictionaryAsync(x => x.Username);
+        Assert.NotNull(users["old"].PurgedUtc);
+        Assert.Null(users["recent"].DeletedUtc);
+
+        var keep = new Harness(new AccountOptions { SuspendedDeletionDays = 0 });
+        var kept = keep.User("kept");
+        kept.SuspendedUtc = DateTimeOffset.UtcNow.AddYears(-1);
+        await keep.Db.SaveChangesAsync();
+        await keep.Accounts.RunDueAsync();
+        Assert.Null((await keep.Db.LocalUsers.IgnoreQueryFilters().SingleAsync()).DeletedUtc);
+    }
+
+    [Fact]
+    public async Task InactiveAccounts_KeepTheirUsernames_AndOnlyTheAdminListShowsThem()
+    {
+        var h = new Harness();
+        var alice = h.User("alice");
+        await h.Accounts.DeleteAsync(h.Request, alice.Id, null);
+        var users = new PostgresUserRepository(h.Db);
+
+        Assert.Null(await users.FindByUsernameAsync("alice"));
+        Assert.NotNull(await users.FindIncludingInactiveAsync("ALICE"));
+        Assert.Single(await users.ListAsync(10));
+    }
+
+    [Fact]
+    public void SuspendedActors_ShowOnlyTheirAddressAndKey()
+    {
+        var service = new ActivityPubService(Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = Base }));
+        var user = new LocalUser { Username = "alice", DisplayName = "Alice", Summary = "Hello", IconUrl = "avatars/a.png", PublicKeyPem = "KEY", SuspendedUtc = DateTimeOffset.UtcNow };
+
+        using var actor = JsonDocument.Parse(JsonSerializer.Serialize(service.BuildActor(new DefaultHttpContext().Request, user)));
+        var root = actor.RootElement;
+
+        Assert.True(root.GetProperty("suspended").GetBoolean());
+        Assert.Equal(string.Empty, root.GetProperty("name").GetString());
+        Assert.Equal(string.Empty, root.GetProperty("summary").GetString());
+        Assert.False(root.TryGetProperty("icon", out _));
+        Assert.Equal("KEY", root.GetProperty("publicKey").GetProperty("publicKeyPem").GetString());
+    }
+
+    private sealed class Harness
+    {
+        public Harness(AccountOptions? options = null, IReadOnlyList<string>? relayInboxes = null)
+        {
+            Db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+            Accounts = new Accounts(
+                Db,
+                Storage,
+                new Relays(relayInboxes ?? []),
+                new PublicUrls(Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = Base })),
+                Microsoft.Extensions.Options.Options.Create(options ?? new AccountOptions()),
+                NullLogger<Accounts>.Instance);
+            var context = new DefaultHttpContext();
+            context.Request.Scheme = "https";
+            context.Request.Host = new HostString("studiofed.example");
+            Request = context.Request;
+        }
+
+        public AppDbContext Db { get; }
+        public InMemoryMediaStorage Storage { get; } = new();
+        public Accounts Accounts { get; }
+        public HttpRequest Request { get; }
+
+        public LocalUser User(string username, bool isAdmin = false, string? password = null)
+        {
+            var user = new LocalUser
+            {
+                Username = username,
+                Email = $"{username}@example.com",
+                IsAdmin = isAdmin,
+                PasswordHash = password is null ? null : Passwords.Hash(password),
+                PrivateKeyPem = "PRIVATE",
+                PublicKeyPem = "PUBLIC"
+            };
+            Db.LocalUsers.Add(user);
+            Db.SaveChanges();
+            return user;
+        }
+
+        public (LocalUser User, ImagePost Post) UserWithPost(string username)
+        {
+            var user = User(username);
+            var post = new ImagePost { OwnerId = user.Id, Caption = "A photo", Media = [new PostMedia { ObjectKey = $"{Guid.NewGuid():N}.jpg", ContentType = "image/jpeg" }] };
+            Db.ImagePosts.Add(post);
+            Db.SaveChanges();
+            return (user, post);
+        }
+    }
+
+    private sealed class Relays(IReadOnlyList<string> inboxes) : IRelayService
+    {
+        public object BuildRelayActor(HttpRequest request, string? publicKeyPem) => new { };
+        public Task ProcessRelayInboxAsync(HttpRequest request, string payloadJson, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<IReadOnlyList<string>> ListRelayInboxesAsync(CancellationToken cancellationToken = default) => Task.FromResult(inboxes);
+        public Task<IReadOnlyList<RelaySubscription>> ListSubscriptionsAsync(int limit, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<RelaySubscription>>([]);
+    }
+}

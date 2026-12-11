@@ -1,0 +1,76 @@
+.album-page {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding: 24px 32px 48px;
+}
+
+.album-head__title {
+  font-family: var(--font-display);
+  font-size: 40px;
+  font-weight: 400;
+  line-height: 1.1;
+  margin: 0;
+}
+
+.album-head__description {
+  max-width: 60ch;
+  margin: 0;
+  white-space: pre-line;
+}
+
+.album-arrange {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.album-arrange__item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+/* Beats .photo's full width, whichever stylesheet loads last. */
+.album-arrange__item .album-arrange__thumb {
+  width: 64px;
+  height: 64px;
+  flex: none;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.album-arrange__item .album-arrange__thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.album-arrange__caption {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.album-arrange__actions {
+  gap: 6px;
+}
+
+@media (max-width: 640px) {
+  .album-page {
+    padding: 16px;
+  }
+
+  .album-head__title {
+    font-size: 30px;
+  }
+}

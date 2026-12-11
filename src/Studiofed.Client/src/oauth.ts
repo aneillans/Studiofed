@@ -1,0 +1,197 @@
+import { errorFrom } from './errors.js';
+import type { Scope, Tokens } from './types.js';
+
+/** For apps that can't receive a redirect, such as command-line tools: the person is shown a code to paste. */
+export const OUT_OF_BAND = 'urn:ietf:wg:oauth:2.0:oob';
+
+type Fetch = typeof fetch;
+
+export interface RegisteredApp {
+  id: string;
+  name: string;
+  website: string | null;
+  scopes: Scope[];
+  redirectUris: string[];
+  clientId: string;
+  /** Keep it secret. Not needed with PKCE, which public apps (browser, mobile, desktop, CLI) should use. */
+  clientSecret: string;
+}
+
+export interface RegisterAppOptions {
+  name: string;
+  /** Where people are sent back after approving. https, http://localhost or 127.0.0.1, an app's own scheme, or {@link OUT_OF_BAND}. */
+  redirectUris: string[] | string;
+  /** The most the app will ever ask for. Default `read`. */
+  scopes?: Scope[];
+  website?: string;
+  fetch?: Fetch;
+}
+
+/** Registers an app with a server (POST /api/v1/apps). No account or admin step is needed. Do it once and keep the result. */
+export async function registerApp(server: string, options: RegisterAppOptions): Promise<RegisteredApp> {
+  const body = await postJson(server, '/api/v1/apps', {
+    client_name: options.name,
+    redirect_uris: Array.isArray(options.redirectUris) ? options.redirectUris : [options.redirectUris],
+    scopes: (options.scopes ?? ['read']).join(' '),
+    ...(options.website ? { website: options.website } : {}),
+  }, options.fetch);
+  return {
+    id: body.id,
+    name: body.name,
+    website: body.website ?? null,
+    scopes: body.scopes,
+    redirectUris: body.redirect_uris,
+    clientId: body.client_id,
+    clientSecret: body.client_secret,
+  };
+}
+
+export interface Pkce {
+  /** Keep until the code comes back, then pass to {@link exchangeCode}. */
+  verifier: string;
+  challenge: string;
+  method: 'S256';
+}
+
+/** A PKCE verifier and its challenge (RFC 7636), so an app can sign people in without a client secret. */
+export async function createPkce(): Promise<Pkce> {
+  const verifier = base64Url(globalThis.crypto.getRandomValues(new Uint8Array(32)));
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  return { verifier, challenge: base64Url(new Uint8Array(digest)), method: 'S256' };
+}
+
+/** A random value for `state`, to check the redirect really answers this app's request. */
+export function createState(): string {
+  return base64Url(globalThis.crypto.getRandomValues(new Uint8Array(16)));
+}
+
+export interface AuthorizationUrlOptions {
+  clientId: string;
+  redirectUri: string;
+  /** Within the app's registered scopes. Default `read`. */
+  scopes?: Scope[];
+  state?: string;
+  /** From {@link createPkce}. Recommended for every app. */
+  codeChallenge?: string;
+}
+
+/** Where to send the person to approve the app. They come back to `redirectUri` with `code` and `state`. */
+export function authorizationUrl(server: string, options: AuthorizationUrlOptions): string {
+  const url = new URL('/oauth/authorize', normalise(server));
+  url.searchParams.set('response_type', 'code');
+  url.searchParams.set('client_id', options.clientId);
+  url.searchParams.set('redirect_uri', options.redirectUri);
+  url.searchParams.set('scope', (options.scopes ?? ['read']).join(' '));
+  if (options.state) url.searchParams.set('state', options.state);
+  if (options.codeChallenge) {
+    url.searchParams.set('code_challenge', options.codeChallenge);
+    url.searchParams.set('code_challenge_method', 'S256');
+  }
+  return url.toString();
+}
+
+export interface ExchangeCodeOptions {
+  clientId: string;
+  redirectUri: string;
+  code: string;
+  /** With PKCE. */
+  codeVerifier?: string;
+  /** Without PKCE (confidential apps on a server). */
+  clientSecret?: string;
+  fetch?: Fetch;
+}
+
+/** Swaps the code from the redirect for tokens. Each code works once, for 10 minutes. */
+export async function exchangeCode(server: string, options: ExchangeCodeOptions): Promise<Tokens> {
+  return tokensFrom(await postForm(server, '/oauth/token', {
+    grant_type: 'authorization_code',
+    client_id: options.clientId,
+    redirect_uri: options.redirectUri,
+    code: options.code,
+    code_verifier: options.codeVerifier,
+    client_secret: options.clientSecret,
+  }, options.fetch));
+}
+
+export interface RefreshOptions {
+  clientId: string;
+  refreshToken: string;
+  clientSecret?: string;
+  /** Fewer scopes than granted, if wanted. Never more. */
+  scopes?: Scope[];
+  fetch?: Fetch;
+}
+
+/** New tokens from a refresh token. Both change: keep the new refresh token, the old one stops working. */
+export async function refreshTokens(server: string, options: RefreshOptions): Promise<Tokens> {
+  return tokensFrom(await postForm(server, '/oauth/token', {
+    grant_type: 'refresh_token',
+    client_id: options.clientId,
+    refresh_token: options.refreshToken,
+    client_secret: options.clientSecret,
+    scope: options.scopes?.join(' '),
+  }, options.fetch));
+}
+
+export interface RevokeOptions {
+  clientId: string;
+  /** The access or refresh token. Revoking either ends both. */
+  token: string;
+  clientSecret?: string;
+  fetch?: Fetch;
+}
+
+/** Signs the app out: the tokens stop working. */
+export async function revokeToken(server: string, options: RevokeOptions): Promise<void> {
+  await postForm(server, '/oauth/revoke', {
+    client_id: options.clientId,
+    token: options.token,
+    client_secret: options.clientSecret,
+  }, options.fetch);
+}
+
+// ---- helpers ----
+
+export function normalise(server: string): string {
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(server) ? server : `https://${server}`;
+  return new URL(withScheme).origin;
+}
+
+function tokensFrom(body: Record<string, any>): Tokens {
+  return {
+    accessToken: body.access_token,
+    ...(body.refresh_token ? { refreshToken: body.refresh_token } : {}),
+    ...(typeof body.expires_in === 'number' ? { expiresAt: Date.now() + body.expires_in * 1000 } : {}),
+    ...(body.scope ? { scope: body.scope } : {}),
+  };
+}
+
+async function postJson(server: string, path: string, body: unknown, fetcher: Fetch = globalThis.fetch): Promise<Record<string, any>> {
+  const response = await fetcher(new URL(path, normalise(server)), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw await errorFrom(response);
+  return response.json() as Promise<Record<string, any>>;
+}
+
+async function postForm(server: string, path: string, fields: Record<string, string | undefined>, fetcher: Fetch = globalThis.fetch): Promise<Record<string, any>> {
+  const form = new URLSearchParams();
+  for (const [key, value] of Object.entries(fields)) {
+    if (value !== undefined && value !== '') form.set(key, value);
+  }
+  const response = await fetcher(new URL(path, normalise(server)), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+    body: form,
+  });
+  if (!response.ok) throw await errorFrom(response);
+  return response.json() as Promise<Record<string, any>>;
+}
+
+function base64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}

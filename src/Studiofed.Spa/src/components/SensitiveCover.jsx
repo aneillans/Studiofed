@@ -1,0 +1,51 @@
+import { useSensitive } from '../hooks/useSensitive';
+import { blurHashUrl } from '../utils/blurhash';
+
+// Blurs media the author marked sensitive (or put behind a content warning) until someone chooses to see it.
+// Pass state (from useSensitive) to share the reveal with the caption; without it the cover keeps its own.
+// With interactive off (inside a grid link) it only blurs and labels; the post's own page lets people reveal it.
+// When the image has a blurHash (the cover's, unless one is passed), that stands in for it while hidden, so the
+// image itself isn't even downloaded until someone chooses to see it.
+export function SensitiveCover({ post, state, interactive = true, blurHash, children }) {
+  const own = useSensitive(post);
+  const { hideMedia, warning, reveal } = state ?? own;
+  const placeholder = hideMedia ? blurHashUrl(blurHash ?? post?.blurHash) : null;
+
+  return (
+    <>
+      {placeholder
+        ? <span className="sensitive"><img className="sensitive__hash" src={placeholder} alt="" aria-hidden="true" /></span>
+        : <span className={hideMedia ? 'sensitive is-hidden' : 'sensitive'}>{children}</span>}
+      {hideMedia && (
+        interactive ? (
+          <button
+            className="sensitive__cover"
+            type="button"
+            onClick={e => { e.preventDefault(); e.stopPropagation(); reveal(); }}
+          >
+            <strong>{warning || 'Sensitive content'}</strong>
+            <span>Show</span>
+          </button>
+        ) : (
+          <span className="sensitive__cover" aria-hidden="true"><strong>{warning ? 'Content warning' : 'Sensitive'}</strong></span>
+        )
+      )}
+    </>
+  );
+}
+
+// A content warning in place of text (a caption or a comment), with a button to read it.
+export function WarningNotice({ warning, onReveal, className = '' }) {
+  return (
+    <p className={`content-warning ${className}`}>
+      <svg aria-hidden="true"><use href="#i-info" /></svg>
+      <span>{warning}</span>
+      <button type="button" className="content-warning__show" onClick={onReveal}>Show</button>
+    </p>
+  );
+}
+
+// The warning shown as a label above text that's been opened.
+export function WarningLabel({ warning }) {
+  return warning ? <span className="content-warning__label">CW · {warning}</span> : null;
+}

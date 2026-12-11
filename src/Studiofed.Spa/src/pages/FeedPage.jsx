@@ -1,0 +1,316 @@
+import { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { matchesSearch, searchTarget } from '../utils/search';
+import { useAuth } from '../contexts/AuthContext';
+import { getAuthBase, isRestrictedVisibility } from '../contexts/AuthContext';
+import { getDecoratorClassByIndex } from '../config/photoPresentation';
+import { Avatar } from '../components/Avatar';
+import { MediaImage } from '../components/MediaImage';
+import { ImageCount } from '../components/ImageCount';
+import { SensitiveCover, WarningLabel, WarningNotice } from '../components/SensitiveCover';
+import { LikeButton } from '../components/LikeButton';
+import { LinkedText } from '../components/LinkedText';
+import { ShareButton } from '../components/ShareButton';
+import { LoadMore } from '../components/LoadMore';
+import { usePagedPosts } from '../hooks/usePagedPosts';
+import { postPath } from '../api/posts';
+import { useLike } from '../hooks/useLike';
+import { usePlayback } from '../hooks/usePlayback';
+import { AnimatedBadge } from '../components/AnimatedBadge';
+import { useSensitive } from '../hooks/useSensitive';
+import '../styles/feed-page.css';
+
+function moodForIndex(i) {
+  return getDecoratorClassByIndex(i);
+}
+
+function FeedCard({ post, index, token }) {
+  const like = useLike(post, token);
+  const sensitivity = useSensitive(post);
+  const { playing, hover } = usePlayback(post.animated, { hold: sensitivity.hideMedia });
+
+  const postedAgo = post.createdUtc
+    ? (() => {
+        const diff = Date.now() - new Date(post.createdUtc).getTime();
+        const h = Math.floor(diff / 3600000);
+        if (h < 1) return 'just now';
+        if (h < 24) return `${h}h`;
+        return `${Math.floor(h / 24)}d`;
+      })()
+    : '';
+
+  return (
+    <article className="feed-card reveal hover-lift" data-card>
+      {/* In the feed because an account you follow boosted it. */}
+      {post.boostedBy && (
+        <p className="feed-card__boost">
+          <svg width="16" height="16" aria-hidden="true"><use href="#i-boost" /></svg>
+          <Link className="author-link" to={`/@${post.boostedBy.handle}`} title={`@${post.boostedBy.handle}`}>{post.boostedBy.displayName}</Link>
+          <span>boosted</span>
+        </p>
+      )}
+      <div className="feed-card__head">
+        <Link to={`/@${post.username}`} aria-hidden="true" tabIndex={-1}>
+          <Avatar username={post.username} src={post.avatarUrl} />
+        </Link>
+        <div>
+          <Link className="feed-card__name author-link" to={`/@${post.username}`}>{post.displayName || post.username}</Link>
+          <span className="feed-card__sub">@{post.username} · {postedAgo}</span>
+        </div>
+      </div>
+
+      <Link to={postPath(post)} aria-label={`Open image by @${post.username}`} {...hover}>
+        <span className={`photo ${moodForIndex(index)}`} style={{ aspectRatio: '4 / 5', display: 'block' }}>
+          <SensitiveCover post={post} state={sensitivity}>
+            <MediaImage
+              url={post.mediaUrl}
+              blurHash={post.blurHash}
+              alt={post.altText || post.caption || 'Image'}
+              restricted={!post.remote && isRestrictedVisibility(post.visibility)}
+              token={token}
+              sizes="(max-width: 640px) 100vw, 600px"
+              loading="lazy"
+              playing={playing}
+              video={post.mediaKind === 'gif'}
+            />
+          </SensitiveCover>
+          {post.mediaCount > 1 && <ImageCount count={post.mediaCount} />}
+          {post.animated && <AnimatedBadge />}
+        </span>
+      </Link>
+
+      <div className="feed-card__actions">
+        {token && <LikeButton like={like} size="22" />}
+        {token && (
+          <Link className="icon-btn" to={postPath(post)} aria-label="Comments">
+            <svg width="22" height="22" aria-hidden="true"><use href="#i-comment" /></svg>
+          </Link>
+        )}
+        <ShareButton post={post} className="icon-btn feed-card__share" size={22} />
+      </div>
+
+      {like.count > 0 && (
+        <div className="feed-card__likes">
+          <span><strong>{like.count.toLocaleString()}</strong> {like.count === 1 ? 'appreciation' : 'appreciations'}</span>
+        </div>
+      )}
+
+      {sensitivity.hideText ? (
+        <WarningNotice className="feed-card__warning" warning={sensitivity.warning} onReveal={sensitivity.reveal} />
+      ) : post.caption && (
+        <p className="feed-card__caption">
+          <span className="name">@{post.username}</span>
+          <WarningLabel warning={sensitivity.warning} />
+          <LinkedText text={post.caption} />
+        </p>
+      )}
+
+      <div className="feed-card__comments">
+        <Link to={postPath(post)}>View image</Link>
+        {post.remote && post.url && (
+          <a className="feed-card__origin" href={post.url} target="_blank" rel="noreferrer noopener">
+            via {post.domain}
+          </a>
+        )}
+      </div>
+    </article>
+  );
+}
+
+export function FeedPage() {
+  const { user, token } = useAuth();
+  const [search, setSearch] = useState('');
+  // Signed in: your posts and those of people you follow. Signed out: everyone's public posts.
+  const paged = usePagedPosts(token ? `${getAuthBase()}/feed` : `${getAuthBase()}/images`, { token, pageSize: 12 });
+  const { items: images, loading, error } = paged;
+
+  const [trending, setTrending] = useState([]);
+  useEffect(() => {
+    let mounted = true;
+    fetch(`${getAuthBase()}/tags/trending?limit=10`)
+      .then(res => (res.ok ? res.json() : []))
+      .then(data => { if (mounted) setTrending(data); })
+      .catch(() => {});
+    return () => { mounted = false; };
+  }, []);
+
+  const filtered = images.filter(img => matchesSearch(img, search));
+  const navigate = useNavigate();
+  function onSearchKey(e) {
+    const target = e.key === 'Enter' ? searchTarget(search) : null;
+    if (target) {
+      setSearch('');
+      navigate(target);
+    }
+  }
+
+  return (
+    <main>
+      {/* Topbar */}
+      <div className="topbar">
+        <div className="search">
+          <svg aria-hidden="true"><use href="#i-search" /></svg>
+          <input
+            type="search"
+            data-search
+            placeholder="Search posts, #tags or @people"
+            aria-label="Search posts, #tags or @people"
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            onKeyDown={onSearchKey}
+          />
+        </div>
+        <div className="topbar__actions">
+          {!user && <Link className="btn btn--primary btn--sm" to="/auth">Sign in</Link>}
+        </div>
+      </div>
+
+      {/* Feed layout */}
+      <div className="feed-layout">
+        {/* Feed column */}
+        <div className="feed-main">
+          {loading && (
+            <div style={{ padding: '40px', textAlign: 'center', color: 'var(--muted)' }}>
+              Loading feed…
+            </div>
+          )}
+          {error && (
+            <div className="auth-error" style={{ margin: '16px 0' }}>{error}</div>
+          )}
+          {!loading && filtered.length === 0 && !error && (
+            <div style={{ padding: '40px', textAlign: 'center', color: 'var(--muted)' }}>
+              {search ? 'Nothing matches that search.' : user ? (
+                <>
+                  Your feed shows your work and the people you follow.{' '}
+                  <Link to="/explore" style={{ color: 'var(--accent)' }}>Find people on Explore</Link>
+                  {' '}or{' '}
+                  <Link to="/profile?tab=following" style={{ color: 'var(--accent)' }}>follow someone by handle</Link>.
+                </>
+              ) : (
+                <>
+                  No images yet.{' '}
+                  <Link to="/upload" style={{ color: 'var(--accent)' }}>Publish the first one.</Link>
+                </>
+              )}
+            </div>
+          )}
+          {filtered.map((post, i) => (
+            <FeedCard key={post.id} post={post} index={i} token={token} />
+          ))}
+          {!loading && <LoadMore paged={paged} />}
+        </div>
+
+        {/* Sidebar */}
+        <aside className="feed-side" aria-label="Discover">
+          {user && (
+            <div className="feed-side__block">
+              <div className="feed-post">
+                <Avatar username={user.username} src={user.iconUrl} size="sm" />
+                <Link className="feed-post__field" to="/upload">
+                  Post a new image…
+                  <svg width="18" height="18" aria-hidden="true"><use href="#i-image" /></svg>
+                </Link>
+              </div>
+            </div>
+          )}
+
+          <div className="feed-side__block">
+            <h2 className="feed-side__title">Trending tags</h2>
+            {trending.length > 0 ? (
+              <div className="feed-tags">
+                {trending.map(({ tag, count }) => (
+                  <Link
+                    key={tag}
+                    className="chip chip--tag"
+                    to={`/explore?tag=${encodeURIComponent(tag)}`}
+                    aria-label={`#${tag}, ${count} ${count === 1 ? 'image' : 'images'}`}
+                    title={`${count} ${count === 1 ? 'image' : 'images'} in the last 30 days`}
+                  >
+                    {tag}
+                    <span className="feed-tags__count">{count}</span>
+                  </Link>
+                ))}
+              </div>
+            ) : (
+              <p className="muted feed-tags__empty">No tags in the last 30 days.</p>
+            )}
+          </div>
+
+          <p className="feed-foot">Studiofed — Made for the image</p>
+        </aside>
+      </div>
+
+      <style>{`
+        .feed-layout {
+          display: grid;
+          grid-template-columns: minmax(0, 600px) 300px;
+          gap: 32px;
+          justify-content: center;
+          align-items: start;
+          padding: 24px;
+        }
+        .feed-main { min-width: 0; }
+        .feed-side {
+          position: sticky;
+          top: 88px;
+          display: flex;
+          flex-direction: column;
+          gap: 20px;
+        }
+        .feed-side__block {
+          background: var(--surface);
+          border: 1px solid var(--border);
+          border-radius: var(--radius);
+          padding: 16px;
+        }
+        .feed-side__title {
+          font-size: 12px;
+          font-weight: 550;
+          letter-spacing: 0.08em;
+          text-transform: uppercase;
+          color: var(--muted);
+          margin-bottom: 14px;
+        }
+        .feed-post {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+        }
+        .feed-post__field {
+          flex: 1;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          height: 40px;
+          padding: 0 14px;
+          border-radius: 999px;
+          background: var(--surface-2);
+          border: 1px solid var(--border);
+          color: var(--faint);
+          font-size: 14px;
+          transition: border-color 0.18s var(--ease), color 0.18s var(--ease);
+        }
+        .feed-post__field:hover {
+          border-color: var(--border-strong);
+          color: var(--muted);
+        }
+        .feed-post__field svg { width: 18px; height: 18px; flex: none; }
+        .feed-tags { display: flex; flex-wrap: wrap; gap: 8px; }
+        .feed-tags__count { margin-left: 6px; color: var(--faint); }
+        .feed-tags__empty { font-size: 13px; margin: 0; }
+        .feed-foot {
+          font-size: 12px;
+          color: var(--faint);
+          padding: 0 4px;
+        }
+        @media (max-width: 1023px) {
+          .feed-layout { grid-template-columns: minmax(0, 600px); }
+          .feed-side { display: none; }
+        }
+      `}</style>
+    </main>
+  );
+}
+
+

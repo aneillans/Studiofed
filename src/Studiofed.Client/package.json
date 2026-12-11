@@ -1,0 +1,66 @@
+{
+  "name": "@studiofed/client",
+  "version": "0.1.0",
+  "description": "Publish photos, albums and more to a Studiofed server, from Node.js, Bun, Deno or the browser.",
+  "keywords": [
+    "studiofed",
+    "fediverse",
+    "activitypub",
+    "photos",
+    "oauth"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/aneillans/Studiofed/tree/main/src/Studiofed.Client#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aneillans/Studiofed.git",
+    "directory": "src/Studiofed.Client"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/esm/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./node": {
+      "import": {
+        "types": "./dist/esm/node.d.ts",
+        "default": "./dist/esm/node.js"
+      },
+      "require": {
+        "types": "./dist/cjs/node.d.ts",
+        "default": "./dist/cjs/node.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+    "build": "npm run clean && tsc -p tsconfig.json && tsc -p tsconfig.cjs.json && node scripts/mark-cjs.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test \"../../tests/Studiofed.Client.Tests/*.test.mjs\"",
+    "prepublishOnly": "npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^7.0.2"
+  }
+}

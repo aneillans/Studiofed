@@ -1,0 +1,1205 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { getAuthBase, useAuth } from '../contexts/AuthContext';
+import { fetchPolicyPage, POLICY_PAGES } from '../api/policies';
+import '../styles/admin-page.css';
+
+const TABS = ['Overview', 'Users', 'Sign-ups', 'Follow requests', 'Moderation', 'Federation', 'Rules & policies'];
+const BLOCK_MODES = ['Block all', 'Silent drop'];
+
+function formatDate(value) {
+  return value ? new Date(value).toLocaleString() : '';
+}
+
+// "12s ago", "in 5m": short enough for a table cell; the full time is in the cell's title.
+function timeAgo(value) {
+  if (!value) return '';
+  const seconds = Math.round((new Date(value).getTime() - Date.now()) / 1000);
+  const abs = Math.abs(seconds);
+  const [n, unit] = abs < 60 ? [abs, 's'] : abs < 3600 ? [Math.floor(abs / 60), 'm'] : abs < 86400 ? [Math.floor(abs / 3600), 'h'] : [Math.floor(abs / 86400), 'd'];
+  return seconds > 0 ? `in ${n}${unit}` : `${n}${unit} ago`;
+}
+
+function When({ value }) {
+  return value ? <time dateTime={value} title={formatDate(value)}>{timeAgo(value)}</time> : null;
+}
+
+// Ops endpoints accept an admin's bearer token, so no separate ops token is needed in the browser.
+function useOps() {
+  const { token } = useAuth();
+  const opsBase = useMemo(() => `${getAuthBase()}/ops`, []);
+
+  return useCallback(async (path, { method = 'GET', body } = {}) => {
+    const res = await fetch(`${opsBase}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    const data = text ? JSON.parse(text) : null;
+    if (!res.ok) {
+      throw new Error(data?.error || data?.message || data?.detail || data?.title || `Request failed (${res.status})`);
+    }
+    return data;
+  }, [opsBase, token]);
+}
+
+// Loads a list on mount (and whenever refreshKey changes) and exposes reload plus a shared error/notice channel.
+function useOpsList(path, refreshKey = 0) {
+  const ops = useOps();
+  const [rows, setRows] = useState(null);
+  const [error, setError] = useState('');
+
+  const reload = useCallback(async () => {
+    try {
+      setRows(await ops(path));
+      setError('');
+    } catch (err) {
+      setError(err.message);
+    }
+  }, [ops, path]);
+
+  useEffect(() => { reload(); }, [reload, refreshKey]);
+
+  return { rows, error, setError, reload };
+}
+
+function Section({ title, error, children, actions }) {
+  return (
+    <section className="ops-card admin-section">
+      <div className="admin-toolbar">
+        <h2>{title}</h2>
+        {actions}
+      </div>
+      {error && <div className="auth-error">{error}</div>}
+      {children}
+    </section>
+  );
+}
+
+function Table({ columns, rows, empty, renderRow }) {
+  if (rows === null) return <p className="admin-empty">Loading…</p>;
+  if (rows.length === 0) return <p className="admin-empty">{empty}</p>;
+  return (
+    <div className="admin-table-wrap">
+      <table className="admin-table">
+        <thead>
+          <tr>{columns.map(c => <th key={c}>{c}</th>)}</tr>
+        </thead>
+        <tbody>{rows.map(renderRow)}</tbody>
+      </table>
+    </div>
+  );
+}
+
+function Overview() {
+  const ops = useOps();
+  const [health, setHealth] = useState(null);
+  const [summary, setSummary] = useState(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let mounted = true;
+    async function load() {
+      try {
+        const res = await fetch(`${getAuthBase()}/health/ready`);
+        if (mounted) setHealth(await res.json());
+      } catch {
+        if (mounted) setHealth({ status: 'unreachable', checks: [] });
+      }
+      try {
+        const data = await ops('/federation/summary');
+        if (mounted) setSummary(data);
+      } catch (err) {
+        if (mounted) setError(err.message);
+      }
+    }
+    load();
+    return () => { mounted = false; };
+  }, [ops]);
+
+  return (
+    <>
+      <Section title="System health" error="">
+        {!health && <p className="admin-empty">Checking…</p>}
+        {health && (
+          <>
+            <p className="muted">Overall: <strong>{health.status}</strong></p>
+            <ul className="admin-health">
+              {health.checks.map(c => (
+                <li key={c.name}>
+                  <span className={`admin-dot admin-dot--${c.status}`} aria-hidden="true" />
+                  <span>{c.name}</span>
+                  <span className="muted">{c.status}, {c.durationMs} ms</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </Section>
+
+      <Section title="Federation delivery" error={error}>
+        {summary && <FederationStats summary={summary} />}
+      </Section>
+    </>
+  );
+}
+
+const USER_STATES = { active: 'Active', suspended: 'Suspended', deleted: 'Deleted' };
+
+function Users() {
+  const ops = useOps();
+  const { user: me } = useAuth();
+  const { rows, error, setError, reload } = useOpsList('/users?limit=500');
+  const [notice, setNotice] = useState('');
+  const [deletingId, setDeletingId] = useState(null);
+  const [action, setAction] = useState({ notice: '', error: '' });
+
+  // Suspend, unsuspend or delete; deleting asks for a second click.
+  async function act(u, verb) {
+    setAction({ notice: '', error: '' });
+    try {
+      if (verb === 'delete') {
+        await ops(`/users/${u.id}`, { method: 'DELETE' });
+        setAction({ notice: `Deleted @${u.username}. Their posts and images are being removed.`, error: '' });
+      } else {
+        await ops(`/users/${u.id}/${verb}`, { method: 'POST' });
+        setAction({ notice: verb === 'suspend' ? `Suspended @${u.username}.` : `Lifted the suspension of @${u.username}.`, error: '' });
+      }
+      setDeletingId(null);
+      reload();
+    } catch (err) {
+      setAction({ notice: '', error: err.message });
+    }
+  }
+  const [form, setForm] = useState({ username: '', displayName: '', email: '', password: '', isAdmin: false, autoApproveFollows: true });
+
+  const set = key => e => setForm(f => ({ ...f, [key]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
+
+  async function create(e) {
+    e.preventDefault();
+    setNotice('');
+    try {
+      await ops('/users', { method: 'POST', body: { ...form, summary: '' } });
+      setNotice(`Created @${form.username}.`);
+      setForm({ username: '', displayName: '', email: '', password: '', isAdmin: false, autoApproveFollows: true });
+      reload();
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  return (
+    <>
+      <Section title="Create user" error={error}>
+        {notice && <div className="auth-message">{notice}</div>}
+        <form className="admin-form" onSubmit={create}>
+          <div className="field">
+            <label htmlFor="new-username">Username</label>
+            <input id="new-username" className="input" required value={form.username} onChange={set('username')} />
+          </div>
+          <div className="field">
+            <label htmlFor="new-display">Display name</label>
+            <input id="new-display" className="input" value={form.displayName} onChange={set('displayName')} />
+          </div>
+          <div className="field">
+            <label htmlFor="new-email">Email</label>
+            <input id="new-email" className="input" type="email" value={form.email} onChange={set('email')} />
+          </div>
+          <div className="field">
+            <label htmlFor="new-password">Password</label>
+            <input id="new-password" className="input" type="password" autoComplete="new-password" value={form.password} onChange={set('password')} />
+          </div>
+          <label className="admin-check"><input type="checkbox" checked={form.isAdmin} onChange={set('isAdmin')} /> Admin</label>
+          <label className="admin-check"><input type="checkbox" checked={form.autoApproveFollows} onChange={set('autoApproveFollows')} /> Auto-approve follows</label>
+          <button className="btn btn--primary" type="submit">Create user</button>
+        </form>
+      </Section>
+
+      <Section title="Users" error={action.error}>
+        {action.notice && <div className="auth-message">{action.notice}</div>}
+        <p className="muted">
+          Suspended accounts can’t sign in and nothing they posted shows. They’re deleted after 30 days
+          (<code>Accounts:SuspendedDeletionDays</code>) unless the suspension is lifted first.
+        </p>
+        <Table
+          columns={['Username', 'Display name', 'Role', 'State', 'Created', '']}
+          rows={rows}
+          empty="No users."
+          renderRow={u => (
+            <tr key={u.id} className={u.state === 'deleted' ? 'admin-row--muted' : undefined}>
+              <td>@{u.username}</td>
+              <td>{u.displayName}</td>
+              <td>{u.isAdmin ? 'Admin' : 'User'}</td>
+              <td title={u.suspendedUtc ? `Suspended ${formatDate(u.suspendedUtc)}` : undefined}>{USER_STATES[u.state] || u.state}</td>
+              <td>{formatDate(u.createdUtc)}</td>
+              <td>
+                <div className="admin-actions">
+                  {u.id !== me?.id && u.state === 'active' && (
+                    <button className="btn btn--sm" type="button" onClick={() => act(u, 'suspend')}>Suspend</button>
+                  )}
+                  {u.state === 'suspended' && (
+                    <button className="btn btn--sm" type="button" onClick={() => act(u, 'unsuspend')}>Unsuspend</button>
+                  )}
+                  {u.id !== me?.id && u.state !== 'deleted' && (deletingId === u.id ? (
+                    <>
+                      <button className="btn btn--sm btn--danger" type="button" onClick={() => act(u, 'delete')}>Delete for good</button>
+                      <button className="btn btn--sm" type="button" onClick={() => setDeletingId(null)}>Cancel</button>
+                    </>
+                  ) : (
+                    <button className="btn btn--sm" type="button" onClick={() => setDeletingId(u.id)}>Delete</button>
+                  ))}
+                </div>
+              </td>
+            </tr>
+          )}
+        />
+      </Section>
+    </>
+  );
+}
+
+const SIGN_UP_STATES = {
+  unconfirmed: 'Email not confirmed',
+  pending: 'Waiting for review',
+  'awaiting-info': 'Waiting for their answer',
+  approved: 'Approved, email not confirmed',
+};
+
+// Applications in progress, with Mastodon's approve/reject and Pixelfed's "ask a question".
+function SignUps() {
+  const ops = useOps();
+  const { rows, error, setError, reload } = useOpsList('/sign-ups');
+  const [open, setOpen] = useState(null);
+  const [message, setMessage] = useState('');
+  const [notify, setNotify] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  async function act(id, action, body) {
+    setBusy(true);
+    try {
+      await ops(`/sign-ups/${id}/${action}`, { method: 'POST', body: body ?? {} });
+      setOpen(null);
+      setMessage('');
+      setNotify(false);
+      reload();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function toggle(id, mode) {
+    setOpen(current => (current?.id === id && current.mode === mode ? null : { id, mode }));
+    setMessage('');
+    setNotify(mode === 'reject' ? false : notify);
+  }
+
+  return (
+    <Section title="Sign-ups" error={error} actions={<button className="btn btn--sm" type="button" onClick={reload}>Refresh</button>}>
+      {rows === null && <p className="admin-empty">Loading…</p>}
+      {rows?.length === 0 && <p className="admin-empty">No applications waiting.</p>}
+      {rows?.length > 0 && (
+        <ul className="signup-list">
+          {rows.map(r => (
+            <li key={r.id} className="signup-card">
+              <div className="signup-card__head">
+                <strong>@{r.username}</strong>
+                <span className="admin-wrap">{r.email}</span>
+                <span className="signup-card__state">{SIGN_UP_STATES[r.state] ?? r.state}</span>
+                <When value={r.createdUtc} />
+              </div>
+              {r.invitedBy && <p className="signup-card__meta">Invited by @{r.invitedBy}</p>}
+              {r.reason && <p className="signup-card__reason">{r.reason}</p>}
+              {r.messages.length > 0 && (
+                <ul className="application-thread">
+                  {r.messages.map(m => (
+                    <li key={m.createdUtc} className={m.fromAdmin ? 'is-admin' : ''}>
+                      <small>{m.fromAdmin ? `@${m.author || 'admin'}` : `@${r.username}`} · {formatDate(m.createdUtc)}</small>
+                      {m.text}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {r.needsApproval && (
+                <div className="admin-actions">
+                  <button className="btn btn--primary btn--sm" type="button" disabled={busy} onClick={() => act(r.id, 'approve')}>Approve</button>
+                  {r.emailConfirmed && <button className="btn btn--sm" type="button" onClick={() => toggle(r.id, 'ask')}>Ask a question</button>}
+                  <button className="btn btn--sm btn--danger" type="button" onClick={() => toggle(r.id, 'reject')}>Reject</button>
+                </div>
+              )}
+              {!r.needsApproval && (
+                <div className="admin-actions">
+                  <button className="btn btn--sm btn--danger" type="button" onClick={() => toggle(r.id, 'reject')}>Delete</button>
+                </div>
+              )}
+              {open?.id === r.id && (
+                <form
+                  className="signup-card__form"
+                  onSubmit={e => {
+                    e.preventDefault();
+                    act(r.id, open.mode === 'ask' ? 'request-info' : 'reject', open.mode === 'ask' ? { message } : { message, notify });
+                  }}
+                >
+                  <label className="field" htmlFor={`signup-message-${r.id}`}>
+                    <span>{open.mode === 'ask' ? 'Question (emailed to them, with a link to answer)' : 'Message (optional)'}</span>
+                    <textarea id={`signup-message-${r.id}`} className="input" rows={3} maxLength={1000} required={open.mode === 'ask'} value={message} onChange={e => setMessage(e.target.value)} />
+                  </label>
+                  {open.mode === 'reject' && r.emailConfirmed && (
+                    <label className="admin-check">
+                      <input type="checkbox" checked={notify} onChange={e => setNotify(e.target.checked)} /> Tell them by email
+                    </label>
+                  )}
+                  <div className="admin-actions">
+                    <button className={`btn btn--sm ${open.mode === 'ask' ? 'btn--primary' : 'btn--danger'}`} type="submit" disabled={busy}>
+                      {open.mode === 'ask' ? 'Send question' : 'Reject and delete'}
+                    </button>
+                    <button className="btn btn--sm" type="button" onClick={() => setOpen(null)}>Cancel</button>
+                  </div>
+                </form>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Section>
+  );
+}
+
+function FollowRequests() {
+  const ops = useOps();
+  const { rows, error, setError, reload } = useOpsList('/follows/pending?limit=200');
+
+  async function decide(id, action) {
+    try {
+      await ops(`/follows/${id}/${action}`, { method: 'POST', body: {} });
+      reload();
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  return (
+    <Section title="Pending follow requests" error={error}>
+      <Table
+        columns={['Local user', 'Remote actor', 'Requested', '']}
+        rows={rows}
+        empty="No pending follow requests."
+        renderRow={r => (
+          <tr key={r.id}>
+            <td>@{r.username}</td>
+            <td className="admin-wrap">{r.remoteActorId}</td>
+            <td>{formatDate(r.createdUtc)}</td>
+            <td className="admin-actions">
+              <button className="btn btn--primary btn--sm" type="button" onClick={() => decide(r.id, 'approve')}>Approve</button>
+              <button className="btn btn--sm" type="button" onClick={() => decide(r.id, 'reject')}>Reject</button>
+            </td>
+          </tr>
+        )}
+      />
+    </Section>
+  );
+}
+
+function Moderation() {
+  const ops = useOps();
+  const domains = useOpsList('/moderation/blocked-domains');
+  const users = useOpsList('/moderation/blocked-users');
+  const reports = useOpsList('/moderation/reports?status=open');
+  const [domainForm, setDomainForm] = useState({ domain: '', reason: '', mode: 0 });
+  const [userForm, setUserForm] = useState({ remoteActorId: '', reason: '', shadowSilence: false });
+
+  async function submit(e, path, body, reset, list) {
+    e.preventDefault();
+    try {
+      await ops(path, { method: 'POST', body });
+      reset();
+      list.reload();
+    } catch (err) {
+      list.setError(err.message);
+    }
+  }
+
+  async function unblock(path, list) {
+    try {
+      await ops(path, { method: 'DELETE' });
+      list.reload();
+    } catch (err) {
+      list.setError(err.message);
+    }
+  }
+
+  async function resolve(id) {
+    try {
+      await ops(`/moderation/reports/${id}/resolve`, { method: 'POST' });
+      reports.reload();
+    } catch (err) {
+      reports.setError(err.message);
+    }
+  }
+
+  return (
+    <>
+      <Section title="Open reports" error={reports.error}>
+        <Table
+          columns={['Reporter', 'Target', 'Reason', 'Reported', '']}
+          rows={reports.rows}
+          empty="No open reports."
+          renderRow={r => (
+            <tr key={r.id}>
+              <td>@{r.reporterUsername}</td>
+              <td className="admin-wrap">{r.targetActorId || r.targetPostId || ''}</td>
+              <td>{r.reason}</td>
+              <td>{formatDate(r.createdUtc)}</td>
+              <td className="admin-actions">
+                <button className="btn btn--sm" type="button" onClick={() => resolve(r.id)}>Resolve</button>
+              </td>
+            </tr>
+          )}
+        />
+      </Section>
+
+      <Section title="Blocked domains" error={domains.error}>
+        <form
+          className="admin-form"
+          onSubmit={e => submit(e, '/moderation/blocked-domains', { ...domainForm, mode: Number(domainForm.mode) }, () => setDomainForm({ domain: '', reason: '', mode: 0 }), domains)}
+        >
+          <div className="field">
+            <label htmlFor="block-domain">Domain</label>
+            <input id="block-domain" className="input" required placeholder="example.social" value={domainForm.domain} onChange={e => setDomainForm(f => ({ ...f, domain: e.target.value }))} />
+          </div>
+          <div className="field">
+            <label htmlFor="block-domain-reason">Reason</label>
+            <input id="block-domain-reason" className="input" value={domainForm.reason} onChange={e => setDomainForm(f => ({ ...f, reason: e.target.value }))} />
+          </div>
+          <div className="field">
+            <label htmlFor="block-domain-mode">Mode</label>
+            <select id="block-domain-mode" className="input" value={domainForm.mode} onChange={e => setDomainForm(f => ({ ...f, mode: e.target.value }))}>
+              {BLOCK_MODES.map((m, i) => <option key={m} value={i}>{m}</option>)}
+            </select>
+          </div>
+          <button className="btn btn--primary" type="submit">Block domain</button>
+        </form>
+        <Table
+          columns={['Domain', 'Mode', 'Reason', 'Added', '']}
+          rows={domains.rows}
+          empty="No blocked domains."
+          renderRow={d => (
+            <tr key={d.id}>
+              <td>{d.domain}</td>
+              <td>{BLOCK_MODES[d.mode] ?? d.mode}</td>
+              <td>{d.reason}</td>
+              <td>{formatDate(d.createdUtc)}</td>
+              <td className="admin-actions">
+                <button className="btn btn--sm" type="button" onClick={() => unblock(`/moderation/blocked-domains/${d.id}`, domains)}>Unblock</button>
+              </td>
+            </tr>
+          )}
+        />
+      </Section>
+
+      <Section title="Blocked remote users" error={users.error}>
+        <form
+          className="admin-form"
+          onSubmit={e => submit(e, '/moderation/blocked-users', userForm, () => setUserForm({ remoteActorId: '', reason: '', shadowSilence: false }), users)}
+        >
+          <div className="field">
+            <label htmlFor="block-actor">Actor ID</label>
+            <input id="block-actor" className="input" required placeholder="https://example.social/users/name" value={userForm.remoteActorId} onChange={e => setUserForm(f => ({ ...f, remoteActorId: e.target.value }))} />
+          </div>
+          <div className="field">
+            <label htmlFor="block-actor-reason">Reason</label>
+            <input id="block-actor-reason" className="input" value={userForm.reason} onChange={e => setUserForm(f => ({ ...f, reason: e.target.value }))} />
+          </div>
+          <label className="admin-check">
+            <input type="checkbox" checked={userForm.shadowSilence} onChange={e => setUserForm(f => ({ ...f, shadowSilence: e.target.checked }))} /> Silence quietly
+          </label>
+          <button className="btn btn--primary" type="submit">Block user</button>
+        </form>
+        <Table
+          columns={['Actor', 'Silenced quietly', 'Reason', 'Added', '']}
+          rows={users.rows}
+          empty="No blocked users."
+          renderRow={u => (
+            <tr key={u.id}>
+              <td className="admin-wrap">{u.remoteActorId}</td>
+              <td>{u.shadowSilence ? 'Yes' : 'No'}</td>
+              <td>{u.reason}</td>
+              <td>{formatDate(u.createdUtc)}</td>
+              <td className="admin-actions">
+                <button className="btn btn--sm" type="button" onClick={() => unblock(`/moderation/blocked-users/${u.id}`, users)}>Unblock</button>
+              </td>
+            </tr>
+          )}
+        />
+      </Section>
+    </>
+  );
+}
+
+const DELIVERY_STATES = [
+  ['queued', 'Queued'],
+  ['retrying', 'Retrying'],
+  ['deadletter', 'Dead letter'],
+  ['delivered', 'Delivered'],
+  ['cancelled', 'Cancelled'],
+  ['all', 'All'],
+];
+const OUTBOUND_TYPES = ['Create', 'Update', 'Delete', 'Follow', 'Accept', 'Reject', 'Undo', 'Move', 'ProfileUpdateFanout'];
+const INBOUND_TYPES = ['Follow', 'Undo', 'Like', 'Announce', 'Create', 'Update', 'Delete', 'Flag', 'Accept', 'Reject', 'Block', 'Move'];
+const STATE_LABELS = { Queued: 'Queued', Retrying: 'Retrying', DeadLetter: 'Dead letter', Delivered: 'Delivered', Cancelled: 'Cancelled' };
+const REFRESH_MS = 15_000;
+
+// "https://mastodon.example/users/bob" as "mastodon.example/users/bob".
+function shortActor(actor) {
+  try {
+    const url = new URL(actor);
+    return `${url.host}${url.pathname}`;
+  } catch {
+    return actor || '';
+  }
+}
+
+function prettyJson(raw) {
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
+function FederationStats({ summary }) {
+  const rate = summary.successRate === null ? 'No attempts' : `${Math.round(summary.successRate * 100)}%`;
+  return (
+    <div className="admin-stats">
+      <div className="admin-stat"><strong>{summary.queued}</strong><span>Queued</span></div>
+      <div className="admin-stat"><strong>{summary.retrying}</strong><span>Failed, retrying</span></div>
+      <div className="admin-stat"><strong>{summary.deadLetter}</strong><span>Dead letter</span></div>
+      <div className="admin-stat"><strong>{summary.deliveredSince}</strong><span>Delivered, last {summary.windowHours}h</span></div>
+      <div className="admin-stat"><strong>{summary.inboundSince}</strong><span>Received, last {summary.windowHours}h</span></div>
+      <div className="admin-stat">
+        <strong>{rate}</strong>
+        <span>Delivery success, {summary.attemptsSince} attempts{summary.attemptsSince > 0 ? `, ${summary.averageResponseMs} ms avg` : ''}</span>
+      </div>
+    </div>
+  );
+}
+
+function WorkerLine({ summary }) {
+  const { worker, oldestWaitingUtc } = summary;
+  return (
+    <p className="muted admin-worker">
+      {worker.lastRunUtc
+        ? <>Delivery worker last ran <When value={worker.lastRunUtc} /> and sent {worker.lastRunDelivered}.</>
+        : 'Delivery worker has not run since the API started.'}
+      {oldestWaitingUtc && <> Oldest waiting delivery was queued <When value={oldestWaitingUtc} />.</>}
+      {worker.lastError && (
+        <span className="admin-worker__error"> Last worker error <When value={worker.lastErrorUtc} />: {worker.lastError}</span>
+      )}
+    </p>
+  );
+}
+
+function StateBadge({ state, detail }) {
+  return (
+    <span className={`admin-state admin-state--${state.toLowerCase()}`} title={detail || undefined}>
+      {STATE_LABELS[state] || state}
+      {detail && <span className="admin-state__detail">{detail}</span>}
+    </span>
+  );
+}
+
+function TypeFilter({ id, types, value, onChange }) {
+  return (
+    <label className="admin-filter" htmlFor={id}>
+      <span className="muted">Type</span>
+      <select id={id} className="input input--sm" value={value} onChange={e => onChange(e.target.value)}>
+        <option value="">All</option>
+        {types.map(t => <option key={t} value={t}>{t}</option>)}
+      </select>
+    </label>
+  );
+}
+
+function ActivityDetail({ id, refreshKey, onClose, onChanged }) {
+  const ops = useOps();
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let mounted = true;
+    ops(`/federation/activities/${id}`)
+      .then(result => { if (mounted) { setData(result); setError(''); } })
+      .catch(err => { if (mounted) setError(err.message); });
+    return () => { mounted = false; };
+  }, [ops, id, refreshKey]);
+
+  const activity = data?.activity;
+  return (
+    <Section
+      title="Activity"
+      error={error}
+      actions={(
+        <div className="admin-actions">
+          {activity && <DeliveryActions activity={activity} onChanged={onChanged} onError={setError} />}
+          <button className="btn btn--sm" type="button" onClick={onClose}>Close</button>
+        </div>
+      )}
+    >
+      {!data && !error && <p className="admin-empty">Loading…</p>}
+      {data && (
+        <div className="stack stack--md">
+          <dl className="admin-detail">
+            <dt>Type</dt><dd>{activity.type} ({data.direction.toLowerCase()})</dd>
+            <dt>Status</dt><dd><StateBadge state={activity.state} detail={activity.detail} /></dd>
+            <dt>Local user</dt><dd>@{activity.username}</dd>
+            {data.actor && <><dt>Actor</dt><dd className="admin-wrap">{data.actor}</dd></>}
+            {activity.destinationInbox && <><dt>Destination</dt><dd className="admin-wrap">{activity.destinationInbox}</dd></>}
+            <dt>Activity id</dt><dd className="admin-wrap">{activity.activityId}</dd>
+            <dt>Created</dt><dd>{formatDate(activity.createdUtc)}</dd>
+            {activity.deliveredUtc && <><dt>Delivered</dt><dd>{formatDate(activity.deliveredUtc)}</dd></>}
+            {activity.nextRetryUtc && activity.state === 'Retrying' && <><dt>Next retry</dt><dd>{formatDate(activity.nextRetryUtc)}</dd></>}
+          </dl>
+
+          {data.direction === 'Outbound' && (
+            <Table
+              columns={['Attempt', 'When', 'Result', 'HTTP', 'Time', 'Error']}
+              rows={data.attempts}
+              empty="No delivery attempts yet."
+              renderRow={a => (
+                <tr key={a.attemptNumber + a.attemptedUtc}>
+                  <td>{a.attemptNumber}</td>
+                  <td><When value={a.attemptedUtc} /></td>
+                  <td>{a.success ? 'Delivered' : 'Failed'}</td>
+                  <td>{a.httpStatusCode ?? ''}</td>
+                  <td>{a.responseTimeMs != null ? `${a.responseTimeMs} ms` : ''}</td>
+                  <td className="admin-wrap">{a.errorMessage}</td>
+                </tr>
+              )}
+            />
+          )}
+
+          <div>
+            <span className="eyebrow">Payload</span>
+            <pre className="admin-json">{prettyJson(data.payloadJson)}</pre>
+          </div>
+        </div>
+      )}
+    </Section>
+  );
+}
+
+function DeliveryActions({ activity, onChanged, onError }) {
+  const ops = useOps();
+  const canRetry = ['Retrying', 'DeadLetter', 'Cancelled'].includes(activity.state);
+  const canCancel = ['Queued', 'Retrying', 'DeadLetter'].includes(activity.state);
+
+  async function run(action) {
+    try {
+      await ops(`/federation/activities/${activity.id}/${action}`, { method: 'POST' });
+      onChanged();
+    } catch (err) {
+      onError(err.message);
+    }
+  }
+
+  return (
+    <>
+      {canRetry && (
+        <button className="btn btn--sm" type="button" onClick={() => run('retry')}>
+          {activity.state === 'Retrying' ? 'Retry now' : 'Requeue'}
+        </button>
+      )}
+      {canCancel && <button className="btn btn--sm btn--danger" type="button" onClick={() => run('cancel')}>Cancel</button>}
+    </>
+  );
+}
+
+function Federation() {
+  const ops = useOps();
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [state, setState] = useState('queued');
+  const [outboundType, setOutboundType] = useState('');
+  const [inboundType, setInboundType] = useState('');
+  const [selected, setSelected] = useState(null);
+
+  const outboundQuery = `/federation/outbound?state=${state}&limit=100${outboundType ? `&type=${encodeURIComponent(outboundType)}` : ''}`;
+  const inboundQuery = `/federation/inbound?limit=50${inboundType ? `&type=${encodeURIComponent(inboundType)}` : ''}`;
+  const summary = useOpsList('/federation/summary', refreshKey);
+  const outbound = useOpsList(outboundQuery, refreshKey);
+  const inbound = useOpsList(inboundQuery, refreshKey);
+  const servers = useOpsList('/federation/destinations?days=7', refreshKey);
+  const relay = useOpsList('/federation/relay');
+  const [relayInbox, setRelayInbox] = useState('');
+  const [leavingRelayId, setLeavingRelayId] = useState(null);
+
+  useEffect(() => {
+    if (!autoRefresh) return undefined;
+    const timer = setInterval(() => setRefreshKey(k => k + 1), REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [autoRefresh]);
+
+  const refresh = () => setRefreshKey(k => k + 1);
+
+  async function setParticipation(enabled) {
+    try {
+      await ops('/federation/relay/participation', { method: 'POST', body: { enabled } });
+      relay.reload();
+    } catch (err) {
+      relay.setError(err.message);
+    }
+  }
+
+  // Mastodon-style relays pass on our posts only once we follow them.
+  async function subscribeToRelay(e) {
+    e.preventDefault();
+    try {
+      await ops('/federation/relay/subscriptions', { method: 'POST', body: { inbox: relayInbox.trim() } });
+      setRelayInbox('');
+      relay.reload();
+    } catch (err) {
+      relay.setError(err.message);
+    }
+  }
+
+  async function leaveRelay(id) {
+    try {
+      await ops(`/federation/relay/subscriptions/${id}`, { method: 'DELETE' });
+      relay.reload();
+    } catch (err) {
+      relay.setError(err.message);
+    } finally {
+      setLeavingRelayId(null);
+    }
+  }
+
+  return (
+    <>
+      <Section
+        title="Federation"
+        error={summary.error}
+        actions={(
+          <div className="admin-actions">
+            <label className="admin-check">
+              <input type="checkbox" checked={autoRefresh} onChange={e => setAutoRefresh(e.target.checked)} />
+              Refresh every 15s
+            </label>
+            <button className="btn btn--sm" type="button" onClick={refresh}>Refresh</button>
+          </div>
+        )}
+      >
+        {!summary.rows && !summary.error && <p className="admin-empty">Loading…</p>}
+        {summary.rows && (
+          <>
+            <FederationStats summary={summary.rows} />
+            <WorkerLine summary={summary.rows} />
+          </>
+        )}
+      </Section>
+
+      {selected && (
+        <ActivityDetail
+          id={selected}
+          refreshKey={refreshKey}
+          onClose={() => setSelected(null)}
+          onChanged={refresh}
+        />
+      )}
+
+      <Section
+        title="Outgoing deliveries"
+        error={outbound.error}
+        actions={<TypeFilter id="outbound-type" types={OUTBOUND_TYPES} value={outboundType} onChange={setOutboundType} />}
+      >
+        <div className="row admin-filters" role="group" aria-label="Delivery state">
+          {DELIVERY_STATES.map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              className={`chip${state === value ? ' is-on' : ''}`}
+              aria-pressed={state === value}
+              onClick={() => setState(value)}
+            >
+              {label}
+              {summary.rows && value === 'queued' && ` (${summary.rows.queued})`}
+              {summary.rows && value === 'retrying' && ` (${summary.rows.retrying})`}
+              {summary.rows && value === 'deadletter' && ` (${summary.rows.deadLetter})`}
+            </button>
+          ))}
+        </div>
+        <Table
+          columns={['Queued', 'Type', 'From', 'To', 'Status', 'Attempts', 'Next retry', '']}
+          rows={outbound.rows}
+          empty="Nothing here."
+          renderRow={a => (
+            <tr key={a.id} className={selected === a.id ? 'is-selected' : undefined}>
+              <td><When value={a.createdUtc} /></td>
+              <td>{a.type}</td>
+              <td>@{a.username}</td>
+              <td className="admin-wrap" title={a.destinationInbox || undefined}>{a.destinationHost || 'All followers'}</td>
+              <td><StateBadge state={a.state} detail={a.detail} /></td>
+              <td>{a.attempts}</td>
+              <td>{a.state === 'Retrying' && <When value={a.nextRetryUtc} />}</td>
+              <td className="admin-actions">
+                <button className="btn btn--sm" type="button" onClick={() => setSelected(a.id)}>View</button>
+                <DeliveryActions activity={a} onChanged={refresh} onError={outbound.setError} />
+              </td>
+            </tr>
+          )}
+        />
+      </Section>
+
+      <Section
+        title="Incoming activities"
+        error={inbound.error}
+        actions={<TypeFilter id="inbound-type" types={INBOUND_TYPES} value={inboundType} onChange={setInboundType} />}
+      >
+        <Table
+          columns={['Received', 'Type', 'From', 'To', '']}
+          rows={inbound.rows}
+          empty="Nothing received yet."
+          renderRow={a => (
+            <tr key={a.id} className={selected === a.id ? 'is-selected' : undefined}>
+              <td><When value={a.createdUtc} /></td>
+              <td>{a.type}</td>
+              <td className="admin-wrap" title={a.actor || undefined}>{shortActor(a.actor)}</td>
+              <td>@{a.username}</td>
+              <td className="admin-actions">
+                <button className="btn btn--sm" type="button" onClick={() => setSelected(a.id)}>View</button>
+              </td>
+            </tr>
+          )}
+        />
+      </Section>
+
+      <Section title="Remote servers, last 7 days" error={servers.error}>
+        <Table
+          columns={['Server', 'Waiting', 'Attempts', 'Success', 'Last success', 'Last failure', 'Last error']}
+          rows={servers.rows}
+          empty="No deliveries in the last 7 days."
+          renderRow={s => (
+            <tr key={s.host}>
+              <td className="admin-wrap">{s.host}</td>
+              <td>{s.waiting}</td>
+              <td>{s.attempts}</td>
+              <td>{s.attempts ? `${Math.round((s.successes / s.attempts) * 100)}%` : ''}</td>
+              <td><When value={s.lastSuccessUtc} /></td>
+              <td><When value={s.lastFailureUtc} /></td>
+              <td className="admin-wrap">{s.lastError}</td>
+            </tr>
+          )}
+        />
+      </Section>
+
+      <Section
+        title="Relays"
+        error={relay.error}
+        actions={relay.rows && (
+          <button className="btn btn--sm" type="button" onClick={() => setParticipation(!relay.rows.enabled)}>
+            {relay.rows.enabled ? 'Disable relay participation' : 'Enable relay participation'}
+          </button>
+        )}
+      >
+        <p className="muted">
+          Participation is {relay.rows?.enabled ? 'on' : 'off'}. This resets when the API restarts. Public posts go to
+          active relays while it&apos;s on.
+        </p>
+        <form className="admin-form" onSubmit={subscribeToRelay}>
+          <div className="field">
+            <label htmlFor="relay-inbox">Relay inbox</label>
+            <input id="relay-inbox" className="input" type="url" required placeholder="https://relay.example/inbox" value={relayInbox} onChange={e => setRelayInbox(e.target.value)} />
+          </div>
+          <button className="btn btn--primary" type="submit">Subscribe</button>
+        </form>
+        <Table
+          columns={['Relay actor', 'Inbox', 'State', 'Since', '']}
+          rows={relay.rows ? relay.rows.subscriptions : null}
+          empty="No relay subscriptions."
+          renderRow={r => (
+            <tr key={r.id}>
+              <td className="admin-wrap">{r.relayActorId || 'Waiting for the relay to accept'}</td>
+              <td className="admin-wrap">{r.relayInbox}</td>
+              <td>{r.state === 'active' ? 'Active' : 'Pending'}{r.followedByUs ? '' : ' (follows us)'}</td>
+              <td>{formatDate(r.createdUtc)}</td>
+              <td>
+                {leavingRelayId === r.id ? (
+                  <span className="admin-actions">
+                    <button className="btn btn--sm" type="button" onClick={() => leaveRelay(r.id)}>Confirm</button>
+                    <button className="btn btn--sm" type="button" onClick={() => setLeavingRelayId(null)}>Cancel</button>
+                  </span>
+                ) : (
+                  <button className="btn btn--sm" type="button" onClick={() => setLeavingRelayId(r.id)}>Unsubscribe</button>
+                )}
+              </td>
+            </tr>
+          )}
+        />
+      </Section>
+    </>
+  );
+}
+
+// ---- Rules & policies ----
+
+const RULE_TEXT_MAX = 300;
+const RULE_HINT_MAX = 1000;
+
+// One rule, viewed or edited in place.
+function RuleRow({ rule, index, count, onSave, onDelete, onMove }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState({ text: rule.text, hint: rule.hint || '' });
+  const [confirming, setConfirming] = useState(false);
+
+  if (editing) {
+    return (
+      <li className="admin-rule">
+        <form
+          className="stack stack--sm"
+          onSubmit={async e => {
+            e.preventDefault();
+            if (await onSave(rule.id, draft)) setEditing(false);
+          }}
+        >
+          <label className="sr-only" htmlFor={`rule-text-${rule.id}`}>Rule</label>
+          <input id={`rule-text-${rule.id}`} className="input" required maxLength={RULE_TEXT_MAX} value={draft.text} onChange={e => setDraft(d => ({ ...d, text: e.target.value }))} />
+          <label className="sr-only" htmlFor={`rule-hint-${rule.id}`}>Explanation</label>
+          <textarea id={`rule-hint-${rule.id}`} className="input" rows={2} maxLength={RULE_HINT_MAX} placeholder="Explanation (optional)" value={draft.hint} onChange={e => setDraft(d => ({ ...d, hint: e.target.value }))} />
+          <div className="admin-actions">
+            <button className="btn btn--primary btn--sm" type="submit">Save</button>
+            <button className="btn btn--sm" type="button" onClick={() => { setDraft({ text: rule.text, hint: rule.hint || '' }); setEditing(false); }}>Cancel</button>
+          </div>
+        </form>
+      </li>
+    );
+  }
+
+  return (
+    <li className="admin-rule">
+      <div className="admin-rule__body">
+        <span className="admin-rule__number">{index + 1}</span>
+        <span>
+          <strong>{rule.text}</strong>
+          {rule.hint && <span className="admin-rule__hint">{rule.hint}</span>}
+        </span>
+      </div>
+      <div className="admin-actions">
+        <button className="btn btn--sm" type="button" disabled={index === 0} onClick={() => onMove(index, -1)} aria-label={`Move rule ${index + 1} up`}>↑</button>
+        <button className="btn btn--sm" type="button" disabled={index === count - 1} onClick={() => onMove(index, 1)} aria-label={`Move rule ${index + 1} down`}>↓</button>
+        <button className="btn btn--sm" type="button" onClick={() => setEditing(true)}>Edit</button>
+        {confirming ? (
+          <>
+            <button className="btn btn--danger btn--sm" type="button" onClick={() => onDelete(rule.id)}>Delete rule</button>
+            <button className="btn btn--sm" type="button" onClick={() => setConfirming(false)}>Keep</button>
+          </>
+        ) : (
+          <button className="btn btn--sm" type="button" onClick={() => setConfirming(true)}>Delete</button>
+        )}
+      </div>
+    </li>
+  );
+}
+
+function RulesEditor() {
+  const ops = useOps();
+  const { rows, error, setError, reload } = useOpsList('/rules');
+  const [draft, setDraft] = useState({ text: '', hint: '' });
+
+  async function run(action) {
+    try {
+      await action();
+      setError('');
+      await reload();
+      return true;
+    } catch (err) {
+      setError(err.message);
+      return false;
+    }
+  }
+
+  const add = e => {
+    e.preventDefault();
+    run(async () => {
+      await ops('/rules', { method: 'POST', body: draft });
+      setDraft({ text: '', hint: '' });
+    });
+  };
+  const save = (id, edit) => run(() => ops(`/rules/${id}`, { method: 'PUT', body: edit }));
+  const remove = id => run(() => ops(`/rules/${id}`, { method: 'DELETE' }));
+  const move = (index, step) => {
+    const ids = rows.map(r => r.id);
+    [ids[index], ids[index + step]] = [ids[index + step], ids[index]];
+    return run(() => ops('/rules/order', { method: 'PUT', body: { ids } }));
+  };
+
+  return (
+    <Section title="Server rules" error={error}>
+      <p className="muted">
+        Shown on <a href="/rules" target="_blank" rel="noopener">/rules</a> and on the sign-up form, where people agree to them.
+        Keep each one short; the explanation is optional.
+      </p>
+      {rows === null && <p className="admin-empty">Loading…</p>}
+      {rows?.length === 0 && <p className="admin-empty">No rules yet.</p>}
+      {rows?.length > 0 && (
+        <ol className="admin-rules">
+          {rows.map((rule, i) => (
+            <RuleRow key={rule.id} rule={rule} index={i} count={rows.length} onSave={save} onDelete={remove} onMove={move} />
+          ))}
+        </ol>
+      )}
+      <form className="admin-rule-form" onSubmit={add}>
+        <div className="field">
+          <label htmlFor="new-rule-text">New rule</label>
+          <input id="new-rule-text" className="input" required maxLength={RULE_TEXT_MAX} placeholder="Only post photos you took" value={draft.text} onChange={e => setDraft(d => ({ ...d, text: e.target.value }))} />
+        </div>
+        <div className="field">
+          <label htmlFor="new-rule-hint">Explanation (optional)</label>
+          <textarea id="new-rule-hint" className="input" rows={2} maxLength={RULE_HINT_MAX} value={draft.hint} onChange={e => setDraft(d => ({ ...d, hint: e.target.value }))} />
+        </div>
+        <button className="btn btn--primary" type="submit">Add rule</button>
+      </form>
+    </Section>
+  );
+}
+
+// The privacy policy or terms, in Markdown. The terms also take an effective date, a summary of changes and an
+// optional email to every account, as on Mastodon.
+function PolicyPageEditor({ slug, title }) {
+  const ops = useOps();
+  const [page, setPage] = useState(null);
+  const [form, setForm] = useState(null);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [saving, setSaving] = useState(false);
+  const terms = slug === 'terms-of-service';
+
+  useEffect(() => {
+    fetchPolicyPage(slug)
+      .then(found => {
+        setPage(found);
+        setForm({ markdown: found.markdown, effectiveDate: found.effectiveDate || '', changelog: found.changelog || '', notifyUsers: false });
+      })
+      .catch(err => setError(err.message));
+  }, [slug]);
+
+  async function save(e) {
+    e.preventDefault();
+    setSaving(true);
+    setNotice('');
+    try {
+      const body = terms
+        ? { markdown: form.markdown, effectiveDate: form.effectiveDate || null, changelog: form.changelog || null, notifyUsers: form.notifyUsers }
+        : { markdown: form.markdown };
+      const saved = await ops(`/pages/${slug}`, { method: 'PUT', body });
+      setPage(saved);
+      setForm(f => ({ ...f, notifyUsers: false }));
+      setError('');
+      setNotice(form.notifyUsers ? 'Saved. Every account with an email address is being told about the change.' : 'Saved.');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const set = key => e => setForm(f => ({ ...f, [key]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
+
+  return (
+    <Section title={title} error={error}>
+      {notice && <div className="auth-message">{notice}</div>}
+      {!form ? <p className="admin-empty">Loading…</p> : (
+        <form className="stack stack--sm" onSubmit={save}>
+          <p className="muted">
+            {page.updatedUtc
+              ? <>Last saved {formatDate(page.updatedUtc)}{page.notifiedUtc && <> · accounts last emailed {formatDate(page.notifiedUtc)}</>}. </>
+              : terms ? 'Not published yet. ' : 'This is Studiofed’s standard policy, shown until you save your own. '}
+            Written in Markdown; HTML isn’t allowed. Shown at <a href={`/${slug}`} target="_blank" rel="noopener">/{slug}</a>.
+          </p>
+          <label className="sr-only" htmlFor={`page-${slug}`}>{title}</label>
+          <textarea id={`page-${slug}`} className="input admin-page-editor" rows={18} value={form.markdown} onChange={set('markdown')} />
+          {terms && (
+            <div className="admin-form">
+              <div className="field">
+                <label htmlFor="terms-effective">Takes effect</label>
+                <input id="terms-effective" className="input" type="date" value={form.effectiveDate} onChange={set('effectiveDate')} />
+              </div>
+              <div className="field admin-form__wide">
+                <label htmlFor="terms-changelog">What’s changed (optional)</label>
+                <textarea id="terms-changelog" className="input" rows={2} maxLength={5000} value={form.changelog} onChange={set('changelog')} />
+              </div>
+              <label className="admin-check">
+                <input type="checkbox" checked={form.notifyUsers} onChange={set('notifyUsers')} /> Email every account about this change
+              </label>
+            </div>
+          )}
+          <div>
+            <button className="btn btn--primary" type="submit" disabled={saving}>{saving ? 'Saving…' : `Save ${title.toLowerCase()}`}</button>
+          </div>
+        </form>
+      )}
+    </Section>
+  );
+}
+
+function PoliciesAdmin() {
+  return (
+    <>
+      <RulesEditor />
+      {POLICY_PAGES.map(p => <PolicyPageEditor key={p.slug} slug={p.slug} title={p.title} />)}
+    </>
+  );
+}
+
+export function AdminPage() {
+  const { user } = useAuth();
+  // ?tab=sign-ups (the link in review emails) opens that tab.
+  const [tab, setTab] = useState(() => {
+    const wanted = new URLSearchParams(window.location.search).get('tab');
+    return TABS.find(t => t.toLowerCase().replace(/\s+/g, '-') === wanted) ?? TABS[0];
+  });
+
+  if (!user?.isAdmin) {
+    return (
+      <main className="container container--wide stack stack--md">
+        <div className="topbar">
+          <h1 className="topbar__title">Administration</h1>
+        </div>
+        <div className="auth-error">You do not have admin privileges.</div>
+      </main>
+    );
+  }
+
+  return (
+    <main className="container container--wide stack stack--lg">
+      <header className="topbar">
+        <h1 className="topbar__title">Administration</h1>
+      </header>
+
+      <div className="admin-tabs" role="tablist" aria-label="Administration sections">
+        {TABS.map(t => (
+          <button
+            key={t}
+            className={`chip${tab === t ? ' is-on' : ''}`}
+            type="button"
+            role="tab"
+            aria-selected={tab === t}
+            onClick={() => setTab(t)}
+          >
+            {t}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'Overview' && <Overview />}
+      {tab === 'Users' && <Users />}
+      {tab === 'Sign-ups' && <SignUps />}
+      {tab === 'Follow requests' && <FollowRequests />}
+      {tab === 'Moderation' && <Moderation />}
+      {tab === 'Federation' && <Federation />}
+      {tab === 'Rules & policies' && <PoliciesAdmin />}
+    </main>
+  );
+}

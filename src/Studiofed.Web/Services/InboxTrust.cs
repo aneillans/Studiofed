@@ -1,0 +1,72 @@
+using System.Text.Json;
+using Studiofed.Web.Data;
+using Studiofed.Web.Middleware;
+using Studiofed.Web.Options;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+namespace Studiofed.Web.Services;
+
+public enum InboxSender
+{
+    /// <summary>Signature checks are turned off (Federation:VerifyInboundSignatures), so nothing is known.</summary>
+    Unverified,
+
+    /// <summary>Signed by the activity's own actor.</summary>
+    Actor,
+
+    /// <summary>Signed by a relay we subscribe to, forwarding someone else's activity.</summary>
+    Relay,
+
+    /// <summary>Signed by someone other than the actor who isn't one of our relays: refused.</summary>
+    Mismatch
+}
+
+/// <summary>
+/// Decides whether an inbox delivery can be believed. The signature middleware proves who signed; this
+/// checks that the signer is the activity's actor. Relays sign activities they forward for others, so a
+/// subscribed relay is let through, marked as such, and what it forwards isn't trusted as written.
+/// </summary>
+public sealed class InboxTrust(AppDbContext db, IOptions<FederationOptions> options)
+{
+    public async Task<InboxSender> ClassifyAsync(HttpContext context, JsonElement activity, CancellationToken cancellationToken = default)
+    {
+        if (!options.Value.VerifyInboundSignatures)
+        {
+            return InboxSender.Unverified;
+        }
+
+        if (context.Items[SignatureVerificationMiddleware.SignedActorKey] is not string signer)
+        {
+            return InboxSender.Mismatch;
+        }
+
+        if (string.Equals(ActorOf(activity), signer, StringComparison.Ordinal))
+        {
+            return InboxSender.Actor;
+        }
+
+        return await db.RelaySubscriptions.AnyAsync(x => x.RelayActorId == signer, cancellationToken)
+            ? InboxSender.Relay
+            : InboxSender.Mismatch;
+    }
+
+    /// <summary>Whether <paramref name="actorUri"/> is a relay this instance subscribes to and that has accepted.</summary>
+    public Task<bool> IsRelayAsync(string? actorUri, CancellationToken cancellationToken = default)
+        => actorUri is null ? Task.FromResult(false) : db.RelaySubscriptions.AnyAsync(x => x.RelayActorId == actorUri && x.Approved, cancellationToken);
+
+    public static string? ActorOf(JsonElement activity)
+    {
+        if (!activity.TryGetProperty("actor", out var actor))
+        {
+            return null;
+        }
+
+        return actor.ValueKind switch
+        {
+            JsonValueKind.String => actor.GetString(),
+            JsonValueKind.Object when actor.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String => id.GetString(),
+            _ => null
+        };
+    }
+}

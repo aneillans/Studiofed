@@ -1,0 +1,259 @@
+using Amazon.Runtime;
+using Amazon.S3;
+using Studiofed.Web.Services;
+using Studiofed.Web.Data;
+using Studiofed.Web.Import.Pixelfed;
+using Studiofed.Web.Middleware;
+using Studiofed.Web.Options;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using StackExchange.Redis;
+using Studiofed.Web.Telemetry;
+using System.Threading.RateLimiting;
+
+// "migrate", "import-pixelfed …", "update-pixelfed-copies …" and "follow-accounts …" run with the server's configuration and exit. Their
+// options aren't configuration, so they're kept away from the host's command-line settings.
+const string MigrateCommand = "migrate";
+var command = args is [MigrateCommand or PixelfedImportCommand.Name or PixelfedCopyUpdateCommand.Name or Studiofed.Web.Commands.FollowAccountsCommand.Name, ..] ? args[0] : null;
+var commandArgs = command is null ? [] : args[1..];
+var builder = WebApplication.CreateBuilder(command is null ? args : []);
+builder.AddStudiofedTelemetry();
+
+builder.Services.AddControllers(options =>
+{
+    options.Filters.Add<Studiofed.Web.Middleware.AppScopeFilter>();
+    options.Filters.Add<Studiofed.Web.Middleware.MovedAccountFilter>();
+});
+builder.Services.AddScoped<Studiofed.Web.Middleware.MovedAccountFilter>();
+builder.Services.AddScoped<Studiofed.Web.Middleware.AppScopeFilter>();
+builder.Services.AddScoped<AppAuthorizations>();
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddOpenApi();
+
+builder.Services.Configure<S3Options>(builder.Configuration.GetSection(S3Options.SectionName));
+builder.Services.Configure<OpsOptions>(builder.Configuration.GetSection(OpsOptions.SectionName));
+builder.Services.AddFederationOptions(builder.Configuration);
+builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection(AuthOptions.SectionName));
+builder.Services.Configure<RegistrationOptions>(builder.Configuration.GetSection(RegistrationOptions.SectionName));
+builder.Services.Configure<AccountOptions>(builder.Configuration.GetSection(AccountOptions.SectionName));
+builder.Services.Configure<AlbumOptions>(builder.Configuration.GetSection(AlbumOptions.SectionName));
+builder.Services.Configure<ReplayProtectionOptions>(builder.Configuration.GetSection(ReplayProtectionOptions.SectionName));
+builder.Services.Configure<EmailOptions>(builder.Configuration.GetSection(EmailOptions.SectionName));
+builder.Services.Configure<AppsOptions>(builder.Configuration.GetSection(AppsOptions.SectionName));
+
+var replayOptions = builder.Configuration.GetSection(ReplayProtectionOptions.SectionName).Get<ReplayProtectionOptions>() ?? new ReplayProtectionOptions();
+builder.Services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer.Connect(replayOptions.RedisConnectionString));
+
+var connectionString = builder.Configuration.GetConnectionString("Postgres")
+    ?? "Host=localhost;Port=5432;Database=studiofed;Username=studiofed;Password=studiofed";
+
+builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connectionString));
+builder.Services.Configure<DatabaseOptions>(builder.Configuration.GetSection(DatabaseOptions.SectionName));
+
+// Work that one replica does at a time (migrations, whole-database sweeps) takes a Postgres advisory lock.
+builder.Services.AddSingleton<IClusterLock>(_ => new PostgresClusterLock(connectionString));
+
+// Register AWS SDK S3 client configured for any S3-compatible endpoint (AWS, MinIO, RustFS, Ceph …).
+builder.Services.AddSingleton<IAmazonS3>(_ =>
+{
+    var s3 = builder.Configuration.GetSection(S3Options.SectionName).Get<S3Options>() ?? new S3Options();
+    var scheme = s3.UseSsl ? "https" : "http";
+    var config = new AmazonS3Config
+    {
+        ServiceURL = $"{scheme}://{s3.Endpoint}",
+        ForcePathStyle = true   // required for self-hosted S3-compatible servers
+    };
+    var credentials = new BasicAWSCredentials(s3.AccessKey, s3.SecretKey);
+    return new AmazonS3Client(credentials, config);
+});
+
+builder.Services.AddScoped<IMediaStorage, S3MediaStorage>();
+builder.Services.AddSingleton<IImageProcessor, VipsImageProcessor>();
+builder.Services.AddSingleton<IImageMetadataReader, ExifMetadataReader>();
+builder.Services.AddScoped<ExifBackfill>();
+builder.Services.AddScoped<BlurHashBackfill>();
+builder.Services.AddScoped<AvatarBackfill>();
+builder.Services.AddHostedService<MediaBackfillService>();
+builder.Services.AddScoped<MediaRenditionService>();
+builder.Services.AddSingleton<IRenditionQueue, ChannelRenditionQueue>();
+builder.Services.AddHostedService<RenditionBackgroundService>();
+builder.Services.AddScoped<RenditionSweep>();
+builder.Services.AddHostedService<RenditionSweepService>();
+builder.Services.AddScoped<IImageRepository, PostgresImageRepository>();
+builder.Services.AddScoped<IUserRepository, PostgresUserRepository>();
+builder.Services.AddScoped<IFollowRequestRepository, PostgresFollowRequestRepository>();
+builder.Services.AddScoped<IBlockedDomainRepository, PostgresBlockedDomainRepository>();
+builder.Services.AddScoped<IBlockedUserRepository, PostgresBlockedUserRepository>();
+builder.Services.AddScoped<IModerationRepository, PostgresModerationRepository>();
+builder.Services.AddScoped<IInstanceStatsRepository, PostgresInstanceStatsRepository>();
+builder.Services.AddScoped<IRelaySubscriptionRepository, PostgresRelaySubscriptionRepository>();
+builder.Services.AddScoped<IRelayService, RelayService>();
+builder.Services.AddScoped<IRelayParticipationStore, RelayParticipationStore>();
+builder.Services.AddScoped<IActivityRepository, PostgresActivityRepository>();
+builder.Services.AddScoped<IDeliveryRepository, PostgresDeliveryRepository>();
+builder.Services.AddScoped<IAnnounceActivityRepository, PostgresAnnounceActivityRepository>();
+builder.Services.AddScoped<IDeleteActivityRepository, PostgresDeleteActivityRepository>();
+builder.Services.AddScoped<IUpdateActivityRepository, PostgresUpdateActivityRepository>();
+builder.Services.AddScoped<IUndoActivityRepository, PostgresUndoActivityRepository>();
+builder.Services.AddScoped<IFederationInboxService, FederationInboxService>();
+builder.Services.AddScoped<IFederationDeliveryService, FederationDeliveryService>();
+builder.Services.AddSingleton<IActivityPubService, ActivityPubService>();
+builder.Services.AddScoped<IOpsAuthService, OpsAuthService>();
+builder.Services.AddSingleton<IActivityPubSignatureService, ActivityPubSignatureService>();
+builder.Services.AddSingleton<IReplayProtectionService, RedisReplayProtectionService>();
+builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddScoped<Registrations>();
+builder.Services.AddScoped<Invites>();
+builder.Services.AddHostedService<SignUpCleanupService>();
+builder.Services.AddScoped<Accounts>();
+builder.Services.AddScoped<AccountMoves>();
+builder.Services.AddScoped<Albums>();
+builder.Services.AddScoped<Policies>();
+builder.Services.AddHostedService<AccountCleanupService>();
+builder.Services.AddScoped<IImagePostingService, ImagePostingService>();
+builder.Services.AddScoped<IAdminRecipientResolver, AdminRecipientResolver>();
+builder.Services.AddScoped<IEmailNotificationService, EmailNotificationService>();
+builder.Services.AddSingleton<IEmailQueue, ChannelEmailQueue>();
+builder.Services.AddSingleton<IEmailSender, SmtpEmailSender>();
+builder.Services.AddScoped<DataSeeder>();
+builder.Services.AddScoped<IFederationMonitor, PostgresFederationMonitor>();
+builder.Services.AddScoped<IPublicProfiles, PostgresPublicProfiles>();
+builder.Services.AddScoped<IRemoteActors, RemoteActors>();
+builder.Services.AddScoped<IFollows, Follows>();
+builder.Services.AddScoped<InboxTrust>();
+builder.Services.AddScoped<IInstanceActor, InstanceActor>();
+builder.Services.AddScoped<IRemotePosts, RemotePosts>();
+builder.Services.AddScoped<IRemoteGifs, RemoteGifs>();
+builder.Services.AddScoped<ILikes, Likes>();
+builder.Services.AddScoped<IComments, Comments>();
+builder.Services.AddScoped<IBoosts, Boosts>();
+builder.Services.AddScoped<IRelayFollows, RelayFollows>();
+builder.Services.AddOptions<PostOptions>()
+    .Bind(builder.Configuration.GetSection(PostOptions.SectionName))
+    .Validate(o => o.MaxImagesPerPost is >= 1 and <= 50, "Posts:MaxImagesPerPost must be between 1 and 50.")
+    .Validate(o => o.MaxFileBytes is > 0 and <= PostOptions.MaxRequestBytes, "Posts:MaxFileBytes must be positive and at most 256 MB.")
+    .ValidateOnStart();
+builder.Services.AddSingleton<FederationWorkerStatus>();
+builder.Services.AddHostedService<FederationDeliveryBackgroundService>();
+builder.Services.AddHostedService<RemoteBackfillService>();
+builder.Services.AddHostedService<EmailBackgroundService>();
+
+// Configure HTTP client for federation with timeout
+var allowLocalNetwork = builder.Configuration.GetValue<bool>("Federation:AllowLocalNetwork");
+builder.Services.AddHttpClient("federation", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(30);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("Studiofed (+https://github.com/aneillans/Studiofed)");
+}).ConfigurePrimaryHttpMessageHandler(() => FederationNetwork.CreateHandler(allowLocalNetwork));
+
+// Browser traces go on to the collector (TelemetryController), capped per client address.
+builder.Services.AddHttpClient(Studiofed.Web.Controllers.TelemetryController.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(10));
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy(Studiofed.Web.Controllers.TelemetryController.RateLimitPolicy, context =>
+    {
+        var perMinute = context.RequestServices.GetRequiredService<IOptions<TelemetryOptions>>().Value.Browser.RequestsPerMinute;
+        var client = context.Request.Headers["X-Forwarded-For"].ToString().Split(',')[0].Trim() is { Length: > 0 } forwarded
+            ? forwarded
+            : context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(client, _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = Math.Max(1, perMinute),
+            Window = TimeSpan.FromMinutes(1)
+        });
+    });
+    options.AddPolicy(Studiofed.Web.Controllers.OAuthController.RateLimitPolicy, context =>
+    {
+        var perMinute = context.RequestServices.GetRequiredService<IOptions<AppsOptions>>().Value.RequestsPerMinute;
+        var client = context.Request.Headers["X-Forwarded-For"].ToString().Split(',')[0].Trim() is { Length: > 0 } forwarded
+            ? forwarded
+            : context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(client, _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = Math.Max(1, perMinute),
+            Window = TimeSpan.FromMinutes(1)
+        });
+    });
+});
+
+// Unhandled errors answer with a problem document carrying the trace id, so a report can be matched to its trace.
+builder.Services.AddProblemDetails();
+
+builder.Services.AddHealthChecks()
+    .AddCheck<PostgresHealthCheck>("postgres", tags: ["ready"])
+    .AddCheck<ValkeyHealthCheck>("valkey", tags: ["ready"])
+    .AddCheck<StorageHealthCheck>("storage", tags: ["ready"]);
+
+builder.Services.AddCors(options =>
+{
+    options.AddDefaultPolicy(policy =>
+        policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod());
+});
+
+var app = builder.Build();
+
+if (app.Services.GetRequiredService<IOptions<RegistrationOptions>>().Value.RequireEmailConfirmation
+    && !app.Services.GetRequiredService<IOptions<EmailOptions>>().Value.Enabled)
+{
+    app.Logger.LogWarning("Registration:RequireEmailConfirmation is on but Email:Enabled is off: new accounts can't be sent a confirmation link, so they're created without one.");
+}
+
+if (!app.Services.GetRequiredService<IOptions<FederationOptions>>().Value.VerifyInboundSignatures)
+{
+    app.Logger.LogWarning("Federation:VerifyInboundSignatures is off: inbox deliveries are accepted without checking who sent them. Use this only for local testing.");
+}
+
+var telemetry = app.Services.GetRequiredService<IOptions<TelemetryOptions>>().Value;
+if (telemetry.Browser.Enabled && telemetry.ResolveBrowser(Environment.GetEnvironmentVariable) is null)
+{
+    app.Logger.LogWarning("Telemetry:Browser:Enabled is on but there's nowhere to send browser traces: set Telemetry:Browser:Endpoint to the collector's OTLP/HTTP traces address, or send traces over http/protobuf.");
+}
+
+if (app.Environment.IsDevelopment())
+{
+    app.MapOpenApi();
+}
+
+using (var scope = app.Services.CreateScope())
+{
+    // The server migrates unless told not to (Database:MigrateOnStartup); the commands always do.
+    var migrate = command is not null || app.Services.GetRequiredService<IOptions<DatabaseOptions>>().Value.MigrateOnStartup;
+    var seeder = scope.ServiceProvider.GetRequiredService<DataSeeder>();
+    await seeder.SeedAsync(migrate);
+}
+
+if (command == MigrateCommand)
+{
+    app.Logger.LogInformation("Database migrated.");
+    return 0;
+}
+
+if (command is not null)
+{
+    return command switch
+    {
+        PixelfedImportCommand.Name => await PixelfedImportCommand.RunAsync(app.Services, commandArgs),
+        Studiofed.Web.Commands.FollowAccountsCommand.Name => await Studiofed.Web.Commands.FollowAccountsCommand.RunAsync(app.Services, commandArgs),
+        _ => await PixelfedCopyUpdateCommand.RunAsync(app.Services, commandArgs)
+    };
+}
+
+// Health endpoints are mapped before HTTPS redirection so container probes work over plain HTTP.
+app.MapHealthChecks("/api/health/live", new HealthCheckOptions { Predicate = _ => false, ResponseWriter = HealthResponseWriter.WriteAsync });
+app.MapHealthChecks("/api/health/ready", new HealthCheckOptions { Predicate = c => c.Tags.Contains("ready"), ResponseWriter = HealthResponseWriter.WriteAsync });
+
+app.UseExceptionHandler();
+app.UseHttpsRedirection();
+app.UseMiddleware<SignatureVerificationMiddleware>();
+app.UseCors();
+app.UseRouting();
+app.UseRateLimiter();
+app.UseAuthorization();
+app.MapControllers();
+
+app.Run();
+return 0;
+
+public partial class Program;

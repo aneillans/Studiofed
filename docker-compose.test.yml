@@ -1,0 +1,53 @@
+services:
+  postgres:
+    image: docker.io/pgautoupgrade/pgautoupgrade:latest
+    environment:
+      POSTGRES_DB: studiofed_test
+      POSTGRES_USER: studiofed
+      POSTGRES_PASSWORD: studiofed
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U studiofed -d studiofed_test"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  rustfs:
+    image: docker.io/rustfs/rustfs:latest
+    command: server /data
+    environment:
+      RUSTFS_ACCESS_KEY: studiofed
+      RUSTFS_SECRET_KEY: studiofed-secret
+      RUSTFS_CONSOLE_ENABLE: "true"
+
+  valkey:
+    image: docker.io/valkey/valkey:8-alpine
+    command: valkey-server --save "" --appendonly no --loglevel warning
+
+  tests:
+    image: mcr.microsoft.com/dotnet/sdk:11.0
+    working_dir: /workspace
+    volumes:
+      - ./:/workspace
+    environment:
+      ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=studiofed_test;Username=studiofed;Password=studiofed
+      S3__Endpoint: rustfs:9000
+      S3__AccessKey: studiofed
+      S3__SecretKey: studiofed-secret
+      S3__Bucket: images
+      S3__UseSsl: "false"
+      Ops__ApiToken: test-token
+      Registration__Mode: "Open"
+      Auth__MinPasswordLength: "8"
+      Auth__ExposePasswordResetTokenInResponse: "true"
+      Federation__DefaultAdminUsername: admin
+      ReplayProtection__RedisConnectionString: valkey:6379
+      ReplayProtection__KeyPrefix: "studiofed:replay:"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rustfs:
+        condition: service_started
+      valkey:
+        condition: service_started
+    command: >
+      bash -lc "dotnet test tests/Studiofed.Web.Tests/Studiofed.Web.Tests.csproj --configuration Release"

@@ -1,0 +1,136 @@
+import { NavLink } from 'react-router-dom';
+import { useAuth } from '../contexts/AuthContext';
+import { Avatar } from './Avatar';
+import { PolicyLinks } from './PolicyLinks';
+
+export function AppShell({ children }) {
+  const { user } = useAuth();
+
+  return (
+    <div className="app">
+      <aside className="rail" aria-label="Primary">
+        <NavLink className="rail__brand" to="/" aria-label="Studiofed — home">
+          <svg className="rail__brand-mark" width="26" height="26" aria-hidden="true">
+            <use href="#i-aperture" />
+          </svg>
+          <span className="rail__brand-word">Studiofed</span>
+        </NavLink>
+
+        <nav className="rail__nav" aria-label="Sections">
+          <NavLink
+            className={({ isActive }) => `rail__link${isActive ? ' is-active' : ''}`}
+            to="/feed"
+          >
+            <svg width="22" height="22" aria-hidden="true"><use href="#i-home" /></svg>
+            <span className="rail__link-label">Feed</span>
+          </NavLink>
+          <NavLink
+            className={({ isActive }) => `rail__link${isActive ? ' is-active' : ''}`}
+            to="/explore"
+          >
+            <svg width="22" height="22" aria-hidden="true"><use href="#i-compass" /></svg>
+            <span className="rail__link-label">Explore</span>
+          </NavLink>
+          {user && (
+            <NavLink
+              className={({ isActive }) => `rail__link${isActive ? ' is-active' : ''}`}
+              to="/upload"
+            >
+              <svg width="22" height="22" aria-hidden="true"><use href="#i-plus" /></svg>
+              <span className="rail__link-label">Create</span>
+            </NavLink>
+          )}
+          <NavLink
+            className={({ isActive }) => `rail__link${isActive ? ' is-active' : ''}`}
+            to="/profile"
+          >
+            <svg width="22" height="22" aria-hidden="true"><use href="#i-user" /></svg>
+            <span className="rail__link-label">Profile</span>
+          </NavLink>
+          {user?.isAdmin && (
+            <NavLink
+              className={({ isActive }) => `rail__link${isActive ? ' is-active' : ''}`}
+              to="/admin"
+            >
+              <svg width="22" height="22" aria-hidden="true"><use href="#i-settings" /></svg>
+              <span className="rail__link-label">Admin</span>
+            </NavLink>
+          )}
+        </nav>
+
+        <PolicyLinks className="rail__policies" />
+
+         {user ? (
+           <NavLink className="rail__foot" to="/profile">
+             <Avatar username={user.username} src={user.iconUrl} size="sm" />
+             <span>
+               <span className="rail__foot-name">{user.username}</span>
+               <span className="rail__foot-handle">@{user.username}</span>
+             </span>
+           </NavLink>
+         ) : (
+           <NavLink className="rail__foot" to="/auth">
+             <Avatar size="sm" />
+             <span>
+               <span className="rail__foot-name">Sign in</span>
+               <span className="rail__foot-handle">or create account</span>
+             </span>
+           </NavLink>
+         )}
+      </aside>
+
+      <div className="main">
+        {user?.movedToUri && (
+          <div className="moved-banner" role="status">
+            This account has moved and is read-only. <NavLink to="/profile?tab=settings">Manage the move</NavLink>
+          </div>
+        )}
+        {children}
+      </div>
+
+       {/* Mobile tab bar */}
+       <nav className="tabbar" aria-label="Primary mobile">
+         <NavLink
+           className={({ isActive }) => `tabbar__link${isActive ? ' is-active' : ''}`}
+           to="/feed"
+         >
+           <svg width="24" height="24" aria-hidden="true"><use href="#i-home" /></svg>
+           <span className="sr-only">Feed</span>
+         </NavLink>
+         <NavLink
+           className={({ isActive }) => `tabbar__link${isActive ? ' is-active' : ''}`}
+           to="/explore"
+         >
+           <svg width="24" height="24" aria-hidden="true"><use href="#i-compass" /></svg>
+           <span className="sr-only">Explore</span>
+         </NavLink>
+         {user && (
+           <NavLink
+             className={({ isActive }) => `tabbar__link${isActive ? ' is-active' : ''}`}
+             to="/upload"
+           >
+             <svg width="24" height="24" aria-hidden="true"><use href="#i-plus" /></svg>
+             <span className="sr-only">Create</span>
+           </NavLink>
+         )}
+         <NavLink
+           className={({ isActive }) => `tabbar__link${isActive ? ' is-active' : ''}`}
+           to="/profile"
+         >
+           <svg width="24" height="24" aria-hidden="true"><use href="#i-user" /></svg>
+           <span className="sr-only">Profile</span>
+         </NavLink>
+         {user?.isAdmin && (
+           <NavLink
+             className={({ isActive }) => `tabbar__link${isActive ? ' is-active' : ''}`}
+             to="/admin"
+           >
+             <svg width="24" height="24" aria-hidden="true"><use href="#i-settings" /></svg>
+             <span className="sr-only">Admin</span>
+           </NavLink>
+         )}
+       </nav>
+    </div>
+  );
+}
+

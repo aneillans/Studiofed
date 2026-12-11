@@ -1,0 +1,780 @@
+using System.Text.Json;
+using Studiofed.Web.Controllers;
+using Studiofed.Web.Data;
+using Studiofed.Web.Models;
+using Studiofed.Web.Options;
+using Studiofed.Web.Services;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Studiofed.Web.Tests;
+
+public sealed class RemotePostsTests
+{
+    private const string Carol = "https://remote.example/users/carol";
+    private const string CarolFollowers = "https://remote.example/users/carol/followers";
+    private const string Public = "https://www.w3.org/ns/activitystreams#Public";
+    private const string Dave = "https://other.example/users/dave";
+
+    // ---- what gets stored ----
+
+    [Fact]
+    public async Task Create_FromAFollowedAccount_StoresThePost_WithItsImagesInOrder()
+    {
+        var (db, posts) = New();
+        Follow(db, accepted: true);
+
+        await posts.HandleAsync(Activity("Create", Carol, Note("1", images: 2, tags: ["Sunset", "#sea"])), forwardedByRelay: false);
+
+        var post = await db.RemotePosts.Include(x => x.Media).SingleAsync();
+        Assert.Equal("https://remote.example/notes/1", post.Uri);
+        Assert.Equal("Golden hour\nat the pier", post.Content);
+        Assert.Equal(RemotePostVisibility.Public, post.Visibility);
+        Assert.Equal(["sunset", "sea"], post.Tags);
+        Assert.Equal("https://remote.example/@carol/1", post.Url);
+        Assert.Equal(["https://media.remote.example/0.jpg", "https://media.remote.example/1.jpg"], post.Ordered.Select(m => m.Url));
+        Assert.Equal(["alt 0", "alt 1"], post.Ordered.Select(m => m.AltText));
+        Assert.Equal((1200, 800), (post.Cover!.Width!.Value, post.Cover.Height!.Value));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(null)]
+    public async Task Create_IsIgnored_UnlessSomeoneHereHasAnAcceptedFollow(bool? accepted)
+    {
+        var (db, posts) = New();
+        if (accepted is { } state)
+        {
+            Follow(db, state);
+        }
+        else
+        {
+            AddCarol(db);
+        }
+
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), false);
+
+        Assert.Empty(db.RemotePosts);
+    }
+
+    [Fact]
+    public async Task Create_KeepsTheLicenceThePostArrivedWith_AndAnUpdateChangesIt()
+    {
+        var (db, posts) = New();
+        Follow(db, accepted: true);
+        var note = Note("lic");
+        note["license"] = "https://creativecommons.org/licenses/by-sa/4.0/";
+
+        await posts.HandleAsync(Activity("Create", Carol, note), forwardedByRelay: false);
+
+        var stored = await db.RemotePosts.AsNoTracking().SingleAsync();
+        Assert.Equal(PhotoLicense.CcBySa, stored.License);
+
+        var edited = Note("lic");
+        edited["license"] = "https://example.com/unknown";
+        edited["updated"] = DateTimeOffset.UtcNow.ToString("O");
+        await posts.HandleAsync(Activity("Update", Carol, edited), forwardedByRelay: false);
+        Assert.Null((await db.RemotePosts.AsNoTracking().SingleAsync()).License);
+    }
+
+    [Fact]
+    public async Task Create_SkipsPostsWithoutAnImage_ButKeepsOtherAttachmentsAlongsideOne()
+    {
+        var (db, posts) = New();
+        Follow(db, true);
+
+        await posts.HandleAsync(Activity("Create", Carol, Note("text", images: 0)), false);
+        await posts.HandleAsync(Activity("Create", Carol, Note("video", images: 0, extra: [Attachment("https://media.remote.example/v.mp4", "video/mp4")])), false);
+        await posts.HandleAsync(Activity("Create", Carol, Note("mixed", images: 1, extra: [Attachment("https://media.remote.example/v.mp4", "video/mp4")])), false);
+
+        var post = await db.RemotePosts.Include(x => x.Media).SingleAsync();
+        Assert.EndsWith("/mixed", post.Uri);
+        Assert.Equal([RemoteMediaKind.Image, RemoteMediaKind.Video], post.Ordered.Select(m => m.Kind));
+    }
+
+    [Fact]
+    public async Task Create_ReadsVisibilityFromAddressing_AndSkipsDirectMessages()
+    {
+        var (db, posts) = New();
+        Follow(db, true);
+
+        await posts.HandleAsync(Activity("Create", Carol, Note("unlisted", to: [CarolFollowers], cc: [Public])), false);
+        await posts.HandleAsync(Activity("Create", Carol, Note("followers", to: [CarolFollowers], cc: [])), false);
+        await posts.HandleAsync(Activity("Create", Carol, Note("direct", to: ["https://studiofed.example/users/alice"], cc: [])), false);
+
+        var stored = await db.RemotePosts.ToDictionaryAsync(x => x.Uri.Split('/').Last(), x => x.Visibility);
+        Assert.Equal(RemotePostVisibility.Unlisted, stored["unlisted"]);
+        Assert.Equal(RemotePostVisibility.FollowersOnly, stored["followers"]);
+        Assert.False(stored.ContainsKey("direct"));
+    }
+
+    [Fact]
+    public async Task Create_RefusesReplies_ObjectsAttributedToSomeoneElse_AndObjectsOnAnotherServer()
+    {
+        var (db, posts) = New();
+        Follow(db, true);
+
+        await posts.HandleAsync(Activity("Create", Carol, Note("reply", inReplyTo: "https://elsewhere.example/notes/9")), false);
+        await posts.HandleAsync(Activity("Create", Carol, Note("theirs", attributedTo: "https://remote.example/users/dave")), false);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1", id: "https://elsewhere.example/notes/1")), false);
+
+        Assert.Empty(db.RemotePosts);
+    }
+
+    [Fact]
+    public async Task Create_DropsUnsafeLinks_AndPullsFutureDatesBackToNow()
+    {
+        var (db, posts) = New();
+        Follow(db, true);
+        var note = Note("1", images: 1, published: "2099-01-01T00:00:00Z",
+            extra: [Attachment("javascript:alert(1)", "image/png"), Attachment("http://plain.remote.example/x.jpg", "image/jpeg")]);
+
+        await posts.HandleAsync(Activity("Create", Carol, note), false);
+
+        var post = await db.RemotePosts.Include(x => x.Media).SingleAsync();
+        Assert.Single(post.Media);
+        Assert.True(post.PublishedUtc <= DateTimeOffset.UtcNow);
+    }
+
+    [Fact]
+    public async Task Create_IsIgnored_FromABlockedServerOrAccount()
+    {
+        var (db, posts) = New();
+        Follow(db, true);
+        db.BlockedDomains.Add(new BlockedDomain { Domain = "REMOTE.example" });
+        await db.SaveChangesAsync();
+
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), false);
+
+        Assert.Empty(db.RemotePosts);
+    }
+
+    [Fact]
+    public async Task Create_SentTwice_IsStoredOnce()
+    {
+        var (db, posts) = New();
+        Follow(db, true);
+
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), false);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), false);
+
+        Assert.Single(db.RemotePosts);
+    }
+
+    [Fact]
+    public async Task Create_ByReference_IsFetchedFromItsServer()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        Follow(db, true);
+        remote.Objects["https://remote.example/notes/1"] = Note("1").ToJsonString();
+
+        await posts.HandleAsync(Activity("Create", Carol, JsonValue("https://remote.example/notes/1")), false);
+
+        Assert.Single(db.RemotePosts);
+    }
+
+    [Fact]
+    public async Task RelayForwardedCreate_IsFetchedFromItsOrigin_NotTrustedAsSent()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        Follow(db, true);
+        remote.Objects["https://remote.example/notes/1"] = Note("1", content: "<p>from origin</p>").ToJsonString();
+        var forwarded = Activity("Create", Carol, Note("1", content: "<p>forged</p>"));
+
+        await posts.HandleAsync(forwarded, forwardedByRelay: true);
+        await posts.HandleAsync(Activity("Create", Carol, JsonValue("https://remote.example/notes/2")), forwardedByRelay: true);
+
+        Assert.Equal("from origin", (await db.RemotePosts.SingleAsync()).Content);
+        Assert.Contains("https://remote.example/notes/2", remote.Fetched);
+    }
+
+    [Fact]
+    public async Task RelayForwardedCreate_IsIgnored_WhenWhatComesBackIsSomethingElse()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        Follow(db, true);
+        remote.Objects["https://remote.example/notes/1"] = Note("other").ToJsonString();
+
+        await posts.HandleAsync(Activity("Create", Carol, JsonValue("https://remote.example/notes/1")), forwardedByRelay: true);
+
+        Assert.Empty(db.RemotePosts);
+    }
+
+    // ---- relayed posts ----
+
+    [Fact]
+    public async Task RelaysAnnounce_KeepsThePublicPost_FromItsOrigin_WithoutAFollow()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        remote.Objects["https://remote.example/notes/1"] = Note("1", content: "<p>from origin</p>").ToJsonString();
+
+        await posts.HandleAsync(Activity("Announce", "https://relay.example/actor", JsonValue("https://remote.example/notes/1")), forwardedByRelay: true);
+
+        var post = await db.RemotePosts.Include(x => x.RemoteActor).SingleAsync();
+        Assert.Equal(("from origin", Carol), (post.Content, post.RemoteActor!.Uri));
+        Assert.NotNull(post.RelayedUtc);
+        Assert.Empty(db.RemoteFollows);
+    }
+
+    [Theory]
+    [InlineData("unlisted")]
+    [InlineData("followers")]
+    [InlineData("reply")]
+    [InlineData("other-server")]
+    public async Task RelaysAnnounce_KeepsNothing_ButPublicPhotoPostsFromTheirOwnServer(string kind)
+    {
+        var (db, posts, remote) = NewWithRemote();
+        remote.Objects["https://remote.example/notes/1"] = (kind switch
+        {
+            "unlisted" => Note("1", to: [CarolFollowers], cc: [Public]),
+            "followers" => Note("1", to: [CarolFollowers], cc: []),
+            "reply" => Note("1", inReplyTo: "https://remote.example/notes/0"),
+            _ => Note("1", attributedTo: Dave)
+        }).ToJsonString();
+
+        await posts.HandleAsync(Activity("Announce", "https://relay.example/actor", JsonValue("https://remote.example/notes/1")), forwardedByRelay: true);
+
+        Assert.Empty(db.RemotePosts);
+    }
+
+    [Fact]
+    public async Task RelayedPost_OutlivesAnUnfollow_ButNotItsRetention()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        remote.Objects["https://remote.example/notes/1"] = Note("1").ToJsonString();
+        await posts.HandleAsync(Activity("Announce", "https://relay.example/actor", JsonValue("https://remote.example/notes/1")), forwardedByRelay: true);
+        var carol = await db.RemoteActors.SingleAsync(x => x.Uri == Carol);
+
+        await RemotePosts.PruneUnfollowedAsync(db, carol.Id);
+        Assert.Single(db.RemotePosts);
+
+        Assert.Equal(0, await posts.PruneRelayedAsync(0));
+        Assert.Equal(0, await posts.PruneRelayedAsync(30));
+        (await db.RemotePosts.SingleAsync()).RelayedUtc = DateTimeOffset.UtcNow.AddDays(-31);
+        await db.SaveChangesAsync();
+
+        Assert.Equal(1, await posts.PruneRelayedAsync(30));
+        Assert.Empty(db.RemotePosts);
+        Assert.Empty(db.RemotePostMedia);
+    }
+
+    [Fact]
+    public async Task RelayedPost_PastRetention_StaysWhileItsAuthorIsFollowed()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        Follow(db, true);
+        remote.Objects["https://remote.example/notes/1"] = Note("1").ToJsonString();
+        await posts.HandleAsync(Activity("Announce", "https://relay.example/actor", JsonValue("https://remote.example/notes/1")), forwardedByRelay: true);
+        (await db.RemotePosts.SingleAsync()).RelayedUtc = DateTimeOffset.UtcNow.AddDays(-31);
+        await db.SaveChangesAsync();
+
+        Assert.Equal(0, await posts.PruneRelayedAsync(30));
+
+        var post = await db.RemotePosts.SingleAsync();
+        Assert.Null(post.RelayedUtc);
+    }
+
+    [Fact]
+    public async Task RelayForwardedDelete_CountsOnlyOnceTheOriginSaysItsGone()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), false);
+        var forwarded = Activity("Delete", Carol, Tombstone("https://remote.example/notes/1"));
+
+        await posts.HandleAsync(forwarded, forwardedByRelay: true);
+        Assert.Single(db.RemotePosts);
+
+        remote.Gone.Add("https://remote.example/notes/1");
+        await posts.HandleAsync(forwarded, forwardedByRelay: true);
+        Assert.Empty(db.RemotePosts);
+    }
+
+    [Fact]
+    public async Task RelayForwardedAccountDelete_CountsOnlyOnceTheOriginSaysItsGone()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), false);
+
+        await posts.HandleAsync(Activity("Delete", Carol, JsonValue(Carol)), forwardedByRelay: true);
+        Assert.Single(db.RemotePosts);
+
+        remote.Gone.Add(Carol);
+        await posts.HandleAsync(Activity("Delete", Carol, JsonValue(Carol)), forwardedByRelay: true);
+        Assert.Empty(db.RemotePosts);
+        Assert.Empty(db.RemoteFollows);
+    }
+
+    [Fact]
+    public async Task RelayForwardedUpdate_TakesWhatTheOriginNowSays_NotWhatWasSent()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1", images: 2)), false);
+        remote.Objects["https://remote.example/notes/1"] = Note("1", images: 1, content: "<p>edited at origin</p>").ToJsonString();
+
+        await posts.HandleAsync(Activity("Update", Carol, Note("1", content: "<p>forged</p>")), forwardedByRelay: true);
+
+        var post = await db.RemotePosts.Include(x => x.Media).SingleAsync();
+        Assert.Equal("edited at origin", post.Content);
+        Assert.Single(post.Media);
+
+        // Gone at its origin by the time the edit arrives: dropped.
+        remote.Gone.Add("https://remote.example/notes/1");
+        await posts.HandleAsync(Activity("Update", Carol, JsonValue("https://remote.example/notes/1")), forwardedByRelay: true);
+        Assert.Empty(db.RemotePosts);
+    }
+
+    [Fact]
+    public async Task RelayForwardedUpdate_FromAnotherAuthor_ChangesNothing()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), false);
+        remote.Objects["https://remote.example/notes/1"] = Note("1", content: "<p>hijacked</p>", attributedTo: Dave).ToJsonString();
+
+        await posts.HandleAsync(Activity("Update", Carol, JsonValue("https://remote.example/notes/1")), forwardedByRelay: true);
+
+        Assert.Equal("Golden hour\nat the pier", (await db.RemotePosts.SingleAsync()).Content);
+    }
+
+    // ---- edits and deletions ----
+
+    [Fact]
+    public async Task Update_FromTheAuthor_ReplacesTextAndImages()
+    {
+        var (db, posts) = New();
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1", images: 2)), false);
+
+        await posts.HandleAsync(Activity("Update", Carol, Note("1", images: 1, content: "<p>edited</p>", sensitive: true, summary: "spoilers")), false);
+
+        var post = await db.RemotePosts.Include(x => x.Media).SingleAsync();
+        Assert.Equal(("edited", true, "spoilers"), (post.Content, post.Sensitive, post.ContentWarning));
+        Assert.Single(post.Media);
+        Assert.NotNull(post.UpdatedUtc);
+        Assert.Single(db.RemotePostMedia);
+    }
+
+    [Fact]
+    public async Task Update_FromSomeoneElse_IsIgnored_AndOneRemovingEveryImage_DropsThePost()
+    {
+        var (db, posts) = New();
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), false);
+
+        await posts.HandleAsync(Activity("Update", "https://remote.example/users/dave", Note("1", content: "<p>hijacked</p>", attributedTo: "https://remote.example/users/dave")), false);
+        Assert.Equal("Golden hour\nat the pier", (await db.RemotePosts.SingleAsync()).Content);
+
+        await posts.HandleAsync(Activity("Update", Carol, Note("1", images: 0)), false);
+        Assert.Empty(db.RemotePosts);
+    }
+
+    [Fact]
+    public async Task Delete_ByTheAuthor_RemovesThePost_AndBySomeoneElse_DoesNot()
+    {
+        var (db, posts) = New();
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), false);
+
+        await posts.HandleAsync(Activity("Delete", "https://remote.example/users/dave", JsonValue("https://remote.example/notes/1")), false);
+        Assert.Single(db.RemotePosts);
+
+        await posts.HandleAsync(Activity("Delete", Carol, Tombstone("https://remote.example/notes/1")), false);
+        Assert.Empty(db.RemotePosts);
+        Assert.Empty(db.RemotePostMedia);
+    }
+
+    [Fact]
+    public async Task DeletingTheAccount_RemovesItsPosts_AndFollowsBothWays()
+    {
+        var (db, posts) = New();
+        var alice = Follow(db, true);
+        db.FollowRequests.Add(new FollowRequest { LocalUserId = alice.Id, RemoteActorId = Carol, RemoteInbox = $"{Carol}/inbox", ActivityId = "f", Approved = true });
+        await db.SaveChangesAsync();
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), false);
+
+        await posts.HandleAsync(Activity("Delete", Carol, JsonValue(Carol)), false);
+
+        Assert.Empty(db.RemotePosts);
+        Assert.Empty(db.RemoteFollows);
+        Assert.Empty(db.FollowRequests);
+    }
+
+    [Fact]
+    public async Task Unfollowing_DropsTheirPosts_OnlyWhenNobodyHereStillFollows()
+    {
+        var (db, posts) = New();
+        var alice = Follow(db, true);
+        var bob = AddUser(db, "bob");
+        var carol = await db.RemoteActors.SingleAsync();
+        db.RemoteFollows.Add(new RemoteFollow { LocalUserId = bob.Id, RemoteActorId = carol.Id, FollowActivityId = "b", State = RemoteFollowState.Accepted });
+        await db.SaveChangesAsync();
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), false);
+        var follows = FollowsFor(db);
+
+        await follows.UnfollowAsync(Request(), alice, new FollowTarget(null, carol));
+        Assert.Single(db.RemotePosts);
+
+        await follows.UnfollowAsync(Request(), bob, new FollowTarget(null, carol));
+        Assert.Empty(db.RemotePosts);
+    }
+
+    // ---- reading them ----
+
+    [Fact]
+    public async Task Feed_MergesRemotePostsFromFollowedAccounts_ByDate()
+    {
+        var (db, posts) = New();
+        var alice = Follow(db, true);
+        db.ImagePosts.Add(new ImagePost { OwnerId = alice.Id, Caption = "mine", CreatedUtc = DateTimeOffset.UtcNow.AddHours(-1), Media = [new PostMedia { ObjectKey = "k" }] });
+        await db.SaveChangesAsync();
+        await posts.HandleAsync(Activity("Create", Carol, Note("new", published: DateTimeOffset.UtcNow.AddMinutes(-5).ToString("O"))), false);
+        await posts.HandleAsync(Activity("Create", Carol, Note("old", published: DateTimeOffset.UtcNow.AddDays(-1).ToString("O"))), false);
+
+        var feed = await FeedFor(db, alice, limit: 2);
+        var page2 = await FeedFor(db, alice, limit: 2, before: feed[1].GetProperty("createdUtc").GetDateTimeOffset());
+
+        Assert.Equal(["new", "mine"], feed.Select(Caption));
+        Assert.True(feed[0].GetProperty("remote").GetBoolean());
+        Assert.Equal("carol@remote.example", feed[0].GetProperty("username").GetString());
+        Assert.Equal("https://media.remote.example/0.jpg", feed[0].GetProperty("mediaUrl").GetString());
+        Assert.Equal(["old"], page2.Select(Caption));
+    }
+
+    [Fact]
+    public async Task Feed_LeavesOutRemotePosts_FromAccountsTheViewerDoesntFollow_OrBlockedServers()
+    {
+        var (db, posts) = New();
+        Follow(db, true);
+        var bob = AddUser(db, "bob");
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), false);
+
+        Assert.Empty(await FeedFor(db, bob));
+
+        var alice = await db.LocalUsers.SingleAsync(x => x.Username == "alice");
+        db.BlockedDomains.Add(new BlockedDomain { Domain = "remote.example" });
+        await db.SaveChangesAsync();
+        Assert.Empty(await FeedFor(db, alice));
+    }
+
+    [Fact]
+    public async Task RemotePost_IsReadable_ByFollowersOnly_WhenFollowersOnly()
+    {
+        var (db, posts) = New();
+        var alice = Follow(db, true);
+        var bob = AddUser(db, "bob");
+        await posts.HandleAsync(Activity("Create", Carol, Note("public")), false);
+        await posts.HandleAsync(Activity("Create", Carol, Note("followers", to: [CarolFollowers], cc: [])), false);
+        var ids = await db.RemotePosts.ToDictionaryAsync(x => x.Uri.Split('/').Last(), x => x.Id);
+
+        Assert.IsType<OkObjectResult>(await RemoteApi(db, bob).Get(ids["public"], CancellationToken.None));
+        Assert.IsType<NotFoundResult>(await RemoteApi(db, bob).Get(ids["followers"], CancellationToken.None));
+        Assert.IsType<OkObjectResult>(await RemoteApi(db, alice).Get(ids["followers"], CancellationToken.None));
+        // Signed out: what anyone may read, as Mastodon allows by default; or nothing when access is signed-in only.
+        Assert.IsType<OkObjectResult>(await RemoteApi(db, null).Get(ids["public"], CancellationToken.None));
+        Assert.IsType<NotFoundResult>(await RemoteApi(db, null).Get(ids["followers"], CancellationToken.None));
+        Assert.IsType<UnauthorizedResult>(await RemoteApi(db, null, RemoteContentAccess.Authenticated).Get(ids["public"], CancellationToken.None));
+        Assert.IsType<UnauthorizedResult>(await RemoteApi(db, null, RemoteContentAccess.Authenticated).ListForAccount("@carol@remote.example", 60, null, CancellationToken.None));
+        Assert.IsType<OkObjectResult>(await RemoteApi(db, bob, RemoteContentAccess.Authenticated).Get(ids["public"], CancellationToken.None));
+
+        var listed = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await RemoteApi(db, bob).ListForAccount("@carol@remote.example", 60, null, CancellationToken.None)).Value);
+        Assert.Equal(1, listed.GetArrayLength());
+        var listedSignedOut = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await RemoteApi(db, null).ListForAccount("@carol@remote.example", 60, null, CancellationToken.None)).Value);
+        Assert.Equal(1, listedSignedOut.GetArrayLength());
+    }
+
+    [Fact]
+    public async Task SharedInbox_StoresAPostFromAFollowedAccount_ThoughItNamesNoLocalUser()
+    {
+        var (db, posts) = New();
+        Follow(db, true);
+        var body = Activity("Create", Carol, Note("1")).GetRawText();
+        var controller = SharedInbox(db, posts, body);
+        controller.HttpContext.SignedBy(Carol);
+
+        Assert.IsType<AcceptedResult>(await controller.SharedInbox(CancellationToken.None));
+        Assert.Single(db.RemotePosts);
+    }
+
+    [Fact]
+    public async Task SharedInbox_RefusesAPostSignedBySomeoneElse()
+    {
+        var (db, posts) = New();
+        Follow(db, true);
+        var controller = SharedInbox(db, posts, Activity("Create", Carol, Note("1")).GetRawText());
+        controller.HttpContext.SignedBy("https://evil.example/users/mallory");
+
+        Assert.IsType<UnauthorizedResult>(await controller.SharedInbox(CancellationToken.None));
+        Assert.Empty(db.RemotePosts);
+    }
+
+    // ---- GIFs sent as MP4 ----
+
+    [Fact]
+    public async Task Create_KeepsAPostWhoseOnlyAttachmentIsASilentMp4_AsAGif()
+    {
+        var gifs = new StubGifs("https://media.remote.example/clip.mp4");
+        var (db, posts) = NewWithGifs(gifs);
+        Follow(db, true);
+
+        await posts.HandleAsync(Activity("Create", Carol, Note("1", images: 0, extra: [Attachment("https://media.remote.example/clip.mp4", "video/mp4", "a cat", 480)])), false);
+
+        var post = await db.RemotePosts.Include(x => x.Media).SingleAsync();
+        Assert.Equal(RemoteMediaKind.Gif, post.Cover!.Kind);
+        Assert.Equal("https://media.remote.example/clip.mp4", post.Cover.Url);
+        Assert.Equal(["https://media.remote.example/clip.mp4"], gifs.Checked);
+    }
+
+    [Fact]
+    public async Task Create_StillIgnoresVideos_WithSound()
+    {
+        var gifs = new StubGifs();
+        var (db, posts) = NewWithGifs(gifs);
+        Follow(db, true);
+
+        await posts.HandleAsync(Activity("Create", Carol, Note("1", images: 0, extra: [Attachment("https://media.remote.example/talk.mp4", "video/mp4")])), false);
+
+        Assert.Empty(db.RemotePosts);
+        Assert.Single(gifs.Checked);
+    }
+
+    [Fact]
+    public async Task Create_OnlyChecksMp4s_AndAtMostAFew()
+    {
+        var gifs = new StubGifs();
+        var (db, posts) = NewWithGifs(gifs);
+        Follow(db, true);
+        var videos = Enumerable.Range(0, 6).Select(i => Attachment($"https://media.remote.example/{i}.mp4", "video/mp4"))
+            .Append(Attachment("https://media.remote.example/x.webm", "video/webm"))
+            .ToArray();
+
+        await posts.HandleAsync(Activity("Create", Carol, Note("1", images: 1, extra: videos)), false);
+
+        Assert.Equal(RemotePosts.MaxGifChecks, gifs.Checked.Count);
+        Assert.DoesNotContain("https://media.remote.example/x.webm", gifs.Checked);
+        var post = await db.RemotePosts.Include(x => x.Media).SingleAsync();
+        Assert.Equal(RemoteMediaKind.Image, post.Cover!.Kind);
+    }
+
+    [Fact]
+    public void Parse_WithoutAGifCheck_LeavesVideoOnlyPostsOut()
+    {
+        var note = JsonSerializer.SerializeToElement(Note("1", images: 0, extra: [Attachment("https://media.remote.example/clip.mp4", "video/mp4")]));
+        var carol = new RemoteActor { Uri = Carol, Username = "carol", Domain = "remote.example", Inbox = "https://remote.example/inbox" };
+
+        Assert.Null(RemotePosts.Parse(note, null, carol));
+        Assert.Equal(RemoteMediaKind.Gif, RemotePosts.Parse(note, null, carol, gifs: new HashSet<string> { "https://media.remote.example/clip.mp4" })!.Cover!.Kind);
+    }
+
+    private sealed class StubGifs(params string[] gifs) : IRemoteGifs
+    {
+        public List<string> Checked { get; } = [];
+
+        public Task<bool> IsGifAsync(string url, CancellationToken cancellationToken = default)
+        {
+            Checked.Add(url);
+            return Task.FromResult(gifs.Contains(url));
+        }
+    }
+
+    private static (AppDbContext, RemotePosts) NewWithGifs(IRemoteGifs gifs)
+    {
+        var db = TestInbox.NewDb();
+        var options = Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = "https://studiofed.example" });
+        return (db, new RemotePosts(db, new StubRemoteActors(), options, NullLogger<RemotePosts>.Instance, gifs));
+    }
+
+    // ---- helpers ----
+
+    private static (AppDbContext, RemotePosts) New()
+    {
+        var (db, posts, _) = NewWithRemote();
+        return (db, posts);
+    }
+
+    private static (AppDbContext, RemotePosts, StubRemoteActors) NewWithRemote()
+    {
+        var db = TestInbox.NewDb();
+        var remote = new StubRemoteActors();
+        var options = Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = "https://studiofed.example" });
+        return (db, new RemotePosts(db, remote, options, NullLogger<RemotePosts>.Instance), remote);
+    }
+
+    private static LocalUser AddUser(AppDbContext db, string username)
+    {
+        var user = new LocalUser { Username = username };
+        db.LocalUsers.Add(user);
+        db.SaveChanges();
+        return user;
+    }
+
+    private static RemoteActor AddCarol(AppDbContext db)
+    {
+        var carol = new RemoteActor { Uri = Carol, Username = "carol", Domain = "remote.example", DisplayName = "Carol", FollowersUrl = CarolFollowers, Inbox = $"{Carol}/inbox", AvatarUrl = "https://media.remote.example/carol.png" };
+        db.RemoteActors.Add(carol);
+        db.SaveChanges();
+        return carol;
+    }
+
+    // alice follows carol; returns alice.
+    private static LocalUser Follow(AppDbContext db, bool accepted)
+    {
+        var alice = AddUser(db, "alice");
+        var carol = AddCarol(db);
+        db.RemoteFollows.Add(new RemoteFollow { LocalUserId = alice.Id, RemoteActorId = carol.Id, FollowActivityId = "a", State = accepted ? RemoteFollowState.Accepted : RemoteFollowState.Pending });
+        db.SaveChanges();
+        return alice;
+    }
+
+    private static JsonElement Activity(string type, string actor, System.Text.Json.Nodes.JsonNode obj)
+        => JsonSerializer.SerializeToElement(new System.Text.Json.Nodes.JsonObject
+        {
+            ["id"] = $"{actor}#{type.ToLowerInvariant()}-{Guid.NewGuid():N}",
+            ["type"] = type,
+            ["actor"] = actor,
+            ["to"] = new System.Text.Json.Nodes.JsonArray(Public),
+            ["object"] = obj
+        });
+
+    private static System.Text.Json.Nodes.JsonNode JsonValue(string value) => System.Text.Json.Nodes.JsonValue.Create(value);
+
+    private static System.Text.Json.Nodes.JsonNode Tombstone(string id) => new System.Text.Json.Nodes.JsonObject { ["id"] = id, ["type"] = "Tombstone" };
+
+    private static System.Text.Json.Nodes.JsonObject Attachment(string url, string mediaType, string? name = null, int? width = null)
+    {
+        var item = new System.Text.Json.Nodes.JsonObject { ["type"] = "Document", ["mediaType"] = mediaType, ["url"] = url, ["name"] = name };
+        if (width is { } w)
+        {
+            item["width"] = w;
+            item["height"] = w * 2 / 3;
+        }
+
+        return item;
+    }
+
+    private static System.Text.Json.Nodes.JsonObject Note(
+        string slug,
+        int images = 1,
+        string content = "<p>Golden hour<br>at the pier</p>",
+        string[]? to = null,
+        string[]? cc = null,
+        string[]? tags = null,
+        string? inReplyTo = null,
+        string? attributedTo = null,
+        string? id = null,
+        string? published = null,
+        bool sensitive = false,
+        string? summary = null,
+        System.Text.Json.Nodes.JsonObject[]? extra = null)
+    {
+        var attachments = new System.Text.Json.Nodes.JsonArray();
+        for (var i = 0; i < images; i++)
+        {
+            attachments.Add(Attachment($"https://media.remote.example/{i}.jpg", "image/jpeg", $"alt {i}", 1200));
+        }
+
+        foreach (var item in extra ?? [])
+        {
+            attachments.Add(item);
+        }
+
+        var note = new System.Text.Json.Nodes.JsonObject
+        {
+            ["id"] = id ?? $"https://remote.example/notes/{slug}",
+            ["type"] = "Note",
+            ["attributedTo"] = attributedTo ?? Carol,
+            ["content"] = content,
+            ["url"] = $"https://remote.example/@carol/{slug}",
+            ["published"] = published ?? DateTimeOffset.UtcNow.AddMinutes(-1).ToString("O"),
+            ["to"] = new System.Text.Json.Nodes.JsonArray([.. (to ?? [Public]).Select(x => (System.Text.Json.Nodes.JsonNode?)x)]),
+            ["cc"] = new System.Text.Json.Nodes.JsonArray([.. (cc ?? [CarolFollowers]).Select(x => (System.Text.Json.Nodes.JsonNode?)x)]),
+            ["sensitive"] = sensitive,
+            ["summary"] = summary,
+            ["attachment"] = attachments,
+            ["tag"] = new System.Text.Json.Nodes.JsonArray([.. (tags ?? []).Select(t => (System.Text.Json.Nodes.JsonNode?)new System.Text.Json.Nodes.JsonObject { ["type"] = "Hashtag", ["name"] = t.StartsWith('#') ? t : $"#{t}" })])
+        };
+        if (inReplyTo is not null)
+        {
+            note["inReplyTo"] = inReplyTo;
+        }
+
+        return note;
+    }
+
+    private static Follows FollowsFor(AppDbContext db)
+    {
+        var options = Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = "https://studiofed.example" });
+        return new Follows(db, new StubRemoteActors(), new ActivityPubService(options), new PostgresActivityRepository(db), new PublicUrls(options));
+    }
+
+    private static HttpRequest Request()
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Scheme = "https";
+        context.Request.Host = new HostString("studiofed.example");
+        return context.Request;
+    }
+
+    private static async Task<List<JsonElement>> FeedFor(AppDbContext db, LocalUser viewer, int limit = 30, DateTimeOffset? before = null)
+    {
+        var controller = new ApiFeedController(db, new FixedViewer(viewer), TestLikes.For(db))
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+        var result = Assert.IsType<OkObjectResult>(await controller.Get(limit, before, CancellationToken.None));
+        return [.. JsonSerializer.SerializeToElement(result.Value, JsonSerializerOptions.Web).EnumerateArray()];
+    }
+
+    private static string? Caption(JsonElement post) => post.GetProperty("caption").GetString() is { } c && c.StartsWith("Golden") ? post.GetProperty("url").GetString()!.Split('/').Last() : post.GetProperty("caption").GetString();
+
+    private static ApiRemotePostsController RemoteApi(AppDbContext db, LocalUser? viewer, RemoteContentAccess access = RemoteContentAccess.Public)
+        => new(db, new FixedViewer(viewer), TestLikes.For(db), Microsoft.Extensions.Options.Options.Create(new FederationOptions { RemoteContentAccess = access }))
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+
+    private static FederationController SharedInbox(AppDbContext db, RemotePosts posts, string body)
+    {
+        var options = Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = "https://studiofed.example" });
+        var controller = new FederationController(
+            new ActivityPubService(options),
+            new PostgresActivityRepository(db),
+            new PostgresUserRepository(db),
+            new PostgresFollowRequestRepository(db),
+            new NoInbox(),
+            new PostgresImageRepository(db),
+            TestLikes.For(db),
+            new PostgresAnnounceActivityRepository(db),
+            new NoFollows(),
+            TestInbox.Trust(db),
+            options,
+            posts)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+        controller.HttpContext.Request.Scheme = "https";
+        controller.HttpContext.Request.Host = new HostString("studiofed.example");
+        controller.HttpContext.Request.Body = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(body));
+        return controller;
+    }
+
+    private sealed class NoInbox : IFederationInboxService
+    {
+        public Task ProcessInboundAsync(string username, string payloadJson, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    }
+
+    private sealed class FixedViewer(LocalUser? viewer) : IAuthService
+    {
+        public Task<AuthUser?> GetUserFromBearerTokenAsync(string? authorizationHeader, CancellationToken cancellationToken = default)
+            => Task.FromResult(viewer is null ? null : new AuthUser(viewer.Id, viewer.Username, null, false, null));
+
+        public Task<AuthResult> LoginAsync(string usernameOrEmail, string password, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<string?> RequestPasswordResetAsync(string usernameOrEmail, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<bool> ResetPasswordAsync(string resetToken, string newPassword, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<bool> SetPasswordAsync(Guid userId, string newPassword, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+}

@@ -1,0 +1,370 @@
+.profile-x-wrap {
+  padding: 0 clamp(16px, 4vw, 40px) 64px;
+}
+
+.profile-x-about {
+  max-width: 65ch;
+}
+
+.profile-login-empty {
+  padding: 60px 24px;
+  text-align: center;
+}
+
+.profile-login-empty__text {
+  color: var(--muted);
+  margin-bottom: 20px;
+}
+
+.profile-head__avatar-image {
+  width: 120px;
+  height: 120px;
+  border-radius: 999px;
+  border: 2px solid var(--border-strong);
+  object-fit: cover;
+  flex: none;
+}
+
+.profile-head__bio--subtle {
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.profile-panel-empty {
+  padding: 40px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.profile-inline-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.profile-inline-link:hover {
+  color: var(--fg);
+}
+
+.profile-about-copy {
+  color: var(--muted);
+  line-height: 1.65;
+}
+
+.profile-followers-panel {
+  max-width: 860px;
+}
+
+.profile-follower-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.profile-follower-card__body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.profile-follower-card__name {
+  font-weight: 600;
+}
+
+.profile-follower-card__status {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.profile-follower-card__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 699px) {
+  .profile-follower-card {
+    flex-direction: column;
+  }
+
+  .profile-follower-card__actions {
+    width: 100%;
+  }
+
+  .profile-follower-card__actions .btn {
+    flex: 1;
+  }
+}
+
+
+.gallery-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 3;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.6);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.profile-head__bio {
+  white-space: pre-line;
+}
+
+.profile-head__name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.profile-head__lock {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  color: var(--muted);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+}
+
+.profile-head__handle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.icon-btn--sm {
+  width: 28px;
+  height: 28px;
+}
+
+.icon-btn--sm svg {
+  width: 16px;
+  height: 16px;
+}
+
+.profile-head__copied {
+  font-size: 12px;
+  color: var(--success);
+}
+
+.stat__num--text {
+  font-size: 16px;
+  line-height: 1.6;
+}
+
+.profile-tabs__badge {
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--bg);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
+.profile-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  cursor: pointer;
+}
+
+.profile-toggle input {
+  margin-top: 4px;
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+.profile-toggle strong {
+  display: block;
+  font-weight: 550;
+}
+
+.profile-toggle .field-hint {
+  display: block;
+  margin-top: 4px;
+}
+
+.remote-follow {
+  margin-top: 16px;
+  padding: 16px;
+  max-width: 52ch;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.remote-follow label {
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.remote-follow__row {
+  display: flex;
+  gap: 8px;
+}
+
+.remote-follow__row .input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Accounts to follow: the Following tab, remote handle pages. */
+.account-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.account-card > .avatar {
+  flex: none;
+}
+
+.account-card__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.account-card__link {
+  display: flex;
+  flex-direction: column;
+  color: inherit;
+  text-decoration: none;
+}
+
+.account-card__link:hover .account-card__name {
+  text-decoration: underline;
+}
+
+.account-card__name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.account-card__lock {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.account-card__handle {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-card__bio {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+  white-space: pre-line;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.follow-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.follow-btn .btn {
+  min-width: 112px;
+  justify-content: center;
+}
+
+.follow-btn__error {
+  max-width: 28ch;
+  font-size: 12px;
+}
+
+.following-search label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.following-panel .eyebrow {
+  margin: 8px 0 0;
+}
+
+.remote-account {
+  width: min(100%, 560px);
+  text-align: left;
+}
+
+@media (max-width: 699px) {
+  .account-card {
+    flex-wrap: wrap;
+  }
+
+  .account-card .follow-btn {
+    width: 100%;
+    align-items: stretch;
+  }
+}
+
+.remote-gallery { padding: 0 24px 32px; }
+
+/* A sketch of a photo with the watermark as the owner set it. */
+.field-label { font-size: 13px; color: var(--muted); }
+.watermark-preview {
+  position: relative; aspect-ratio: 3 / 2; max-width: 360px; border-radius: var(--radius);
+  overflow: hidden; background: linear-gradient(135deg, oklch(55% 0.08 220), oklch(70% 0.09 60));
+  display: flex; align-items: flex-end;
+  --wm-size: 11px;
+}
+.watermark-preview.is-small { --wm-size: 9px; }
+.watermark-preview.is-large { --wm-size: 14px; }
+.watermark-preview.is-bottom-left { justify-content: flex-start; }
+.watermark-preview.is-bottom-center { justify-content: center; }
+.watermark-preview.is-bottom-right { justify-content: flex-end; }
+.watermark-preview__text {
+  color: #fff; font-weight: 700; font-size: var(--wm-size); line-height: 1.3; white-space: nowrap;
+  padding: calc(var(--wm-size) * 0.5) calc(var(--wm-size) * 0.6);
+}
+.watermark-preview.is-strip .watermark-preview__text { position: absolute; left: 0; right: 0; bottom: 0; background: rgb(0 0 0 / 0.47); text-align: inherit; }
+.watermark-preview.is-strip.is-bottom-left .watermark-preview__text { text-align: left; }
+.watermark-preview.is-strip.is-bottom-center .watermark-preview__text { text-align: center; }
+.watermark-preview.is-strip.is-bottom-right .watermark-preview__text { text-align: right; }
+.watermark-preview.is-box .watermark-preview__text { margin: calc(var(--wm-size) * 0.5); background: rgb(0 0 0 / 0.5); }
+.watermark-preview.is-shadow .watermark-preview__text { text-shadow: 0 1px 4px rgb(0 0 0 / 0.8); }
+.watermark-preview__off { color: rgb(255 255 255 / 0.85); font-size: 12px; padding: 10px 12px; }
+
+/* Invites in Settings: the form in two columns where there's room, then the links made. */
+.invites-panel { margin-top: 8px; }
+.invites-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px 16px; align-items: end; }
+.invites-form__note, .invites-form__follow { grid-column: 1 / -1; }
+.invites-form .btn { justify-self: start; }
+.invites-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.invites-list li { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.invites-list li.is-expired { opacity: 0.6; }
+.invites-list__main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.invites-list__main code { font-size: 13px; overflow-wrap: anywhere; }
+.invites-list__actions { display: flex; gap: 6px; flex-shrink: 0; }

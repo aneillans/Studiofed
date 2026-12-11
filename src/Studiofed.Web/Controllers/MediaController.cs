@@ -1,0 +1,170 @@
+using Studiofed.Web.Middleware;
+using Studiofed.Web.Models;
+using Studiofed.Web.Services;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Net.Http.Headers;
+
+namespace Studiofed.Web.Controllers;
+
+/// <summary>
+/// Serves media through the application so that storage addresses are never exposed to clients.
+/// </summary>
+[AppScopes(Read = AppScopes.Read)]
+[ApiController]
+public sealed class MediaController(
+    IImageRepository imageRepository,
+    IUserRepository userRepository,
+    IMediaStorage mediaStorage,
+    MediaRenditionService renditions,
+    IAuthService authService,
+    IFollows follows) : ControllerBase
+{
+    // Browsers keep a post's image for a day. Shared caches (the SPA's nginx, any CDN) recheck after a minute, so a
+    // deleted post, or one made followers-only or private, stops being served to new viewers within that minute.
+    private const string PostCacheControl = "public, max-age=86400, s-maxage=60";
+    private const string PrivateCacheControl = "private, no-store";
+    private const string AvatarCacheControl = "public, max-age=300";
+    // Browsers keep it for a year; the nginx cache (s-maxage) rechecks after a minute, so a removed picture goes.
+    private const string VersionedAvatarCacheControl = "public, max-age=31536000, s-maxage=60, immutable";
+
+    // Only raster formats are served inline. Anything else (including SVG and HTML) is forced to download
+    // so uploaded content can never execute in the application origin.
+    private static readonly HashSet<string> InlineContentTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "image/jpeg",
+        "image/png",
+        "image/gif",
+        "image/webp",
+        "image/avif"
+    };
+
+    /// <summary>
+    /// Streams a post's first image. With <paramref name="w"/>, serves a WebP rendition at the next supported width
+    /// up instead of the original, falling back to the original when the upload isn't a decodable image; for an
+    /// animated image that rendition is its first frame, unless <paramref name="animated"/> asks for the moving one.
+    /// A post whose owner watermarks their images is always served watermarked: without <paramref name="w"/> that's
+    /// the largest rendition (the largest moving one for an animation), never the clean original. Any <c>v</c> query
+    /// (the watermark's tag) is only for caches.
+    /// </summary>
+    [HttpGet("/api/media/{postId:guid}")]
+    public Task<IActionResult> Get(Guid postId, [FromQuery] int? w, [FromQuery] bool animated, CancellationToken cancellationToken)
+        => GetMediaAsync(postId, null, w, animated, cancellationToken);
+
+    /// <summary>Streams one image of a post, as <see cref="Get"/> does for the first.</summary>
+    [HttpGet("/api/media/{postId:guid}/{mediaId:guid}")]
+    public Task<IActionResult> GetItem(Guid postId, Guid mediaId, [FromQuery] int? w, [FromQuery] bool animated, CancellationToken cancellationToken)
+        => GetMediaAsync(postId, mediaId, w, animated, cancellationToken);
+
+    private async Task<IActionResult> GetMediaAsync(Guid postId, Guid? mediaId, int? w, bool animated, CancellationToken cancellationToken)
+    {
+        var post = await imageRepository.FindAsync(postId, cancellationToken);
+        var media = mediaId is null ? post?.Cover : post?.Media.FirstOrDefault(x => x.Id == mediaId);
+        if (post is null || media is null)
+        {
+            return NotFound();
+        }
+
+        var cacheControl = PostCacheControl;
+        if (!post.Visibility.IsLinkReadable())
+        {
+            // Followers-only media is readable by its owner and approved followers, private media only by its
+            // owner, and neither is ever cached by shared caches.
+            var viewer = await authService.GetUserFromBearerTokenAsync(Request.Headers.Authorization.ToString(), cancellationToken);
+            if (!post.Visibility.CanOpen(await follows.AudienceAsync(post.OwnerId, viewer?.Id, cancellationToken)))
+            {
+                return NotFound();
+            }
+
+            cacheControl = PrivateCacheControl;
+        }
+
+        var watermark = Watermarks.For(post, Request);
+        if (w is > 0 || watermark is not null)
+        {
+            // Without a width, a watermarked animation is served moving, as the original would be.
+            if (media.Animated && (animated || w is not > 0))
+            {
+                var moving = await renditions.OpenAsync(
+                    media.ObjectKey,
+                    MediaRenditionService.SnapWidth(w is > 0 ? w.Value : int.MaxValue, animated: true),
+                    watermark,
+                    animated: true,
+                    cancellationToken);
+                if (moving is not null)
+                {
+                    return Stream(moving, media.ObjectKey, null, cacheControl);
+                }
+            }
+
+            var width = w is > 0 ? MediaRenditionService.SnapWidth(w.Value) : MediaRenditionService.Widths[^1];
+            var rendition = await renditions.OpenAsync(media.ObjectKey, width, watermark, cancellationToken: cancellationToken);
+            if (rendition is not null)
+            {
+                return Stream(rendition, media.ObjectKey, null, cacheControl);
+            }
+        }
+
+        return await StreamAsync(media.ObjectKey, media.ContentType, cacheControl, cancellationToken);
+    }
+
+    [HttpGet("/api/users/{username}/avatar")]
+    public async Task<IActionResult> GetAvatar(string username, CancellationToken cancellationToken)
+    {
+        var user = await userRepository.FindByUsernameAsync(username, cancellationToken);
+        var objectKey = MediaUrls.ExtractAvatarObjectKey(user?.IconUrl);
+        if (objectKey is null)
+        {
+            return NotFound();
+        }
+
+        // A versioned address (?v=, from MediaUrls.ResolveAvatarUrl) names one picture, so it can be kept for a year.
+        var cacheControl = Request.Query.ContainsKey("v") ? VersionedAvatarCacheControl : AvatarCacheControl;
+
+        // ?size=small asks for the 200px copy; an avatar stored before there was one only has the large picture.
+        if (string.Equals(Request.Query["size"], "small", StringComparison.Ordinal)
+            && Avatars.SmallKey(objectKey) is { } smallKey
+            && await mediaStorage.OpenReadAsync(smallKey, cancellationToken) is { } small)
+        {
+            return Stream(small, smallKey, null, cacheControl);
+        }
+
+        return await StreamAsync(objectKey, null, cacheControl, cancellationToken);
+    }
+
+    private async Task<IActionResult> StreamAsync(string objectKey, string? fallbackContentType, string cacheControl, CancellationToken cancellationToken)
+    {
+        var media = await mediaStorage.OpenReadAsync(objectKey, cancellationToken);
+        return media is null ? NotFound() : Stream(media, objectKey, fallbackContentType, cacheControl);
+    }
+
+    private FileStreamResult Stream(MediaObject media, string objectKey, string? fallbackContentType, string cacheControl)
+    {
+        Response.RegisterForDispose(media);
+
+        var contentType = NormalizeContentType(media.ContentType ?? fallbackContentType);
+        var inline = InlineContentTypes.Contains(contentType);
+
+        Response.Headers[HeaderNames.CacheControl] = cacheControl;
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
+
+        EntityTagHeaderValue.TryParse(media.ETag, out var entityTag);
+
+        return new FileStreamResult(media.Content, inline ? contentType : "application/octet-stream")
+        {
+            FileDownloadName = inline ? null : Path.GetFileName(objectKey),
+            LastModified = media.LastModified,
+            EntityTag = entityTag
+        };
+    }
+
+    private static string NormalizeContentType(string? contentType)
+    {
+        if (string.IsNullOrWhiteSpace(contentType))
+        {
+            return "application/octet-stream";
+        }
+
+        var separator = contentType.IndexOf(';');
+        return (separator >= 0 ? contentType[..separator] : contentType).Trim().ToLowerInvariant();
+    }
+}

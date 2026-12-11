@@ -1,0 +1,167 @@
+/* Server rules, privacy policy and terms of service, plus the rules and agreement on the sign-up form. */
+
+.policy-page {
+  max-width: 760px;
+  padding: 24px 24px 64px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.policy-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.policy-page__title {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: clamp(2rem, 4vw, 2.6rem);
+  line-height: 1.1;
+  margin: 8px 0 0;
+}
+
+.policy-page__meta {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.policy-page__changes {
+  border-left: 3px solid var(--accent);
+  padding: 4px 0 4px 16px;
+}
+
+.policy-page__changes h2 {
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  margin: 0 0 6px;
+  color: var(--muted);
+}
+
+.policy-page__changes p {
+  margin: 0;
+  white-space: pre-line;
+}
+
+.policy-page__body {
+  line-height: 1.65;
+}
+
+.policy-page__body h2,
+.policy-page__body h3 {
+  font-family: var(--font-display);
+  font-weight: 400;
+  margin: 1.6em 0 0.4em;
+}
+
+.policy-page__body h2 { font-size: 1.6rem; }
+.policy-page__body h3 { font-size: 1.3rem; }
+
+.policy-page__body a { color: var(--accent); }
+
+.policy-page__body ul,
+.policy-page__body ol { padding-left: 1.3em; }
+
+.policy-page__body li + li { margin-top: 0.4em; }
+
+.policy-page__body table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.policy-page__body th,
+.policy-page__body td {
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  text-align: left;
+}
+
+/* Numbered rules with their explanations, as on Mastodon's about page. */
+.rules-list {
+  list-style: none;
+  counter-reset: rule;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rules-list li {
+  counter-increment: rule;
+  display: grid;
+  grid-template-columns: 2.2em 1fr;
+  column-gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.rules-list li::before {
+  content: counter(rule);
+  grid-row: span 2;
+  font-family: var(--font-display);
+  font-size: 1.6rem;
+  line-height: 1;
+  color: var(--accent);
+}
+
+.rules-list__text { font-weight: 550; }
+
+.rules-list__hint {
+  grid-column: 2;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 0.9rem;
+  white-space: pre-line;
+}
+
+.rules-list--compact { gap: 6px; }
+
+.rules-list--compact li {
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+
+.rules-list--compact li::before { font-size: 1.2rem; }
+
+.register-rules { margin: 4px 0 12px; }
+
+.register-rules__title {
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin: 0 0 8px;
+}
+
+.register-agreement {
+  margin: 4px 0 16px;
+  font-size: 0.9rem;
+}
+
+.register-agreement a { color: var(--accent); }
+
+/* Small links to the policies under the navigation rail and the sign-in form. */
+.policy-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 0.75rem;
+}
+
+.policy-links a {
+  color: var(--faint);
+  text-decoration: none;
+}
+
+.policy-links a:hover { color: var(--fg); }
+
+.rail__policies { padding: 0 12px 12px; }
+
+.auth-card__policies {
+  justify-content: center;
+  margin-top: 20px;
+}

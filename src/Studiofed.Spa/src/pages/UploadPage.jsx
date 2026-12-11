@@ -1,0 +1,483 @@
+import { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { useAuth, getAuthBase } from '../contexts/AuthContext';
+import { MAX_ALT_TEXT_LENGTH, MAX_CAPTION_LENGTH } from '../config/postOptions';
+import { DEFAULT_POST_LIMITS, fetchPostLimits } from '../api/posts';
+import { LicensePicker, SensitivityFields, TagInput, VisibilityPicker } from '../components/PostFields';
+import { DEFAULT_LICENSE } from '../config/licenses';
+
+function formatUploadLimit(bytes) {
+  return `${(bytes / 1_000_000).toFixed(0)} MB`;
+}
+
+let nextItemId = 0;
+
+export function UploadPage() {
+  const { user, token } = useAuth();
+  const navigate = useNavigate();
+
+  // The images in post order; the first is the cover. Each keeps its own preview URL and alt text.
+  const [items, setItems] = useState([]);
+  const [selected, setSelected] = useState(0);
+  const [limits, setLimits] = useState(DEFAULT_POST_LIMITS);
+  const [isDrag, setIsDrag] = useState(false);
+  const [dragFrom, setDragFrom] = useState(null);
+  const [caption, setCaption] = useState('');
+  const [tags, setTags] = useState([]);
+  const [visibility, setVisibility] = useState('Public');
+  // Starts from the account's "mark sensitive by default" setting, as Mastodon's composer does.
+  const [sensitive, setSensitive] = useState(Boolean(user?.markSensitiveByDefault));
+  const [contentWarning, setContentWarning] = useState('');
+  // Starts from the account's default licence (Settings).
+  const [license, setLicense] = useState(user?.defaultLicense || DEFAULT_LICENSE);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const [toast, setToast] = useState(false);
+  const fileInputRef = useRef(null);
+  const itemsRef = useRef(items);
+
+  useEffect(() => {
+    let mounted = true;
+    fetchPostLimits().then(value => { if (mounted) setLimits(value); });
+    return () => { mounted = false; };
+  }, []);
+
+  // Preview URLs hold the file in memory until revoked; the latest list is revoked when the page closes.
+  useEffect(() => { itemsRef.current = items; }, [items]);
+  useEffect(() => () => itemsRef.current.forEach(item => URL.revokeObjectURL(item.previewUrl)), []);
+
+  if (!user) {
+    return (
+      <main>
+        <header className="topbar">
+          <h1 className="topbar__title">New work</h1>
+        </header>
+        <div style={{ padding: '60px 24px', textAlign: 'center' }}>
+          <p style={{ color: 'var(--muted)', marginBottom: '20px' }}>
+            You need to be signed in to publish work.
+          </p>
+          <Link className="btn btn--primary" to="/auth">Sign in</Link>
+        </div>
+      </main>
+    );
+  }
+
+  const current = items[Math.min(selected, items.length - 1)];
+  const room = limits.maxImagesPerPost - items.length;
+
+  function addFiles(fileList) {
+    const files = Array.from(fileList || []).filter(f => f.type.startsWith('image/'));
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    if (files.length === 0) return;
+
+    const problems = [];
+    const tooLarge = files.filter(f => f.size > limits.maxFileBytes);
+    if (tooLarge.length) {
+      problems.push(`${tooLarge.map(f => f.name).join(', ')} ${tooLarge.length === 1 ? 'is' : 'are'} over the ${formatUploadLimit(limits.maxFileBytes)} limit.`);
+    }
+
+    const fitting = files.filter(f => f.size <= limits.maxFileBytes);
+    const accepted = fitting.slice(0, Math.max(0, room));
+    if (fitting.length > accepted.length) {
+      problems.push(`A post can hold ${limits.maxImagesPerPost} images, so ${fitting.length - accepted.length} ${fitting.length - accepted.length === 1 ? 'was' : 'were'} left out.`);
+    }
+
+    setError(problems.join(' '));
+    if (accepted.length === 0) return;
+
+    const added = accepted.map(file => ({ key: nextItemId++, file, previewUrl: URL.createObjectURL(file), altText: '' }));
+    setItems(prev => [...prev, ...added]);
+    setSelected(items.length);
+  }
+
+  function removeItem(index) {
+    URL.revokeObjectURL(items[index].previewUrl);
+    setItems(prev => prev.filter((_, i) => i !== index));
+    setSelected(s => (s > index || s === items.length - 1 ? Math.max(0, s - 1) : s));
+    setError('');
+  }
+
+  function moveItem(from, to) {
+    if (to < 0 || to >= items.length || from === to) return;
+    setItems(prev => {
+      const next = [...prev];
+      const [moved] = next.splice(from, 1);
+      next.splice(to, 0, moved);
+      return next;
+    });
+    setSelected(to);
+  }
+
+  function setAltText(value) {
+    setItems(prev => prev.map((item, i) => (i === selected ? { ...item, altText: value } : item)));
+  }
+
+  async function handlePublish() {
+    if (!caption.trim()) { setError('Caption is required.'); return; }
+    if (items.length === 0) { setError('Please select at least one image.'); return; }
+
+    setError('');
+    setSubmitting(true);
+
+    const base = getAuthBase();
+    const formData = new FormData();
+    formData.append('caption', caption.trim());
+    formData.append('visibility', visibility);
+    formData.append('sensitive', String(sensitive || contentWarning.trim().length > 0));
+    if (contentWarning.trim()) formData.append('contentWarning', contentWarning.trim());
+    formData.append('license', license);
+    tags.forEach(tag => formData.append('tags', tag));
+    items.forEach(item => {
+      formData.append('files', item.file);
+      formData.append('altTexts', item.altText.trim());
+    });
+
+    try {
+      const res = await fetch(`${base}/images`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData,
+      });
+
+      const contentType = res.headers.get('content-type') || '';
+      const payload = contentType.includes('json')
+        ? await res.json()
+        : await res.text();
+
+      if (!res.ok) {
+        if (res.status === 413) {
+          throw new Error('These images are too large to send together. Try fewer or smaller images.');
+        }
+
+        if (payload && typeof payload === 'object') {
+          throw new Error(payload.detail || payload.error || payload.title || `Upload failed (${res.status})`);
+        }
+
+        throw new Error(`Upload failed (${res.status})`);
+      }
+
+      // Show toast then navigate
+      setToast(true);
+      setTimeout(() => {
+        setToast(false);
+        navigate(`/photo/${payload.id}`);
+      }, 2200);
+    } catch (err) {
+      setError(err.message || 'Upload failed');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const canPublish = caption.trim() && items.length > 0 && !submitting;
+
+  return (
+    <main>
+      <header className="topbar">
+        <h1 className="topbar__title">New work</h1>
+        <div className="topbar__actions">
+          <button
+            className="btn btn--ghost"
+            type="button"
+            onClick={() => navigate(-1)}
+          >
+            Discard
+          </button>
+          <button
+            className="btn btn--primary"
+            type="button"
+            disabled={!canPublish}
+            onClick={handlePublish}
+          >
+            {submitting ? 'Publishing…' : 'Publish'}
+          </button>
+        </div>
+      </header>
+
+      <div className="upload-wrap">
+        {error && <div className="auth-error" style={{ marginBottom: '16px' }}>{error}</div>}
+
+        <div className="upload-grid">
+          {/* Left: media */}
+          <div className="upload-media">
+            {items.length === 0 ? (
+              <label
+                className={`dropzone${isDrag ? ' is-drag' : ''}`}
+                htmlFor="file-input"
+                onDragEnter={() => setIsDrag(true)}
+                onDragOver={e => { e.preventDefault(); setIsDrag(true); }}
+                onDragLeave={() => setIsDrag(false)}
+                onDrop={e => {
+                  e.preventDefault();
+                  setIsDrag(false);
+                  addFiles(e.dataTransfer.files);
+                }}
+              >
+                <svg aria-hidden="true"><use href="#i-image" /></svg>
+                <span><strong>Drag images here</strong></span>
+                <span className="muted">or <span style={{ color: 'var(--accent)', textDecoration: 'underline', textUnderlineOffset: '2px' }}>browse your files</span></span>
+                <span className="field-hint">
+                  JPEG, PNG, WebP · up to {limits.maxImagesPerPost} images, {formatUploadLimit(limits.maxFileBytes)} each
+                </span>
+              </label>
+            ) : (
+              <div
+                onDragOver={e => { if (dragFrom === null) e.preventDefault(); }}
+                onDrop={e => {
+                  if (dragFrom !== null) return;
+                  e.preventDefault();
+                  addFiles(e.dataTransfer.files);
+                }}
+              >
+                <div
+                  className="photo upload-preview"
+                  style={{ aspectRatio: '3/2' }}
+                >
+                  <img src={current.previewUrl} alt={`Preview of image ${selected + 1}`} />
+                </div>
+                <div className="row spread upload-file-row" style={{ marginTop: '12px' }}>
+                  <span className="upload-filename">
+                    {items.length > 1 && `${selected + 1} / ${items.length} · `}{current.file.name}
+                  </span>
+                  <button className="btn btn--ghost btn--sm" type="button" onClick={() => removeItem(selected)}>
+                    Remove
+                  </button>
+                </div>
+
+                <ol className="upload-strip" aria-label="Images in this post, in order">
+                  {items.map((item, index) => (
+                    <li
+                      key={item.key}
+                      className={`upload-thumb${index === selected ? ' is-selected' : ''}${dragFrom === index ? ' is-dragging' : ''}`}
+                      draggable
+                      onDragStart={e => { setDragFrom(index); e.dataTransfer.effectAllowed = 'move'; }}
+                      onDragEnd={() => setDragFrom(null)}
+                      onDragOver={e => { if (dragFrom !== null) e.preventDefault(); }}
+                      onDrop={e => {
+                        if (dragFrom === null) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        moveItem(dragFrom, index);
+                        setDragFrom(null);
+                      }}
+                    >
+                      <button
+                        className="upload-thumb__pick"
+                        type="button"
+                        aria-label={`Image ${index + 1}${index === 0 ? ' (cover)' : ''}: ${item.file.name}`}
+                        aria-current={index === selected ? 'true' : undefined}
+                        onClick={() => setSelected(index)}
+                      >
+                        <img src={item.previewUrl} alt="" />
+                        {index === 0 && items.length > 1 && <span className="upload-thumb__cover">Cover</span>}
+                        {!item.altText.trim() && <span className="upload-thumb__noalt" title="No alt text yet">ALT</span>}
+                      </button>
+                      <div className="upload-thumb__move">
+                        <button className="icon-btn" type="button" aria-label={`Move image ${index + 1} earlier`} disabled={index === 0} onClick={() => moveItem(index, index - 1)}>
+                          <svg aria-hidden="true"><use href="#i-back" /></svg>
+                        </button>
+                        <button className="icon-btn" type="button" aria-label={`Move image ${index + 1} later`} disabled={index === items.length - 1} onClick={() => moveItem(index, index + 1)}>
+                          <svg aria-hidden="true"><use href="#i-chevron" /></svg>
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                  {room > 0 && (
+                    <li>
+                      <button className="upload-thumb__add" type="button" onClick={() => fileInputRef.current?.click()} aria-label="Add more images">
+                        <svg aria-hidden="true"><use href="#i-plus" /></svg>
+                        <span>{room} left</span>
+                      </button>
+                    </li>
+                  )}
+                </ol>
+                {items.length > 1 && (
+                  <p className="field-hint">Drag or use the arrows to reorder. The first image is the cover shown in grids.</p>
+                )}
+              </div>
+            )}
+            <input
+              ref={fileInputRef}
+              type="file"
+              id="file-input"
+              accept="image/*"
+              multiple
+              className="sr-only"
+              onChange={e => addFiles(e.target.files)}
+            />
+          </div>
+
+          {/* Right: details */}
+          <div className="stack">
+            <div className="field">
+              <label htmlFor="caption">Caption</label>
+              <textarea
+                className="textarea"
+                id="caption"
+                maxLength={MAX_CAPTION_LENGTH}
+                placeholder="Tell the story — where, when, and how you made it."
+                value={caption}
+                onChange={e => setCaption(e.target.value)}
+              />
+              <span className="char-count">{caption.length} / {MAX_CAPTION_LENGTH}</span>
+            </div>
+
+            {current && (
+              <div className="field">
+                <label htmlFor="alt-text">
+                  Alt text{items.length > 1 ? ` for image ${selected + 1} of ${items.length}` : ''}
+                </label>
+                <input
+                  className="input"
+                  id="alt-text"
+                  placeholder="Describe the image for accessibility"
+                  maxLength={MAX_ALT_TEXT_LENGTH}
+                  value={current.altText}
+                  onChange={e => setAltText(e.target.value)}
+                />
+              </div>
+            )}
+
+            <div className="field">
+              <label htmlFor="tag-input">Tags</label>
+              <TagInput id="tag-input" tags={tags} onChange={setTags} />
+            </div>
+
+            <div className="field">
+              <label>Who can see this</label>
+              <VisibilityPicker value={visibility} onChange={setVisibility} />
+            </div>
+
+            <LicensePicker id="upload-license" value={license} onChange={setLicense} />
+
+            <SensitivityFields
+              idPrefix="upload"
+              sensitive={sensitive}
+              contentWarning={contentWarning}
+              onSensitiveChange={setSensitive}
+              onContentWarningChange={setContentWarning}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Toast */}
+      <div
+        className={`upload-toast${toast ? ' is-shown' : ''}`}
+        role="status"
+        aria-live="polite"
+      >
+        <svg aria-hidden="true"><use href="#i-check" /></svg>
+        <span>Published to your gallery</span>
+      </div>
+
+      <style>{`
+        .upload-wrap { padding: 24px; max-width: 1200px; margin-inline: auto; }
+        .upload-preview img { object-fit: contain; }
+        .upload-grid {
+          display: grid;
+          grid-template-columns: 46% 1fr;
+          gap: 32px;
+          align-items: start;
+        }
+        .upload-media { position: sticky; top: 88px; }
+        .upload-strip {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 10px;
+          margin: 14px 0 6px;
+          padding: 0;
+          list-style: none;
+        }
+        .upload-thumb { display: flex; flex-direction: column; gap: 4px; width: 84px; }
+        .upload-thumb.is-dragging { opacity: 0.4; }
+        .upload-thumb__pick {
+          position: relative;
+          width: 84px;
+          height: 84px;
+          padding: 0;
+          border: 2px solid transparent;
+          border-radius: var(--radius-sm, 6px);
+          overflow: hidden;
+          background: var(--surface-2);
+          cursor: grab;
+        }
+        .upload-thumb.is-selected .upload-thumb__pick { border-color: var(--accent); }
+        .upload-thumb__pick img { width: 100%; height: 100%; object-fit: cover; display: block; }
+        .upload-thumb__cover,
+        .upload-thumb__noalt {
+          position: absolute;
+          left: 4px;
+          padding: 1px 6px;
+          border-radius: 999px;
+          background: rgba(0, 0, 0, 0.65);
+          color: var(--fg);
+          font-family: var(--font-mono);
+          font-size: 10px;
+        }
+        .upload-thumb__cover { top: 4px; }
+        .upload-thumb__noalt { bottom: 4px; color: var(--warning, #f5c451); }
+        .upload-thumb__move { display: flex; justify-content: space-between; }
+        .upload-thumb__move .icon-btn { width: 28px; height: 28px; }
+        .upload-thumb__move .icon-btn svg { width: 14px; height: 14px; }
+        .upload-thumb__move .icon-btn:disabled { opacity: 0.3; }
+        .upload-thumb__add {
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          gap: 4px;
+          width: 84px;
+          height: 84px;
+          border: 1px dashed var(--border-strong);
+          border-radius: var(--radius-sm, 6px);
+          background: transparent;
+          color: var(--muted);
+          font-size: 11px;
+          cursor: pointer;
+        }
+        .upload-thumb__add:hover { color: var(--fg); border-color: var(--accent); }
+        .upload-thumb__add svg { width: 20px; height: 20px; }
+        .upload-filename {
+          font-family: var(--font-mono);
+          font-size: 12px;
+          color: var(--muted);
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          flex: 1;
+          min-width: 0;
+        }
+        .upload-toast {
+          position: fixed;
+          left: 50%;
+          bottom: 28px;
+          transform: translateX(-50%) translateY(12px);
+          z-index: 60;
+          display: flex;
+          align-items: center;
+          gap: 12px;
+          padding: 12px 18px;
+          border-radius: 999px;
+          background: var(--surface-2);
+          border: 1px solid var(--border-strong);
+          box-shadow: var(--shadow-lg);
+          opacity: 0;
+          pointer-events: none;
+          transition: opacity 0.22s var(--ease), transform 0.22s var(--ease);
+        }
+        .upload-toast.is-shown {
+          opacity: 1;
+          transform: translateX(-50%) translateY(0);
+          pointer-events: auto;
+        }
+        .upload-toast svg { width: 18px; height: 18px; color: var(--success); }
+        @media (max-width: 880px) {
+          .upload-grid { grid-template-columns: 1fr; gap: 24px; }
+          .upload-media { position: static; top: auto; }
+        }
+      `}</style>
+    </main>
+  );
+}
+

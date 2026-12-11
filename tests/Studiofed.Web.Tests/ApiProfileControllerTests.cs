@@ -1,0 +1,682 @@
+using Studiofed.Web.Controllers;
+using Studiofed.Web.Models;
+using Studiofed.Web.Services;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Studiofed.Web.Tests;
+
+public sealed class ApiProfileControllerTests
+{
+    [Fact]
+    public async Task Update_UpdatesEmailForCurrentUser()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "old@example.com" };
+        var userRepo = new FakeUserRepository(user);
+        var controller = BuildController(userRepo: userRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+
+        var result = await controller.Update(new UpdateProfileRequest("new@example.com"), CancellationToken.None);
+
+        var ok = Assert.IsType<OkObjectResult>(result);
+        var payload = System.Text.Json.JsonSerializer.Serialize(ok.Value);
+        Assert.Contains("new@example.com", payload);
+        Assert.Equal("new@example.com", userRepo.User.Email);
+    }
+
+    [Fact]
+    public async Task Update_ReturnsUnauthorized_WhenNotAuthenticated()
+    {
+        var controller = BuildController(authUser: null);
+
+        var result = await controller.Update(new UpdateProfileRequest("new@example.com"), CancellationToken.None);
+
+        Assert.IsType<UnauthorizedResult>(result);
+    }
+
+    [Fact]
+    public async Task Followers_ReturnsUnauthorized_WhenNotAuthenticated()
+    {
+        var controller = BuildController(authUser: null);
+
+        var result = await controller.Followers(20, CancellationToken.None);
+
+        Assert.IsType<UnauthorizedResult>(result);
+    }
+
+    [Fact]
+    public async Task Update_ReturnsValidationProblem_WhenEmailInvalid()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "old@example.com" };
+        var controller = BuildController(userRepo: new FakeUserRepository(user), authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+
+        var result = await controller.Update(new UpdateProfileRequest("invalid-email"), CancellationToken.None);
+
+        Assert.IsType<ObjectResult>(result);
+        Assert.Equal("old@example.com", user.Email);
+    }
+
+    [Fact]
+    public async Task Update_ReturnsConflict_WhenEmailAlreadyInUse()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "old@example.com" };
+        var userRepo = new FakeUserRepository(user)
+        {
+            EmailLookupOverride = new LocalUser { Id = Guid.NewGuid(), Username = "eve", Email = "taken@example.com" }
+        };
+        var controller = BuildController(userRepo: userRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+
+        var result = await controller.Update(new UpdateProfileRequest("taken@example.com"), CancellationToken.None);
+
+        Assert.IsType<ConflictObjectResult>(result);
+    }
+
+    [Fact]
+    public async Task Followers_ReturnsPendingAndApproved()
+    {
+        var userId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var followRepo = new FakeFollowRequestRepository
+        {
+            PendingForUser =
+            [
+                new FollowRequest { Id = Guid.NewGuid(), LocalUserId = userId, RemoteActorId = "https://a.example/users/one", CreatedUtc = now.AddMinutes(-2) }
+            ],
+            ApprovedForUser =
+            [
+                new FollowRequest { Id = Guid.NewGuid(), LocalUserId = userId, RemoteActorId = "https://b.example/users/two", Approved = true, ApprovedUtc = now.AddMinutes(-1), CreatedUtc = now.AddMinutes(-3) }
+            ]
+        };
+
+        var user = new LocalUser { Id = userId, Username = "alice", Email = "alice@example.com" };
+        var controller = BuildController(
+            userRepo: new FakeUserRepository(user),
+            followRepo: followRepo,
+            authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+
+        var result = await controller.Followers(20, CancellationToken.None);
+
+        var ok = Assert.IsType<OkObjectResult>(result);
+        var payload = System.Text.Json.JsonSerializer.Serialize(ok.Value);
+        Assert.Contains("a.example/users/one", payload);
+        Assert.Contains("b.example/users/two", payload);
+        Assert.Contains("pending", payload);
+    }
+
+    [Fact]
+    public async Task Followers_NameRemoteFollowersAsTheirActorsDo_NotByTheirUrl()
+    {
+        // Iceshrimp's actor URLs hold an id; the name is the actor's preferredUsername.
+        var db = TestInbox.NewDb();
+        db.RemoteActors.Add(new RemoteActor
+        {
+            Uri = "https://social.example/users/areovf8ljw5a5e53",
+            Username = "terrencefoxfur",
+            Domain = "social.example",
+            DisplayName = "Terrence",
+            Inbox = "https://social.example/users/areovf8ljw5a5e53/inbox",
+            AvatarUrl = "https://social.example/avatar.png",
+            ProfileUrl = "https://social.example/@terrencefoxfur"
+        });
+        await db.SaveChangesAsync();
+        var userId = Guid.NewGuid();
+        var followRepo = new FakeFollowRequestRepository
+        {
+            ApprovedForUser =
+            [
+                new FollowRequest { Id = Guid.NewGuid(), LocalUserId = userId, RemoteActorId = "https://social.example/users/areovf8ljw5a5e53", Approved = true, ApprovedUtc = DateTimeOffset.UtcNow },
+                new FollowRequest { Id = Guid.NewGuid(), LocalUserId = userId, RemoteActorId = "https://unknown.example/users/x1", Approved = true, ApprovedUtc = DateTimeOffset.UtcNow.AddMinutes(-1) }
+            ]
+        };
+        var user = new LocalUser { Id = userId, Username = "alice", Email = "alice@example.com" };
+        var controller = BuildController(userRepo: new FakeUserRepository(user), followRepo: followRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, false, null), db: db);
+
+        var rows = System.Text.Json.JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await controller.Followers(20, CancellationToken.None)).Value).EnumerateArray().ToList();
+
+        Assert.Equal("@terrencefoxfur@social.example", rows[0].GetProperty("remoteHandle").GetString());
+        Assert.Equal("Terrence", rows[0].GetProperty("remoteDisplayName").GetString());
+        Assert.Equal("https://social.example/@terrencefoxfur", rows[0].GetProperty("remoteProfileUrl").GetString());
+        // Not stored yet: the page falls back to the URL.
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, rows[1].GetProperty("remoteHandle").ValueKind);
+    }
+
+    [Fact]
+    public async Task ApproveFollow_QueuesAcceptActivity()
+    {
+        var userId = Guid.NewGuid();
+        var follow = new FollowRequest
+        {
+            Id = Guid.NewGuid(),
+            LocalUserId = userId,
+            LocalUser = new LocalUser { Id = userId, Username = "alice" },
+            RemoteActorId = "https://remote.example/users/bob",
+            RemoteInbox = "https://remote.example/inbox",
+            ActivityId = "https://remote.example/activities/follow-1"
+        };
+
+        var followRepo = new FakeFollowRequestRepository { ApprovedRequest = follow };
+        var activityRepo = new FakeActivityRepository();
+        var user = new LocalUser { Id = userId, Username = "alice", Email = "alice@example.com" };
+        var controller = BuildController(
+            userRepo: new FakeUserRepository(user),
+            followRepo: followRepo,
+            activityRepo: activityRepo,
+            authUser: new AuthUser(userId, user.Username, user.Email, false, null));
+
+        var result = await controller.ApproveFollow(follow.Id, CancellationToken.None);
+
+        Assert.IsType<AcceptedResult>(result);
+        Assert.Single(activityRepo.Outbound);
+        Assert.Equal("Accept", activityRepo.Outbound[0].Type);
+    }
+
+    [Fact]
+    public async Task ApproveFollow_ReturnsNotFound_WhenRequestNotOwnedByUser()
+    {
+        var userId = Guid.NewGuid();
+        var followRepo = new FakeFollowRequestRepository();
+        var controller = BuildController(
+            followRepo: followRepo,
+            authUser: new AuthUser(userId, "alice", "alice@example.com", false, null));
+
+        var result = await controller.ApproveFollow(Guid.NewGuid(), CancellationToken.None);
+
+        Assert.IsType<NotFoundResult>(result);
+    }
+
+    [Fact]
+    public async Task ApproveFollow_ReturnsUnauthorized_WhenNotAuthenticated()
+    {
+        var controller = BuildController(authUser: null);
+
+        var result = await controller.ApproveFollow(Guid.NewGuid(), CancellationToken.None);
+
+        Assert.IsType<UnauthorizedResult>(result);
+    }
+
+    [Fact]
+    public async Task UploadProfileImage_SavesAndReturnsUser()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "alice@example.com" };
+        var userRepo = new FakeUserRepository(user);
+        var media = new FakeMediaStorage();
+        var controller = BuildController(
+            userRepo: userRepo,
+            mediaStorage: media,
+            authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+
+        var bytes = new byte[] { 1, 2, 3, 4 };
+        await using var stream = new MemoryStream(bytes);
+        var file = new FormFile(stream, 0, bytes.Length, "file", "avatar.png") { Headers = new HeaderDictionary(), ContentType = "image/png" };
+
+        var result = await controller.UploadProfileImage(file, CancellationToken.None);
+
+        var ok = Assert.IsType<OkObjectResult>(result);
+        var payload = System.Text.Json.JsonSerializer.Serialize(ok.Value);
+        Assert.Contains("/api/users/alice/avatar", payload);
+        Assert.DoesNotContain("profile-avatar.png", payload);
+        Assert.Equal("images/profile-avatar.png", userRepo.User.IconUrl);
+    }
+
+    [Fact]
+    public async Task UploadProfileImage_KeepsASmallCopy_AndDeletesTheOldPicture()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "alice@example.com", IconUrl = "old.av.webp" };
+        var userRepo = new FakeUserRepository(user);
+        var media = new InMemoryMediaStorage();
+        media.Objects["old.av.webp"] = ([1], "image/webp");
+        media.Objects["old.av-small.webp"] = ([1], "image/webp");
+        var processor = new FakeImageProcessor { Dimensions = (4000, 3000) };
+        var controller = BuildController(userRepo: userRepo, mediaStorage: media, authUser: new AuthUser(user.Id, user.Username, user.Email, false, null), imageProcessor: processor);
+
+        var bytes = new byte[] { 1, 2, 3, 4 };
+        await using var stream = new MemoryStream(bytes);
+        var file = new FormFile(stream, 0, bytes.Length, "file", "avatar.png") { Headers = new HeaderDictionary(), ContentType = "image/png" };
+
+        Assert.IsType<OkObjectResult>(await controller.UploadProfileImage(file, CancellationToken.None));
+
+        var key = userRepo.User.IconUrl!;
+        Assert.True(Avatars.IsCurrent(key));
+        Assert.Equal(new[] { key, Avatars.SmallKey(key)! }.Order(), media.Objects.Keys.Order());
+        Assert.Equal([Avatars.Size, Avatars.SmallSize], processor.SquareSizes);
+        Assert.Empty(processor.RenderedWidths);
+    }
+
+    [Fact]
+    public async Task UploadProfileImage_ReturnsValidationProblem_WhenFileNotImage()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "alice@example.com" };
+        var controller = BuildController(
+            userRepo: new FakeUserRepository(user),
+            authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+
+        var bytes = new byte[] { 1, 2 };
+        await using var stream = new MemoryStream(bytes);
+        var file = new FormFile(stream, 0, bytes.Length, "file", "avatar.txt") { Headers = new HeaderDictionary(), ContentType = "text/plain" };
+
+        var result = await controller.UploadProfileImage(file, CancellationToken.None);
+
+        Assert.IsType<ObjectResult>(result);
+    }
+
+    [Fact]
+    public async Task RejectFollow_ReturnsNotFound_WhenRequestNotOwnedByUser()
+    {
+        var userId = Guid.NewGuid();
+        var controller = BuildController(authUser: new AuthUser(userId, "alice", "alice@example.com", false, null));
+
+        var result = await controller.RejectFollow(Guid.NewGuid(), new ProfileRejectFollowRequest("no"), CancellationToken.None);
+
+        Assert.IsType<NotFoundResult>(result);
+    }
+
+    [Fact]
+    public async Task Update_QueuesProfileFanoutJob()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "old@example.com" };
+        var activityRepo = new FakeActivityRepository();
+        var controller = BuildController(
+            userRepo: new FakeUserRepository(user),
+            activityRepo: activityRepo,
+            authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+
+        _ = await controller.Update(new UpdateProfileRequest(DisplayName: "Alice A."), CancellationToken.None);
+
+        var fanout = Assert.Single(activityRepo.Outbound);
+        Assert.Equal("ProfileUpdateFanout", fanout.Type);
+        Assert.Null(fanout.DestinationInbox);
+    }
+
+    [Fact]
+    public async Task Update_SavesSensitiveContentPreferences_WithoutTellingOtherServers()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "a@example.com" };
+        var userRepo = new FakeUserRepository(user);
+        var activityRepo = new FakeActivityRepository();
+        var controller = BuildController(userRepo: userRepo, activityRepo: activityRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+
+        // Mastodon's defaults: sensitive media hidden, content warnings closed, posts not sensitive by default.
+        Assert.False(user.ShowSensitiveMedia || user.ExpandContentWarnings || user.MarkSensitiveByDefault);
+
+        var ok = Assert.IsType<OkObjectResult>(await controller.Update(
+            new UpdateProfileRequest(ShowSensitiveMedia: true, MarkSensitiveByDefault: true), CancellationToken.None));
+
+        Assert.True(userRepo.User.ShowSensitiveMedia);
+        Assert.False(userRepo.User.ExpandContentWarnings);
+        Assert.True(userRepo.User.MarkSensitiveByDefault);
+        Assert.Empty(activityRepo.Outbound);
+        var payload = System.Text.Json.JsonSerializer.Serialize(ok.Value);
+        Assert.Contains("\"ShowSensitiveMedia\":true", payload);
+        Assert.Contains("\"ExpandContentWarnings\":false", payload);
+
+        _ = await controller.Update(new UpdateProfileRequest(DisplayName: "Alice"), CancellationToken.None);
+        Assert.True(userRepo.User.ShowSensitiveMedia);
+    }
+
+    [Fact]
+    public async Task Update_SavesTheAutoplayPreference_OffByDefault_WithoutTellingOtherServers()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "a@example.com" };
+        var userRepo = new FakeUserRepository(user);
+        var activityRepo = new FakeActivityRepository();
+        var controller = BuildController(userRepo: userRepo, activityRepo: activityRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+
+        // Mastodon's web default: animations hold still until hovered.
+        Assert.False(user.AutoPlayAnimations);
+
+        var ok = Assert.IsType<OkObjectResult>(await controller.Update(new UpdateProfileRequest(AutoPlayAnimations: true), CancellationToken.None));
+
+        Assert.True(userRepo.User.AutoPlayAnimations);
+        Assert.Empty(activityRepo.Outbound);
+        Assert.Contains("\"AutoPlayAnimations\":true", System.Text.Json.JsonSerializer.Serialize(ok.Value));
+    }
+
+    [Fact]
+    public async Task Update_SavesLicenceAndWatermarkSettings_AndANewDefaultLicenceUpdatesTheActor()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "a@example.com" };
+        var userRepo = new FakeUserRepository(user);
+        var activityRepo = new FakeActivityRepository();
+        var controller = BuildController(userRepo: userRepo, activityRepo: activityRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+
+        Assert.Equal((PhotoLicense.AllRightsReserved, true, false), (user.DefaultLicense, user.WatermarkLicense, user.WatermarkHandle));
+
+        _ = await controller.Update(new UpdateProfileRequest(WatermarkLicense: false, WatermarkHandle: true), CancellationToken.None);
+        Assert.Equal((false, true), (userRepo.User.WatermarkLicense, userRepo.User.WatermarkHandle));
+        Assert.Empty(activityRepo.Outbound);
+
+        Assert.IsType<ObjectResult>(await controller.Update(new UpdateProfileRequest(DefaultLicense: "mine"), CancellationToken.None));
+        var ok = Assert.IsType<OkObjectResult>(await controller.Update(new UpdateProfileRequest(DefaultLicense: "cc-by"), CancellationToken.None));
+
+        Assert.Equal(PhotoLicense.CcBy, userRepo.User.DefaultLicense);
+        Assert.Equal("ProfileUpdateFanout", Assert.Single(activityRepo.Outbound).Type);
+        Assert.Contains("\"DefaultLicense\":\"cc-by\"", System.Text.Json.JsonSerializer.Serialize(ok.Value));
+    }
+
+    [Fact]
+    public async Task Update_EmailOnly_IsNotSentToOtherServers()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "old@example.com" };
+        var activityRepo = new FakeActivityRepository();
+        var controller = BuildController(userRepo: new FakeUserRepository(user), activityRepo: activityRepo, authUser: AuthFor(user));
+
+        _ = await controller.Update(new UpdateProfileRequest("new@example.com"), CancellationToken.None);
+
+        Assert.Empty(activityRepo.Outbound);
+    }
+
+    [Fact]
+    public async Task Update_ChangesOnlyTheFieldsSent()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "a@example.com", DisplayName = "Alice", Summary = "old bio", AutoApproveFollows = true };
+        var controller = BuildController(userRepo: new FakeUserRepository(user), authUser: AuthFor(user));
+
+        var result = await controller.Update(new UpdateProfileRequest(Summary: "  Photographer.\nCats.  ", ManuallyApprovesFollowers: true), CancellationToken.None);
+
+        var json = System.Text.Json.JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(result).Value);
+        Assert.Equal(("a@example.com", "Alice", "Photographer.\nCats.", false), (user.Email, user.DisplayName, user.Summary, user.AutoApproveFollows));
+        Assert.Contains("\"ManuallyApprovesFollowers\":true", json);
+    }
+
+    [Theory]
+    [InlineData(61, 0)]
+    [InlineData(0, 501)]
+    public async Task Update_RejectsOverlongDisplayNameOrBio(int nameLength, int bioLength)
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", DisplayName = "Alice" };
+        var controller = BuildController(userRepo: new FakeUserRepository(user), authUser: AuthFor(user));
+
+        var result = await controller.Update(new UpdateProfileRequest(
+            DisplayName: nameLength > 0 ? new string('n', nameLength) : null,
+            Summary: bioLength > 0 ? new string('b', bioLength) : null), CancellationToken.None);
+
+        Assert.IsNotType<OkObjectResult>(result);
+        Assert.Equal("Alice", user.DisplayName);
+    }
+
+    [Fact]
+    public async Task Update_TurningOffManualApproval_AcceptsEveryoneWaiting()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", AutoApproveFollows = false };
+        var waiting = new[]
+        {
+            new FollowRequest { Id = Guid.NewGuid(), LocalUserId = user.Id, RemoteActorId = "https://a.example/users/bob", RemoteInbox = "https://a.example/inbox", ActivityId = "follow-1" },
+            new FollowRequest { Id = Guid.NewGuid(), LocalUserId = user.Id, RemoteActorId = "https://b.example/users/cat", RemoteInbox = "https://b.example/inbox", ActivityId = "follow-2" }
+        };
+        var followRepo = new FakeFollowRequestRepository { PendingForUser = waiting };
+        var activityRepo = new FakeActivityRepository();
+        var controller = BuildController(userRepo: new FakeUserRepository(user), followRepo: followRepo, activityRepo: activityRepo, authUser: AuthFor(user));
+
+        _ = await controller.Update(new UpdateProfileRequest(ManuallyApprovesFollowers: false), CancellationToken.None);
+
+        Assert.Equal(waiting.Select(x => x.Id), followRepo.ApprovedIds);
+        var accepts = activityRepo.Outbound.Where(x => x.Type == "Accept").ToList();
+        Assert.Equal(["https://a.example/inbox", "https://b.example/inbox"], accepts.Select(x => x.DestinationInbox));
+        Assert.Contains("follow-1", accepts[0].PayloadJson);
+        Assert.Single(activityRepo.Outbound, x => x.Type == "ProfileUpdateFanout");
+    }
+
+    [Fact]
+    public async Task Update_TurningOnManualApproval_LeavesExistingFollowersAlone()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", AutoApproveFollows = true };
+        var followRepo = new FakeFollowRequestRepository
+        {
+            PendingForUser = [new FollowRequest { Id = Guid.NewGuid(), LocalUserId = user.Id, RemoteActorId = "x", RemoteInbox = "y", ActivityId = "z" }]
+        };
+        var activityRepo = new FakeActivityRepository();
+        var controller = BuildController(userRepo: new FakeUserRepository(user), followRepo: followRepo, activityRepo: activityRepo, authUser: AuthFor(user));
+
+        _ = await controller.Update(new UpdateProfileRequest(ManuallyApprovesFollowers: true), CancellationToken.None);
+
+        Assert.Empty(followRepo.ApprovedIds);
+        Assert.DoesNotContain(activityRepo.Outbound, x => x.Type == "Accept");
+    }
+
+    [Fact]
+    public async Task Get_ReturnsEditableSettings()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", DisplayName = "Alice", Summary = "bio", AutoApproveFollows = false };
+        var controller = BuildController(userRepo: new FakeUserRepository(user), authUser: AuthFor(user));
+
+        var json = System.Text.Json.JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(await controller.Get(CancellationToken.None)).Value);
+
+        Assert.Contains("\"DisplayName\":\"Alice\"", json);
+        Assert.Contains("\"Summary\":\"bio\"", json);
+        Assert.Contains("\"ManuallyApprovesFollowers\":true", json);
+    }
+
+    private static AuthUser AuthFor(LocalUser user) => new(user.Id, user.Username, user.Email, false, null);
+
+    [Fact]
+    public async Task Update_Succeeds_WhenFanoutEnqueueFails()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "old@example.com" };
+        var controller = BuildController(
+            userRepo: new FakeUserRepository(user),
+            activityRepo: new FakeActivityRepository { ThrowOnAddOutbound = true },
+            authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+
+        var result = await controller.Update(new UpdateProfileRequest("new@example.com"), CancellationToken.None);
+
+        var ok = Assert.IsType<OkObjectResult>(result);
+        Assert.NotNull(ok.Value);
+        Assert.Equal("new@example.com", user.Email);
+    }
+
+    [Fact]
+    public async Task UploadProfileImage_QueuesProfileFanoutJob()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "alice@example.com" };
+        var activityRepo = new FakeActivityRepository();
+        var controller = BuildController(
+            userRepo: new FakeUserRepository(user),
+            activityRepo: activityRepo,
+            mediaStorage: new FakeMediaStorage(),
+            authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+
+        var bytes = new byte[] { 1, 2, 3 };
+        await using var stream = new MemoryStream(bytes);
+        var file = new FormFile(stream, 0, bytes.Length, "file", "avatar.png") { Headers = new HeaderDictionary(), ContentType = "image/png" };
+
+        _ = await controller.UploadProfileImage(file, CancellationToken.None);
+
+        var fanout = Assert.Single(activityRepo.Outbound);
+        Assert.Equal("ProfileUpdateFanout", fanout.Type);
+        Assert.Null(fanout.DestinationInbox);
+    }
+
+    private static ApiProfileController BuildController(
+        IUserRepository? userRepo = null,
+        IFollowRequestRepository? followRepo = null,
+        IActivityRepository? activityRepo = null,
+        IMediaStorage? mediaStorage = null,
+        AuthUser? authUser = null,
+        IImageProcessor? imageProcessor = null,
+        Studiofed.Web.Data.AppDbContext? db = null)
+    {
+        var controller = new ApiProfileController(
+            new FakeAuthService(authUser),
+            userRepo ?? new FakeUserRepository(new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "alice@example.com" }),
+            followRepo ?? new FakeFollowRequestRepository(),
+            mediaStorage ?? new FakeMediaStorage(),
+            new ActivityPubService(),
+            activityRepo ?? new FakeActivityRepository(),
+            NullLogger<ApiProfileController>.Instance,
+            imageProcessor,
+            db);
+
+        controller.ControllerContext = new ControllerContext
+        {
+            HttpContext = new DefaultHttpContext()
+        };
+        controller.HttpContext.Request.Scheme = "https";
+        controller.HttpContext.Request.Host = new HostString("gallery.example");
+        controller.HttpContext.Request.Headers.Authorization = "Bearer token";
+        return controller;
+    }
+
+    private sealed class FakeAuthService(AuthUser? authUser) : IAuthService
+    {
+        public Task<AuthResult> LoginAsync(string usernameOrEmail, string password, CancellationToken cancellationToken = default)
+            => Task.FromResult(new AuthResult(false, "not implemented", null, null));
+
+        public Task<AuthUser?> GetUserFromBearerTokenAsync(string? authorizationHeader, CancellationToken cancellationToken = default)
+            => Task.FromResult(authUser);
+
+        public Task<string?> RequestPasswordResetAsync(string usernameOrEmail, CancellationToken cancellationToken = default)
+            => Task.FromResult<string?>(null);
+
+        public Task<bool> ResetPasswordAsync(string resetToken, string newPassword, CancellationToken cancellationToken = default)
+            => Task.FromResult(true);
+
+        public Task<bool> SetPasswordAsync(Guid userId, string newPassword, CancellationToken cancellationToken = default)
+            => Task.FromResult(true);
+    }
+
+    private sealed class FakeUserRepository(LocalUser user) : IUserRepository
+    {
+        public LocalUser User { get; } = user;
+        public LocalUser? EmailLookupOverride { get; set; }
+
+        public Task<LocalUser?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default)
+            => Task.FromResult<LocalUser?>(User.Id == id ? User : null);
+
+        public Task<LocalUser?> FindByUsernameAsync(string username, CancellationToken cancellationToken = default)
+            => Task.FromResult<LocalUser?>(string.Equals(User.Username, username, StringComparison.Ordinal) ? User : null);
+
+        public Task<LocalUser?> FindByEmailAsync(string email, CancellationToken cancellationToken = default)
+            => Task.FromResult<LocalUser?>(EmailLookupOverride ?? (string.Equals(User.Email, email, StringComparison.OrdinalIgnoreCase) ? User : null));
+
+        public Task<LocalUser> CreateAsync(LocalUser user, CancellationToken cancellationToken = default)
+            => Task.FromResult(user);
+
+        public Task<LocalUser> UpdateAsync(LocalUser user, CancellationToken cancellationToken = default)
+        {
+            User.Email = user.Email;
+            User.IconUrl = user.IconUrl;
+            return Task.FromResult(User);
+        }
+
+        public Task<IReadOnlyList<LocalUser>> ListAsync(int limit, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<LocalUser>>(new List<LocalUser> { User });
+    }
+
+    private sealed class FakeFollowRequestRepository : IFollowRequestRepository
+    {
+        public IReadOnlyList<FollowRequest> PendingForUser { get; init; } = [];
+        public IReadOnlyList<FollowRequest> ApprovedForUser { get; init; } = [];
+        public FollowRequest? ApprovedRequest { get; set; }
+        public List<Guid> ApprovedIds { get; } = [];
+
+        public Task<FollowRequest> UpsertPendingAsync(FollowRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult(request);
+
+        public Task<FollowRequest?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default)
+            => Task.FromResult<FollowRequest?>(null);
+
+        public Task<IReadOnlyList<FollowRequest>> ListPendingAsync(int limit, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<FollowRequest>>(new List<FollowRequest>());
+
+        public Task<IReadOnlyList<FollowRequest>> ListPendingForUserAsync(Guid localUserId, int limit, CancellationToken cancellationToken = default)
+            => Task.FromResult(PendingForUser.Take(limit).ToList() as IReadOnlyList<FollowRequest>);
+
+        public Task<FollowRequest?> ApproveAsync(Guid id, CancellationToken cancellationToken = default)
+            => Task.FromResult<FollowRequest?>(null);
+
+        public Task<FollowRequest?> ApproveForUserAsync(Guid id, Guid localUserId, CancellationToken cancellationToken = default)
+        {
+            var match = ApprovedRequest?.Id == id && ApprovedRequest.LocalUserId == localUserId
+                ? ApprovedRequest
+                : PendingForUser.FirstOrDefault(x => x.Id == id && x.LocalUserId == localUserId);
+            if (match is not null)
+            {
+                match.Approved = true;
+                ApprovedIds.Add(id);
+            }
+
+            return Task.FromResult(match);
+        }
+
+        public Task<FollowRequest?> RejectAsync(Guid id, string? reason, CancellationToken cancellationToken = default)
+            => Task.FromResult<FollowRequest?>(null);
+
+        public Task<FollowRequest?> RejectForUserAsync(Guid id, Guid localUserId, string? reason, CancellationToken cancellationToken = default)
+            => Task.FromResult<FollowRequest?>(null);
+
+        public Task<bool> RemoveByRemoteActorAsync(Guid localUserId, string remoteActorId, CancellationToken cancellationToken = default)
+            => Task.FromResult(true);
+
+        public Task<IReadOnlyList<FollowRequest>> ListApprovedForUserAsync(string username, int limit, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<FollowRequest>>(new List<FollowRequest>());
+
+        public Task<IReadOnlyList<FollowRequest>> ListApprovedForUserAsync(Guid localUserId, int limit, CancellationToken cancellationToken = default)
+            => Task.FromResult(ApprovedForUser.Take(limit).ToList() as IReadOnlyList<FollowRequest>);
+    }
+
+    private sealed class FakeMediaStorage : IMediaStorage
+    {
+        public Task<IReadOnlyList<string>> ListAsync(string prefix, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<string>>([]);
+
+        public Task DeleteAsync(string objectKey, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<string> SaveAsync(IFormFile file, CancellationToken cancellationToken = default)
+            => Task.FromResult("images/profile-avatar.png");
+
+        public Task SaveObjectAsync(string objectKey, byte[] content, string contentType, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
+        public Task<MediaObject?> OpenReadAsync(string objectKey, CancellationToken cancellationToken = default)
+            => Task.FromResult<MediaObject?>(null);
+    }
+
+    private sealed class FakeActivityRepository : IActivityRepository
+    {
+        public Task<bool> RemoveOutboundAsync(string activityId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public List<FederatedActivity> Outbound { get; } = [];
+        public bool ThrowOnAddOutbound { get; init; }
+
+        public Task<FederatedActivity> AddInboundAsync(FederatedActivity activity, CancellationToken cancellationToken = default)
+            => Task.FromResult(activity);
+
+        public Task<FederatedActivity> AddOutboundAsync(FederatedActivity activity, CancellationToken cancellationToken = default)
+        {
+            if (ThrowOnAddOutbound)
+            {
+                throw new InvalidOperationException("simulated queue write failure");
+            }
+
+            Outbound.Add(activity);
+            return Task.FromResult(activity);
+        }
+
+        public Task<FederatedActivity?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default)
+            => Task.FromResult<FederatedActivity?>(null);
+
+        public Task<IReadOnlyList<FederatedActivity>> ListOutboxAsync(string username, int limit, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<FederatedActivity>>(new List<FederatedActivity>());
+
+        public Task<IReadOnlyList<FederatedActivity>> ListPendingOutboundAsync(int limit, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<FederatedActivity>>(new List<FederatedActivity>());
+
+        public Task<IReadOnlyList<FederatedActivity>> ListRecentAsync(int limit, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<FederatedActivity>>(new List<FederatedActivity>());
+
+        public Task MarkDeliveredAsync(Guid id, bool success, string? statusMessage, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task<IReadOnlyList<FederatedActivity>> ListReadyForRetryAsync(int limit, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<FederatedActivity>>(new List<FederatedActivity>());
+
+        public Task ScheduleRetryAsync(Guid id, int attemptNumber, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task MarkAsDeadLetterAsync(Guid id, string reason, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task<bool> RequeueDeadLetterAsync(Guid id, bool resetAttempts = false, CancellationToken cancellationToken = default)
+            => Task.FromResult(true);
+    }
+}
+

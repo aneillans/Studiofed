@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Studiofed.Web/Studiofed.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Studiofed.Web.Tests/Studiofed.Web.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,88 @@
+using System.Reflection;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Abstractions;
+using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Studiofed.Web.Services;
+
+namespace Studiofed.Web.Middleware;
+
+/// <summary>
+/// The scopes an app's token needs for a controller's actions: <see cref="Read"/> for GET and HEAD, <see cref="Write"/>
+/// for the rest. Leave one out to keep apps away from those actions. <see cref="AppScopeAttribute"/> on an action
+/// overrides it.
+/// </summary>
+[AttributeUsage(AttributeTargets.Class)]
+public sealed class AppScopesAttribute : Attribute
+{
+    public string? Read { get; init; }
+    public string? Write { get; init; }
+}
+
+/// <summary>The scope an app's token needs for this action, whatever its controller says.</summary>
+[AttributeUsage(AttributeTargets.Method)]
+public sealed class AppScopeAttribute(string scope) : Attribute
+{
+    public string Scope { get; } = scope;
+}
+
+/// <summary>
+/// Keeps app and personal tokens to what they were granted. An action is open to them only when it (or its
+/// controller, see <see cref="AppScopesAttribute"/>) names a scope, so everything else (the admin and ops API,
+/// password, email, sessions, apps and tokens, invites, moving or deleting the account) answers 403 to them. Session
+/// tokens from signing in aren't affected.
+/// </summary>
+public sealed class AppScopeFilter(AppAuthorizations apps) : IAsyncActionFilter
+{
+    public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
+    {
+        var header = context.HttpContext.Request.Headers.Authorization.ToString();
+        if (!AppAuthorizations.IsAppToken(header))
+        {
+            await next();
+            return;
+        }
+
+        var token = await apps.FindActiveAsync(header, context.HttpContext.RequestAborted);
+        if (token is null)
+        {
+            // Unknown, expired or revoked: the action answers as it does to anyone signed out.
+            await next();
+            return;
+        }
+
+        var required = RequiredScope(context.ActionDescriptor, context.HttpContext.Request.Method);
+        if (required is null)
+        {
+            context.Result = new ObjectResult(new { error = "Apps can't use this part of the API." }) { StatusCode = StatusCodes.Status403Forbidden };
+            return;
+        }
+
+        if (!Models.AppScopes.Grants(Models.AppScopes.Split(token.Scopes), required))
+        {
+            // RFC 6750 §3.1.
+            context.HttpContext.Response.Headers.WWWAuthenticate = $"Bearer error=\"insufficient_scope\", scope=\"{required}\"";
+            context.Result = new ObjectResult(new { error = "insufficient_scope", scope = required }) { StatusCode = StatusCodes.Status403Forbidden };
+            return;
+        }
+
+        await apps.TouchAsync(token, context.HttpContext.RequestAborted);
+        await next();
+    }
+
+    public static string? RequiredScope(ActionDescriptor action, string method)
+    {
+        if (action is not ControllerActionDescriptor descriptor)
+        {
+            return null;
+        }
+
+        if (descriptor.MethodInfo.GetCustomAttribute<AppScopeAttribute>() is { } own)
+        {
+            return own.Scope;
+        }
+
+        var scopes = descriptor.ControllerTypeInfo.GetCustomAttribute<AppScopesAttribute>();
+        return HttpMethods.IsGet(method) || HttpMethods.IsHead(method) ? scopes?.Read : scopes?.Write;
+    }
+}

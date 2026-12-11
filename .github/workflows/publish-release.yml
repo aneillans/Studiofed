@@ -1,0 +1,30 @@
+name: Publish Release
+run-name: Publish ${{ startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version) }}
+
+# Publishes a draft release after it has been validated.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish, e.g. v1.5.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  publish:
+    permissions:
+      contents: write
+      packages: read
+    uses: aneillans/github-templates/.github/workflows/release-publish.yml@v1
+    with:
+      version: ${{ inputs.version }}
+      # Each must exist at the release tag before the release is published.
+      images: |
+        ghcr.io/${{ github.repository_owner }}/studiofed-api
+        ghcr.io/${{ github.repository_owner }}/studiofed-frontend

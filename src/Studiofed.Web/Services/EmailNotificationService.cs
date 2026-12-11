@@ -1,0 +1,211 @@
+using System.Text;
+using Studiofed.Web.Models;
+using Studiofed.Web.Options;
+using Microsoft.Extensions.Options;
+
+namespace Studiofed.Web.Services;
+
+public sealed class EmailNotificationService(
+    IEmailQueue emailQueue,
+    IAdminRecipientResolver adminRecipientResolver,
+    IOptions<EmailOptions> emailOptions,
+    ILogger<EmailNotificationService> logger,
+    IOptions<FederationOptions>? federationOptions = null) : IEmailNotificationService
+{
+    public Task QueuePasswordResetAsync(LocalUser user, string resetToken, DateTimeOffset expiresUtc, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(user.Email))
+        {
+            return Task.CompletedTask;
+        }
+
+        var options = emailOptions.Value;
+        // Without a configured reset page, the sign-in page at the public address takes the token.
+        var resetBase = !string.IsNullOrWhiteSpace(options.PasswordResetBaseUrl) ? options.PasswordResetBaseUrl
+            : federationOptions?.Value.PublicBaseUrl is { Length: > 0 } publicUrl ? publicUrl.TrimEnd('/') + "/auth"
+            : string.Empty;
+        var body = BuildPasswordResetBody(resetBase, user.Username, resetToken, expiresUtc);
+        var queued = emailQueue.TryQueue(new EmailMessage(user.Email, "Studiofed password reset", body));
+        if (!queued)
+        {
+            logger.LogWarning("Email queue is full, dropping password reset email for user {Username}.", user.Username);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public async Task QueueRemoteModerationReportAsync(ModerationReport report, string remoteActorId, string? remoteTargetId, CancellationToken cancellationToken = default)
+    {
+        if (!emailOptions.Value.NotifyAdminsOnRemoteReport)
+        {
+            return;
+        }
+
+        var recipients = await adminRecipientResolver.GetAdminRecipientsAsync(cancellationToken);
+        if (recipients.Count == 0)
+        {
+            logger.LogDebug("Remote report {ReportId} received but no admin recipients are configured.", report.Id);
+            return;
+        }
+
+        var body = BuildRemoteReportBody(report, remoteActorId, remoteTargetId);
+        foreach (var recipient in recipients)
+        {
+            var queued = emailQueue.TryQueue(new EmailMessage(recipient, "Studiofed remote moderation report received", body));
+            if (!queued)
+            {
+                logger.LogWarning("Email queue is full, dropping remote report alert for report {ReportId} to {Recipient}.", report.Id, recipient);
+            }
+        }
+    }
+
+    public Task QueueEmailConfirmationAsync(string email, string username, string confirmLink, CancellationToken cancellationToken = default)
+    {
+        Queue(email, "Confirm your email address", $"""
+            Hello {username},
+
+            Follow this link to confirm your email address and finish signing up:
+            {confirmLink}
+
+            If you didn't sign up, ignore this email; the sign-up is deleted if it isn't confirmed.
+            """);
+        return Task.CompletedTask;
+    }
+
+    public async Task QueueSignUpForReviewAsync(SignUp signUp, bool answered, string reviewLink, CancellationToken cancellationToken = default)
+    {
+        var recipients = await adminRecipientResolver.GetAdminRecipientsAsync(cancellationToken);
+        var body = new StringBuilder();
+        body.AppendLine(answered
+            ? $"{signUp.Username} has answered your question about their application."
+            : $"{signUp.Username} ({signUp.Email}) has applied for an account.");
+        if (!answered && !string.IsNullOrWhiteSpace(signUp.Reason))
+        {
+            body.AppendLine();
+            body.AppendLine("Why they want to join:");
+            body.AppendLine(signUp.Reason);
+        }
+
+        body.AppendLine();
+        body.AppendLine($"Review it: {reviewLink}");
+        foreach (var recipient in recipients)
+        {
+            Queue(recipient, answered ? $"{signUp.Username} answered your question" : $"New account to review: {signUp.Username}", body.ToString());
+        }
+    }
+
+    public Task QueueSignUpApprovedAsync(string email, string username, string signInLink, CancellationToken cancellationToken = default)
+    {
+        Queue(email, "Your account is ready", $"""
+            Hello {username},
+
+            Your account has been approved. Sign in here:
+            {signInLink}
+            """);
+        return Task.CompletedTask;
+    }
+
+    public Task QueueSignUpRejectedAsync(string email, string username, string? message, CancellationToken cancellationToken = default)
+    {
+        var body = new StringBuilder();
+        body.AppendLine($"Hello {username},");
+        body.AppendLine();
+        body.AppendLine("Your application for an account wasn't approved.");
+        if (!string.IsNullOrWhiteSpace(message))
+        {
+            body.AppendLine();
+            body.AppendLine(message);
+        }
+
+        Queue(email, "About your application", body.ToString());
+        return Task.CompletedTask;
+    }
+
+    public Task QueueSignUpQuestionAsync(string email, string username, string message, string replyLink, CancellationToken cancellationToken = default)
+    {
+        Queue(email, "A question about your application", $"""
+            Hello {username},
+
+            Before your account is approved, we'd like to know:
+
+            {message}
+
+            Answer here: {replyLink}
+            """);
+        return Task.CompletedTask;
+    }
+
+    public Task<bool> QueuePolicyChangeAsync(string email, string username, string title, DateOnly? effectiveDate, string? changelog, string pageLink, CancellationToken cancellationToken = default)
+    {
+        var body = new StringBuilder();
+        body.AppendLine($"Hello {username},");
+        body.AppendLine();
+        body.AppendLine(effectiveDate is { } date
+            ? $"We've updated our {title}. The new version applies from {date:d MMMM yyyy}."
+            : $"We've updated our {title}.");
+        if (!string.IsNullOrWhiteSpace(changelog))
+        {
+            body.AppendLine();
+            body.AppendLine("What's changed:");
+            body.AppendLine(changelog);
+        }
+
+        body.AppendLine();
+        body.AppendLine($"Read it here: {pageLink}");
+        return Task.FromResult(emailQueue.TryQueue(new EmailMessage(email, $"Updates to our {title}", body.ToString())));
+    }
+
+    private void Queue(string to, string subject, string body)
+    {
+        if (!emailQueue.TryQueue(new EmailMessage(to, subject, body)))
+        {
+            logger.LogWarning("Email queue is full, dropping \"{Subject}\" email.", subject);
+        }
+    }
+
+    private static string BuildPasswordResetBody(string resetBaseUrl, string username, string resetToken, DateTimeOffset expiresUtc)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"Hello {username},");
+        sb.AppendLine();
+        sb.AppendLine("A password reset was requested for your Studiofed account.");
+        sb.AppendLine($"This token expires at {expiresUtc:O}.");
+
+        if (!string.IsNullOrWhiteSpace(resetBaseUrl))
+        {
+            var separator = resetBaseUrl.Contains('?') ? '&' : '?';
+            sb.AppendLine($"Reset link: {resetBaseUrl}{separator}token={Uri.EscapeDataString(resetToken)}");
+        }
+        else
+        {
+            sb.AppendLine($"Reset token: {resetToken}");
+        }
+
+        sb.AppendLine();
+        sb.AppendLine("If you did not request this, you can ignore this email.");
+        return sb.ToString();
+    }
+
+    private static string BuildRemoteReportBody(ModerationReport report, string remoteActorId, string? remoteTargetId)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("A remote moderation report was received by your Studiofed instance.");
+        sb.AppendLine();
+        sb.AppendLine($"Report ID: {report.Id}");
+        sb.AppendLine($"Remote actor: {remoteActorId}");
+        if (!string.IsNullOrWhiteSpace(remoteTargetId))
+        {
+            sb.AppendLine($"Target: {remoteTargetId}");
+        }
+
+        if (report.TargetPostId is not null)
+        {
+            sb.AppendLine($"Local post ID: {report.TargetPostId}");
+        }
+
+        sb.AppendLine($"Reason: {report.Reason}");
+        sb.AppendLine($"Created (UTC): {report.CreatedUtc:O}");
+        return sb.ToString();
+    }
+}
+

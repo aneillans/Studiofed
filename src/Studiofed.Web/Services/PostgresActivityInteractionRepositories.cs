@@ -1,0 +1,98 @@
+using Studiofed.Web.Data;
+using Studiofed.Web.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace Studiofed.Web.Services;
+
+public sealed class PostgresAnnounceActivityRepository(AppDbContext dbContext) : IAnnounceActivityRepository
+{
+    public async Task<AnnounceActivity> AddAsync(AnnounceActivity announce, CancellationToken cancellationToken = default)
+    {
+        dbContext.AnnounceActivities.Add(announce);
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return announce;
+    }
+
+    public async Task<IReadOnlyList<AnnounceActivity>> GetByPostAsync(Guid postId, int limit, CancellationToken cancellationToken = default)
+    {
+        return await dbContext.AnnounceActivities
+            .AsNoTracking()
+            .Where(x => x.PostId == postId)
+            .OrderByDescending(x => x.CreatedUtc)
+            .Take(limit)
+            .ToListAsync(cancellationToken);
+    }
+
+    public Task<int> CountByPostAsync(Guid postId, CancellationToken cancellationToken = default)
+        => dbContext.AnnounceActivities.CountAsync(x => x.PostId == postId, cancellationToken);
+
+    public async Task<bool> RemoveAsync(Guid postId, string remoteActorId, CancellationToken cancellationToken = default)
+    {
+        var announce = await dbContext.AnnounceActivities
+            .FirstOrDefaultAsync(x => x.PostId == postId && x.RemoteActorId == remoteActorId, cancellationToken);
+
+        if (announce is null) return false;
+
+        dbContext.AnnounceActivities.Remove(announce);
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return true;
+    }
+}
+
+public sealed class PostgresDeleteActivityRepository(AppDbContext dbContext) : IDeleteActivityRepository
+{
+    public async Task<DeleteActivity> AddAsync(DeleteActivity delete, CancellationToken cancellationToken = default)
+    {
+        dbContext.DeleteActivities.Add(delete);
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return delete;
+    }
+
+    public async Task<IReadOnlyList<DeleteActivity>> GetRecentAsync(int limit, CancellationToken cancellationToken = default)
+    {
+        return await dbContext.DeleteActivities
+            .AsNoTracking()
+            .OrderByDescending(x => x.CreatedUtc)
+            .Take(limit)
+            .ToListAsync(cancellationToken);
+    }
+}
+
+public sealed class PostgresUpdateActivityRepository(AppDbContext dbContext) : IUpdateActivityRepository
+{
+    public async Task<UpdateActivity> AddAsync(UpdateActivity update, CancellationToken cancellationToken = default)
+    {
+        dbContext.UpdateActivities.Add(update);
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return update;
+    }
+
+    public async Task<IReadOnlyList<UpdateActivity>> GetByPostAsync(Guid postId, CancellationToken cancellationToken = default)
+    {
+        return await dbContext.UpdateActivities
+            .AsNoTracking()
+            .Where(x => x.PostId == postId)
+            .OrderByDescending(x => x.CreatedUtc)
+            .ToListAsync(cancellationToken);
+    }
+}
+
+public sealed class PostgresUndoActivityRepository(AppDbContext dbContext) : IUndoActivityRepository
+{
+    public async Task<UndoActivity> AddAsync(UndoActivity undo, CancellationToken cancellationToken = default)
+    {
+        dbContext.UndoActivities.Add(undo);
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return undo;
+    }
+
+    public async Task<IReadOnlyList<UndoActivity>> GetRecentAsync(int limit, CancellationToken cancellationToken = default)
+    {
+        return await dbContext.UndoActivities
+            .AsNoTracking()
+            .OrderByDescending(x => x.CreatedUtc)
+            .Take(limit)
+            .ToListAsync(cancellationToken);
+    }
+}
+

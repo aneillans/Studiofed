@@ -1,0 +1,71 @@
+using Studiofed.Web.Services;
+using Microsoft.AspNetCore.Mvc;
+
+namespace Studiofed.Web.Controllers;
+
+[ApiController]
+public sealed class InstanceController(
+    IInstanceStatsRepository instanceStatsRepository,
+    IConfiguration configuration,
+    PublicUrls urls,
+    Microsoft.Extensions.Options.IOptions<Studiofed.Web.Options.RegistrationOptions>? registration = null) : ControllerBase
+{
+    // Container builds bake the release version into APP_VERSION; local runs fall back to a dev marker.
+    private string SoftwareVersion => configuration["APP_VERSION"] is { Length: > 0 } version ? version : "0.0.0-dev";
+
+    [HttpGet("/.well-known/nodeinfo")]
+    public IActionResult NodeInfoDiscovery()
+    {
+        var payload = new
+        {
+            links = new[]
+            {
+                new
+                {
+                    rel = "http://nodeinfo.diaspora.software/ns/schema/2.0",
+                    href = urls.Absolute(Request, "/nodeinfo/2.0")
+                }
+            }
+        };
+
+        return Ok(payload);
+    }
+
+    [HttpGet("/nodeinfo/2.0")]
+    public async Task<IActionResult> NodeInfo(CancellationToken cancellationToken)
+    {
+        var (userCount, postCount, localCommentCount) = await instanceStatsRepository.GetStatsAsync(cancellationToken);
+        var payload = new
+        {
+            version = "2.0",
+            software = new
+            {
+                name = "studiofed",
+                version = SoftwareVersion
+            },
+            protocols = new[] { "activitypub" },
+            services = new
+            {
+                inbound = Array.Empty<string>(),
+                outbound = Array.Empty<string>()
+            },
+            // As Mastodon: true unless registration is closed (approval still counts as open).
+            openRegistrations = (registration?.Value.Mode ?? Studiofed.Web.Options.RegistrationMode.Closed) != Studiofed.Web.Options.RegistrationMode.Closed,
+            usage = new
+            {
+                users = new
+                {
+                    total = userCount,
+                    activeMonth = userCount,
+                    activeHalfyear = userCount
+                },
+                localPosts = postCount,
+                localComments = localCommentCount
+            },
+            metadata = new { }
+        };
+
+        return Ok(payload);
+    }
+}
+

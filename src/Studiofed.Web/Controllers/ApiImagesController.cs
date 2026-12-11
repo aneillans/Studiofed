@@ -1,0 +1,462 @@
+using Studiofed.Web.Middleware;
+using Studiofed.Web.Models;
+using Studiofed.Web.Options;
+using Studiofed.Web.Services;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
+
+namespace Studiofed.Web.Controllers;
+
+[AppScopes(Read = AppScopes.Read, Write = AppScopes.WritePosts)]
+[ApiController]
+[Route("api/images")]
+public sealed class ApiImagesController : ControllerBase
+{
+    private readonly IImageRepository _imageRepository;
+    private readonly IImagePostingService _imagePostingService;
+    private readonly ILikes _likes;
+    private readonly IAnnounceActivityRepository _announceActivityRepository;
+    private readonly IAuthService _authService;
+    private readonly IFollows _follows;
+    private readonly PostOptions _postOptions;
+
+    public ApiImagesController(
+        IImageRepository imageRepository,
+        IImagePostingService imagePostingService,
+        ILikes likes,
+        IAnnounceActivityRepository announceActivityRepository,
+        IAuthService authService,
+        IFollows follows,
+        IOptions<PostOptions> postOptions)
+    {
+        _follows = follows;
+        _postOptions = postOptions.Value;
+        _imageRepository = imageRepository;
+        _imagePostingService = imagePostingService;
+        _likes = likes;
+        _announceActivityRepository = announceActivityRepository;
+        _authService = authService;
+    }
+
+    [HttpGet]
+    public async Task<IActionResult> List([FromQuery] int limit = 50, [FromQuery] string? tag = null, [FromQuery] DateTimeOffset? before = null, CancellationToken cancellationToken = default)
+    {
+        limit = Math.Clamp(limit, 1, 200);
+        var posts = await _imageRepository.ListPublicAsync(limit, tag, before, cancellationToken);
+        return Ok(await ToResponsesAsync(posts, await GetViewerAsync(cancellationToken), cancellationToken));
+    }
+
+    /// <summary>What a new post may hold, for the upload form.</summary>
+    [HttpGet("limits")]
+    public IActionResult Limits() => Ok(new
+    {
+        _postOptions.MaxImagesPerPost,
+        _postOptions.MaxFileBytes,
+        PostLimits.MaxCaptionLength,
+        PostLimits.MaxAltTextLength
+    });
+
+    [HttpGet("{id:guid}")]
+    public async Task<IActionResult> GetById(Guid id, CancellationToken cancellationToken)
+    {
+        var post = await _imageRepository.FindAsync(id, cancellationToken);
+        if (post is null)
+        {
+            return NotFound();
+        }
+
+        var viewer = await GetViewerAsync(cancellationToken);
+        if (!post.Visibility.IsLinkReadable()
+            && !post.Visibility.CanOpen(await _follows.AudienceAsync(post.OwnerId, viewer?.Id, cancellationToken)))
+        {
+            return NotFound();
+        }
+
+        return Ok(await ToResponseAsync(post, viewer, cancellationToken));
+    }
+
+    /// <summary>
+    /// Creates a post from one or more images. Send them as repeated <c>files</c> parts in display order (the first
+    /// is the cover), with an <c>altTexts</c> part for each, in the same order. A single <c>file</c> with
+    /// <c>altText</c> also works. Width, height and blurHash only apply to a single image.
+    /// </summary>
+    [HttpPost]
+    [RequestSizeLimit(PostOptions.MaxRequestBytes)]
+    [RequestFormLimits(MultipartBodyLengthLimit = PostOptions.MaxRequestBytes)]
+    public async Task<IActionResult> Upload(
+        [FromForm] string caption,
+        [FromForm] IFormFile? file,
+        [FromForm] List<IFormFile>? files,
+        [FromForm] string? altText,
+        [FromForm] string[]? altTexts,
+        [FromForm] int? width,
+        [FromForm] int? height,
+        [FromForm] string? blurHash,
+        [FromForm] string? visibility,
+        [FromForm] string[]? tags,
+        [FromForm] bool? sensitive,
+        [FromForm] string? contentWarning,
+        [FromForm] string? license,
+        CancellationToken cancellationToken)
+    {
+        var authUser = await GetViewerAsync(cancellationToken);
+        if (authUser is null)
+        {
+            return Unauthorized(new { error = "Authentication required." });
+        }
+
+        var uploads = new List<IFormFile>();
+        if (file is not null)
+        {
+            uploads.Add(file);
+        }
+
+        uploads.AddRange(files ?? []);
+
+        if (string.IsNullOrWhiteSpace(caption) || uploads.Count == 0 || uploads.Any(x => x.Length <= 0))
+        {
+            return ValidationProblem("caption and at least one non-empty file are required.");
+        }
+
+        if (uploads.Count > _postOptions.MaxImagesPerPost)
+        {
+            return ValidationProblem($"A post can hold at most {_postOptions.MaxImagesPerPost} images.");
+        }
+
+        if (uploads.FirstOrDefault(x => x.Length > _postOptions.MaxFileBytes) is { } tooLarge)
+        {
+            return ValidationProblem($"{tooLarge.FileName} is larger than {_postOptions.MaxFileBytes / 1_000_000} MB.");
+        }
+
+        // altTexts line up with the files; a lone altText is the first image's.
+        string?[] alts = altTexts is { Length: > 0 } ? [.. altTexts] : [altText];
+        if (alts.Length > uploads.Count)
+        {
+            return ValidationProblem("There are more altTexts than files.");
+        }
+
+        if (ValidateText(caption, null) is { } captionError)
+        {
+            return ValidationProblem(captionError);
+        }
+
+        if (alts.Select(a => ValidateText(null, a)).FirstOrDefault(e => e is not null) is { } altError)
+        {
+            return ValidationProblem(altError);
+        }
+
+        if (!PostVisibilityParser.TryParse(visibility, out var parsedVisibility))
+        {
+            return ValidationProblem("visibility must be one of: Public, Unlisted, Followers, Private.");
+        }
+
+        if (ValidateWarning(contentWarning) is { } warningError)
+        {
+            return ValidationProblem(warningError);
+        }
+
+        if (!PhotoLicenses.TryParse(license, out var parsedLicense))
+        {
+            return ValidationProblem(LicenseError);
+        }
+
+        var single = uploads.Count == 1;
+        var media = uploads
+            .Select((upload, i) => new NewMedia(
+                upload,
+                i < alts.Length ? alts[i] : null,
+                single ? width : null,
+                single ? height : null,
+                single ? blurHash : null))
+            .ToList();
+
+        var post = await _imagePostingService.CreatePostAsync(
+            Request,
+            authUser.Username,
+            caption.Trim(),
+            media,
+            parsedVisibility,
+            tags,
+            // Left out, sensitive follows the author's "mark sensitive by default" setting, as on Mastodon.
+            new PostSensitivity(sensitive ?? authUser.MarkSensitiveByDefault, contentWarning),
+            // Left out, the licence is the author's default.
+            parsedLicense,
+            cancellationToken);
+        return CreatedAtAction(nameof(GetById), new { id = post.Id }, new { post.Id });
+    }
+
+    /// <summary>Edits the caption, alt text, tags, visibility, sensitive flag or content warning of the caller's own post.</summary>
+    [HttpPatch("{id:guid}")]
+    public async Task<IActionResult> Update(Guid id, [FromBody] UpdatePostRequest body, CancellationToken cancellationToken)
+    {
+        var (post, denied) = await FindOwnPostAsync(id, cancellationToken);
+        if (denied is not null)
+        {
+            return denied;
+        }
+
+        if (body.Caption is not null && string.IsNullOrWhiteSpace(body.Caption))
+        {
+            return ValidationProblem("caption cannot be empty.");
+        }
+
+        if (ValidateText(body.Caption, body.AltText) is { } textError)
+        {
+            return ValidationProblem(textError);
+        }
+
+        if (body.Media?.Select(m => ValidateText(null, m.AltText)).FirstOrDefault(e => e is not null) is { } mediaAltError)
+        {
+            return ValidationProblem(mediaAltError);
+        }
+
+        if (ValidateWarning(body.ContentWarning) is { } warningError)
+        {
+            return ValidationProblem(warningError);
+        }
+
+        if (!PhotoLicenses.TryParse(body.License, out var license))
+        {
+            return ValidationProblem(LicenseError);
+        }
+
+        if (body.Media?.FirstOrDefault(m => post!.Media.All(x => x.Id != m.Id)) is { } unknown)
+        {
+            return ValidationProblem($"Image {unknown.Id} is not part of this post.");
+        }
+
+        PostVisibility? visibility = null;
+        if (body.Visibility is not null)
+        {
+            if (string.IsNullOrWhiteSpace(body.Visibility) || !PostVisibilityParser.TryParse(body.Visibility, out var parsed))
+            {
+                return ValidationProblem("visibility must be one of: Public, Unlisted, Followers, Private.");
+            }
+
+            visibility = parsed;
+        }
+
+        var updated = await _imagePostingService.UpdatePostAsync(
+            Request,
+            post!,
+            new PostEdits(
+                body.Caption,
+                body.AltText,
+                body.Tags,
+                visibility,
+                body.Media?.ToDictionary(m => m.Id, m => m.AltText ?? string.Empty),
+                body.Sensitive,
+                body.ContentWarning,
+                license),
+            cancellationToken);
+        return Ok(await ToResponseAsync(updated, await GetViewerAsync(cancellationToken), cancellationToken));
+    }
+
+    /// <summary>Deletes the caller's own post, its stored images and its likes, shares and comments.</summary>
+    [HttpDelete("{id:guid}")]
+    public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
+    {
+        var (post, denied) = await FindOwnPostAsync(id, cancellationToken);
+        if (denied is not null)
+        {
+            return denied;
+        }
+
+        await _imagePostingService.DeletePostAsync(Request, post!, cancellationToken);
+        return NoContent();
+    }
+
+    /// <summary>Previous (newer) and next (older) posts in the same author's stream, for stepping through a gallery.</summary>
+    [HttpGet("{id:guid}/adjacent")]
+    public async Task<IActionResult> Adjacent(Guid id, CancellationToken cancellationToken)
+    {
+        var post = await _imageRepository.FindAsync(id, cancellationToken);
+        if (post is null)
+        {
+            return NotFound();
+        }
+
+        var viewer = await GetViewerAsync(cancellationToken);
+        var audience = await _follows.AudienceAsync(post.OwnerId, viewer?.Id, cancellationToken);
+        if (!post.Visibility.CanOpen(audience))
+        {
+            return NotFound();
+        }
+
+        var (previousId, nextId) = await _imageRepository.FindAdjacentForOwnerAsync(post, audience, cancellationToken);
+        return Ok(new { previousId, nextId });
+    }
+
+    [HttpGet("/api/tags/trending")]
+    public async Task<IActionResult> TrendingTags([FromQuery] int limit = 10, [FromQuery] int days = 30, CancellationToken cancellationToken = default)
+    {
+        limit = Math.Clamp(limit, 1, 50);
+        days = Math.Clamp(days, 1, 365);
+        var tags = await _imageRepository.ListTrendingTagsAsync(DateTimeOffset.UtcNow.AddDays(-days), limit, cancellationToken);
+        return Ok(tags.Select(x => new { tag = x.Tag, count = x.Count }));
+    }
+
+    [HttpGet("user/{username}")]
+    public async Task<IActionResult> ListForUser(string username, [FromQuery] int limit = 50, [FromQuery] DateTimeOffset? before = null, CancellationToken cancellationToken = default)
+    {
+        limit = Math.Clamp(limit, 1, 200);
+        var viewer = await GetViewerAsync(cancellationToken);
+        var audience = await _follows.AudienceAsync(username, viewer, cancellationToken);
+
+        var posts = await _imageRepository.ListForUserAsync(username, limit, audience, before, cancellationToken);
+        return Ok(await ToResponsesAsync(posts, viewer, cancellationToken));
+    }
+
+    /// <summary>Likes a post the caller can see. Liking twice keeps one like; nothing is sent to other servers.</summary>
+    [HttpPost("{id:guid}/like")]
+    [AppScope(AppScopes.WriteLikes)]
+    public Task<IActionResult> Like(Guid id, CancellationToken cancellationToken) => SetLikeAsync(id, like: true, cancellationToken);
+
+    [HttpDelete("{id:guid}/like")]
+    [AppScope(AppScopes.WriteLikes)]
+    public Task<IActionResult> Unlike(Guid id, CancellationToken cancellationToken) => SetLikeAsync(id, like: false, cancellationToken);
+
+    /// <summary>Who liked the caller's own post, people here and elsewhere, newest first.</summary>
+    [HttpGet("/api/posts/{id:guid}/likes")]
+    public async Task<IActionResult> PostLikes(Guid id, [FromQuery] int limit = 100, CancellationToken cancellationToken = default)
+    {
+        var (_, denied) = await FindOwnPostAsync(id, cancellationToken);
+        if (denied is not null)
+        {
+            return denied;
+        }
+
+        var likers = await _likes.ListLikersAsync(Request, id, Math.Clamp(limit, 1, 500), cancellationToken);
+        return Ok(likers.Select(x => new
+        {
+            kind = x.Account.IsRemote ? "remote" : "local",
+            x.Account.Handle,
+            x.Account.Username,
+            x.Account.DisplayName,
+            x.Account.AvatarUrl,
+            x.Account.ProfileUrl,
+            x.LikedUtc
+        }));
+    }
+
+    [HttpGet("/api/posts/{id:guid}/shares")]
+    public async Task<IActionResult> PostShares(Guid id, [FromQuery] int limit = 100, CancellationToken cancellationToken = default)
+    {
+        var shares = await _announceActivityRepository.GetByPostAsync(id, Math.Clamp(limit, 1, 500), cancellationToken);
+        return Ok(shares.Select(x => new { x.ActivityId, x.RemoteActorId, x.Content, x.CreatedUtc }));
+    }
+
+    private Task<AuthUser?> GetViewerAsync(CancellationToken cancellationToken)
+        => _authService.GetUserFromBearerTokenAsync(Request.Headers.Authorization.ToString(), cancellationToken);
+
+    private async Task<IActionResult> SetLikeAsync(Guid id, bool like, CancellationToken cancellationToken)
+    {
+        var viewer = await GetViewerAsync(cancellationToken);
+        if (viewer is null)
+        {
+            return Unauthorized(new { error = "Authentication required." });
+        }
+
+        var post = await _imageRepository.FindAsync(id, cancellationToken);
+        if (post is null || !post.Visibility.CanOpen(await _follows.AudienceAsync(post.OwnerId, viewer.Id, cancellationToken)))
+        {
+            return NotFound();
+        }
+
+        var stats = like
+            ? await _likes.LikeAsync(id, viewer.Id, cancellationToken)
+            : await _likes.UnlikeAsync(id, viewer.Id, cancellationToken);
+        return Ok(new { likeCount = stats.Count, likedByMe = stats.LikedByMe });
+    }
+
+    private async Task<object> ToResponseAsync(ImagePost post, AuthUser? viewer, CancellationToken cancellationToken)
+        => (await ToResponsesAsync([post], viewer, cancellationToken))[0];
+
+    private async Task<List<object>> ToResponsesAsync(IReadOnlyList<ImagePost> posts, AuthUser? viewer, CancellationToken cancellationToken)
+    {
+        var likes = await _likes.ForPostsAsync([.. posts.Select(p => p.Id)], viewer?.Id, cancellationToken);
+        var domain = Watermarks.HandleDomain(Request);
+        return [.. posts.Select(p => ToResponse(p, likes.GetValueOrDefault(p.Id), domain))];
+    }
+
+    // Someone else's post is reported as missing, so its existence isn't revealed.
+    private async Task<(ImagePost? Post, IActionResult? Denied)> FindOwnPostAsync(Guid id, CancellationToken cancellationToken)
+    {
+        var viewer = await GetViewerAsync(cancellationToken);
+        if (viewer is null)
+        {
+            return (null, Unauthorized(new { error = "Authentication required." }));
+        }
+
+        var post = await _imageRepository.FindAsync(id, cancellationToken);
+        return post is null || post.OwnerId != viewer.Id ? (null, NotFound()) : (post, null);
+    }
+
+    private static string? ValidateText(string? caption, string? altText)
+    {
+        if (caption?.Trim().Length > PostLimits.MaxCaptionLength)
+        {
+            return $"caption must be at most {PostLimits.MaxCaptionLength} characters.";
+        }
+
+        return altText?.Trim().Length > PostLimits.MaxAltTextLength
+            ? $"altText must be at most {PostLimits.MaxAltTextLength} characters."
+            : null;
+    }
+
+    private static readonly string LicenseError = $"license must be one of: {string.Join(", ", PhotoLicenses.All.Select(x => x.Code))}.";
+
+    private static string? ValidateWarning(string? contentWarning)
+        => contentWarning?.Trim().Length > PostLimits.MaxContentWarningLength
+            ? $"contentWarning must be at most {PostLimits.MaxContentWarningLength} characters."
+            : null;
+
+    // The top-level altText, size, blurHash, exif and mediaUrl describe the cover (first image); media lists every
+    // image in order. likeCount counts likes from here and elsewhere; likedByMe is the viewer's own.
+    // Image URLs carry the watermark's tag (?v=), so browsers fetch afresh when the licence or watermark changes.
+    // license is the licence's code, name and link.
+    internal static object ToResponse(ImagePost post, LikeStats likes, string handleDomain)
+    {
+        var cover = post.Cover;
+        var watermark = Watermarks.For(post, post.Owner, handleDomain);
+        var license = post.License.Info();
+        return new
+        {
+            post.Id,
+            username = post.Owner?.Username,
+            avatarUrl = post.Owner is null ? null : MediaUrls.ResolveAvatarUrl(post.Owner.Username, post.Owner.IconUrl),
+            displayName = post.Owner is null ? null : string.IsNullOrWhiteSpace(post.Owner.DisplayName) ? post.Owner.Username : post.Owner.DisplayName,
+            post.Caption,
+            altText = cover?.AltText,
+            visibility = post.Visibility.ToString(),
+            post.Sensitive,
+            post.ContentWarning,
+            license = new { license.Code, license.Name, license.Label, license.Url },
+            post.Tags,
+            post.CreatedUtc,
+            width = cover?.Width,
+            height = cover?.Height,
+            blurHash = cover?.BlurHash,
+            animated = cover?.Animated ?? false,
+            post.UpdatedUtc,
+            exif = Exif(cover),
+            mediaUrl = Watermarks.Versioned(MediaUrls.Post(post.Id), watermark),
+            mediaCount = post.Media.Count,
+            likeCount = likes.Count,
+            likedByMe = likes.LikedByMe,
+            media = post.Ordered.Select(m => new
+            {
+                m.Id,
+                url = Watermarks.Versioned(MediaUrls.PostMedia(post.Id, m.Id), watermark),
+                m.Width,
+                m.Height,
+                m.BlurHash,
+                m.AltText,
+                m.Animated,
+                exif = Exif(m)
+            }).ToList()
+        };
+    }
+
+    private static PhotoExif? Exif(PostMedia? media) => media?.Exif is { } exif && exif.HasValues() ? exif : null;
+}

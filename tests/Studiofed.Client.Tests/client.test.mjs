@@ -1,0 +1,211 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { LICENSES, Studiofed, StudiofedError } from '../../src/Studiofed.Client/dist/esm/index.js';
+import { imageFromPath } from '../../src/Studiofed.Client/dist/esm/node.js';
+import { fakeServer, json, noContent, post, route } from './fake-server.mjs';
+
+const client = (server, options = {}) => new Studiofed({ server: 'https://photos.example', accessToken: 'sfa_token', fetch: server.fetch, ...options });
+
+test('posts.create uploads every image with its alt text and options, then fetches the post', async () => {
+  const server = fakeServer([
+    route('POST', '/api/images', () => json({ id: 'p1' }, 201)),
+    route('GET', '/api/images/p1', () => json(post('p1'))),
+  ]);
+
+  const created = await client(server).posts.create({
+    images: [
+      { data: new Uint8Array([1, 2, 3]), filename: 'a.jpg', type: 'image/jpeg', altText: 'First' },
+      { data: new Blob([new Uint8Array([4])], { type: 'image/png' }), filename: 'b.png' },
+    ],
+    caption: 'Sunset #golden',
+    visibility: 'unlisted',
+    tags: ['sky', 'evening'],
+    contentWarning: 'Bright',
+    license: 'cc-by-nc',
+  });
+
+  assert.equal(created.id, 'p1');
+  const form = server.requests[0].body;
+  assert.ok(form instanceof FormData);
+  assert.equal(server.requests[0].headers.get('authorization'), 'Bearer sfa_token');
+  assert.equal(form.get('caption'), 'Sunset #golden');
+  assert.deepEqual(form.getAll('files').map(f => [f.name, f.type, f.size]), [['a.jpg', 'image/jpeg', 3], ['b.png', 'image/png', 1]]);
+  assert.deepEqual(form.getAll('altTexts'), ['First', '']);
+  assert.deepEqual(form.getAll('tags'), ['sky', 'evening']);
+  assert.equal(form.get('visibility'), 'unlisted');
+  assert.equal(form.get('contentWarning'), 'Bright');
+  assert.equal(form.get('license'), 'cc-by-nc');
+  assert.equal(form.has('sensitive'), false);
+});
+
+test('posts.create needs an image', async () => {
+  await assert.rejects(client(fakeServer([])).posts.create({ images: [] }), TypeError);
+});
+
+test('posts.update, delete, list, byUser and likes use the right calls', async () => {
+  const server = fakeServer([
+    route('PATCH', '/api/images/p1', request => json({ ...post('p1'), ...JSON.parse(request.body) })),
+    route('DELETE', '/api/images/p1', () => noContent()),
+    route('GET', '/api/images', () => json([post('p1')])),
+    route('GET', '/api/images/user/alice', () => json([])),
+    route('POST', '/api/images/p1/like', () => json({ likeCount: 1, likedByMe: true })),
+    route('DELETE', '/api/remote-posts/r1/like', () => json({ likeCount: 0, likedByMe: false })),
+  ]);
+  const api = client(server);
+
+  const updated = await api.posts.update('p1', { license: 'cc0', media: [{ id: 'm1', altText: 'Better' }] });
+  assert.equal(updated.license, 'cc0');
+  assert.equal(await api.posts.delete('p1'), undefined);
+  await api.posts.list({ limit: 5, tag: 'sky', before: new Date('2026-01-02T03:04:05Z') });
+  await api.posts.byUser('alice');
+  assert.deepEqual(await api.posts.like('p1'), { likeCount: 1, likedByMe: true });
+  assert.equal((await api.posts.unlike('r1', { remote: true })).likedByMe, false);
+
+  const list = server.requests[2].url;
+  assert.equal(list.searchParams.get('limit'), '5');
+  assert.equal(list.searchParams.get('tag'), 'sky');
+  assert.equal(list.searchParams.get('before'), '2026-01-02T03:04:05.000Z');
+  assert.deepEqual(server.requests.map(r => `${r.method} ${r.path}`), [
+    'PATCH /api/images/p1', 'DELETE /api/images/p1', 'GET /api/images', 'GET /api/images/user/alice', 'POST /api/images/p1/like', 'DELETE /api/remote-posts/r1/like',
+  ]);
+});
+
+test('albums cover creating, filling, ordering and deleting', async () => {
+  const server = fakeServer([
+    route('POST', '/api/albums', request => json({ id: 'a1', ...JSON.parse(request.body) }, 201)),
+    route('GET', '/api/albums/mine', request => json([{ id: 'a1', title: 'Trips', containsPost: request.url.searchParams.get('postId') === 'p1' }])),
+    route('PUT', '/api/albums/a1', request => json({ id: 'a1', ...JSON.parse(request.body) })),
+    route('POST', '/api/albums/a1/posts', () => noContent()),
+    route('PUT', '/api/albums/a1/order', () => noContent()),
+    route('GET', '/api/albums/a1/posts', () => json([post('p1')])),
+    route('DELETE', '/api/albums/a1/posts/p1', () => noContent()),
+    route('DELETE', '/api/albums/a1', () => noContent()),
+  ]);
+  const api = client(server);
+
+  const album = await api.albums.create({ title: 'Trips' });
+  assert.equal(album.kind, 'manual');
+  assert.equal((await api.albums.mine({ postId: 'p1' }))[0].containsPost, true);
+  await api.albums.update('a1', { title: 'Travels' });
+  await api.albums.addPost('a1', 'p1');
+  await api.albums.reorder('a1', ['p1']);
+  await api.albums.posts('a1', { after: 3 });
+  await api.albums.removePost('a1', 'p1');
+  await api.albums.delete('a1');
+
+  assert.deepEqual(JSON.parse(server.requests[3].body), { postId: 'p1' });
+  assert.deepEqual(JSON.parse(server.requests[4].body), { postIds: ['p1'] });
+  assert.equal(server.requests[5].url.searchParams.get('after'), '3');
+});
+
+test('comments, follows, timelines and profile', async () => {
+  const server = fakeServer([
+    route('POST', '/api/remote-posts/r1/comments', request => json({ id: 'c1', ...JSON.parse(request.body) })),
+    route('GET', '/api/images/p1/comments', () => json([])),
+    route('DELETE', '/api/comments/c1', () => noContent()),
+    route('POST', '/api/follows', request => json({ ...JSON.parse(request.body), state: 'pending' })),
+    route('DELETE', '/api/follows', () => json({})),
+    route('GET', '/api/follows/lookup', request => json({ handle: request.url.searchParams.get('q') })),
+    route('GET', '/api/feed', () => json([])),
+    route('GET', '/api/timelines/federated', () => json([])),
+    route('PUT', '/api/profile', request => json({ user: JSON.parse(request.body) })),
+  ]);
+  const api = client(server);
+
+  const comment = await api.comments.add('r1', 'Lovely', { remote: true, contentWarning: 'cw' });
+  assert.deepEqual(comment, { id: 'c1', content: 'Lovely', contentWarning: 'cw' });
+  await api.comments.list('p1');
+  await api.comments.delete('c1');
+  assert.equal((await api.follows.follow('@bob@elsewhere.example')).state, 'pending');
+  await api.follows.unfollow('@bob@elsewhere.example');
+  assert.equal((await api.follows.lookup('@bob@elsewhere.example')).handle, '@bob@elsewhere.example');
+  await api.timelines.home({ limit: 10 });
+  await api.timelines.federated({ tag: 'sky' });
+  assert.deepEqual(await api.profile.update({ defaultLicense: 'cc-by-sa' }), { defaultLicense: 'cc-by-sa' });
+  assert.equal(server.requests[4].url.searchParams.get('handle'), '@bob@elsewhere.example');
+});
+
+test('an expired access token is refreshed first, once for concurrent requests, and handed to onTokens', async () => {
+  const issued = [];
+  let refreshes = 0;
+  const server = fakeServer([
+    route('POST', '/oauth/token', async request => {
+      refreshes++;
+      assert.equal(new URLSearchParams(request.body).get('refresh_token'), 'sfr_old');
+      return json({ access_token: 'sfa_new', refresh_token: 'sfr_new', expires_in: 3600, scope: 'read' });
+    }),
+    route('GET', '/api/auth/me', request => json({ username: 'alice', token: request.headers.get('authorization') })),
+  ]);
+  const api = client(server, { refreshToken: 'sfr_old', clientId: 'cid', expiresAt: Date.now() - 1, onTokens: t => issued.push(t) });
+
+  const [first, second] = await Promise.all([api.me(), api.me()]);
+
+  assert.equal(refreshes, 1);
+  assert.equal(first.token, 'Bearer sfa_new');
+  assert.equal(second.token, 'Bearer sfa_new');
+  assert.equal(issued.length, 1);
+  assert.equal(issued[0].refreshToken, 'sfr_new');
+  assert.equal(api.tokens.accessToken, 'sfa_new');
+});
+
+test('a 401 triggers one refresh and a retry', async () => {
+  const server = fakeServer([
+    route('POST', '/oauth/token', () => json({ access_token: 'sfa_new', refresh_token: 'sfr_new', expires_in: 3600 })),
+    route('GET', '/api/images/limits', request => request.headers.get('authorization') === 'Bearer sfa_new'
+      ? json({ maxImagesPerPost: 10 })
+      : json({ error: 'Authentication required.' }, 401)),
+  ]);
+
+  const limits = await client(server, { refreshToken: 'sfr_old', clientId: 'cid' }).limits();
+
+  assert.equal(limits.maxImagesPerPost, 10);
+  assert.equal(server.requests.length, 3);
+});
+
+test('without a refresh token a 401 is an error, and insufficient_scope keeps its code', async () => {
+  const server = fakeServer([
+    route('GET', '/api/auth/me', () => json({ error: 'Authentication required.' }, 401)),
+    route('DELETE', '/api/albums/a1', () => json({ error: 'insufficient_scope', scope: 'write:albums' }, 403)),
+  ]);
+  const api = client(server);
+
+  await assert.rejects(api.me(), e => e instanceof StudiofedError && e.status === 401 && e.message === 'Authentication required.');
+  await assert.rejects(api.albums.delete('a1'), e => e.status === 403 && e.code === 'insufficient_scope' && e.body.scope === 'write:albums');
+  assert.equal(server.requests.length, 2);
+});
+
+test('server names are normalised and an access token is required', () => {
+  assert.equal(new Studiofed({ server: 'photos.example/', accessToken: 'x' }).server, 'https://photos.example');
+  assert.throws(() => new Studiofed({ server: 'photos.example', accessToken: '' }), TypeError);
+});
+
+test('LICENSES lists every code the server accepts', () => {
+  assert.deepEqual(LICENSES.map(l => l.code), [
+    'all-rights-reserved', 'public-domain', 'cc0', 'cc-by', 'cc-by-sa', 'cc-by-nc', 'cc-by-nc-sa', 'cc-by-nd', 'cc-by-nc-nd',
+  ]);
+  assert.ok(Object.isFrozen(LICENSES));
+});
+
+test('imageFromPath reads the file with its name and type', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'studiofed-client-'));
+  const path = join(dir, 'Sunset.JPG');
+  await writeFile(path, new Uint8Array([9, 8, 7]));
+
+  const image = await imageFromPath(path, { altText: 'A sunset' });
+
+  assert.equal(image.filename, 'Sunset.JPG');
+  assert.equal(image.type, 'image/jpeg');
+  assert.equal(image.altText, 'A sunset');
+  assert.deepEqual([...image.data], [9, 8, 7]);
+});
+
+test('the CommonJS build loads with require()', () => {
+  const require = createRequire(import.meta.url);
+  const cjs = require('../../src/Studiofed.Client/dist/cjs/index.js');
+  assert.equal(typeof cjs.Studiofed, 'function');
+  assert.equal(typeof require('../../src/Studiofed.Client/dist/cjs/node.js').imageFromPath, 'function');
+});

@@ -1,0 +1,13 @@
+# Build context is the repo root; keep host build output and dependencies out of the images.
+**/node_modules
+**/dist
+**/bin
+**/obj
+.git
+.github
+.idea
+.remember
+.vs
+.vscode
+**/*.log
+.env

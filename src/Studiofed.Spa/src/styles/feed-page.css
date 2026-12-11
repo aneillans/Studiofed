@@ -1,0 +1,20 @@
+/* Feed page additions. The card itself is in app.css. */
+
+.feed-card__boost {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 14px 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.feed-card__boost svg {
+  flex: none;
+}
+
+.feed-card__boost .author-link {
+  color: var(--fg);
+  font-weight: 550;
+}

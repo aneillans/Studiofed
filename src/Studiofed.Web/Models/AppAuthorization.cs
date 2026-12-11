@@ -1,0 +1,122 @@
+namespace Studiofed.Web.Models;
+
+/// <summary>
+/// An app that can act for people here once they approve it (OAuth 2, as on Mastodon). Apps register themselves
+/// (POST /api/v1/apps), so admins have nothing to set up. The secret is kept only as a hash.
+/// </summary>
+public sealed class OAuthApp
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string ClientId { get; set; } = string.Empty;
+    public string ClientSecretHash { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string? Website { get; set; }
+    public List<string> RedirectUris { get; set; } = [];
+
+    /// <summary>The most the app may ask for, space-separated (see <see cref="AppScopes"/>).</summary>
+    public string Scopes { get; set; } = AppScopes.Read;
+
+    public DateTimeOffset CreatedUtc { get; set; } = DateTimeOffset.UtcNow;
+}
+
+/// <summary>A one-time authorization code, given to an app after someone approves it, and swapped for tokens.</summary>
+public sealed class OAuthCode
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string CodeHash { get; set; } = string.Empty;
+    public Guid AppId { get; set; }
+    public OAuthApp? App { get; set; }
+    public Guid LocalUserId { get; set; }
+    public string RedirectUri { get; set; } = string.Empty;
+    public string Scopes { get; set; } = string.Empty;
+
+    /// <summary>PKCE (S256) challenge, when the app sent one.</summary>
+    public string? CodeChallenge { get; set; }
+
+    public DateTimeOffset ExpiresUtc { get; set; }
+    public DateTimeOffset? UsedUtc { get; set; }
+}
+
+/// <summary>
+/// What an app, or a person's own script, can use to act for them. An app's token expires and is renewed with its
+/// refresh token, which changes each time it's used; a personal token (no app) never expires. Both are kept only as
+/// hashes and stop working when revoked, or when the account is suspended or deleted.
+/// </summary>
+public sealed class AppToken
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid LocalUserId { get; set; }
+
+    /// <summary>The app it was given to; null for a personal token.</summary>
+    public Guid? AppId { get; set; }
+    public OAuthApp? App { get; set; }
+
+    /// <summary>A personal token's name.</summary>
+    public string? Name { get; set; }
+
+    public string Scopes { get; set; } = string.Empty;
+    public string AccessTokenHash { get; set; } = string.Empty;
+    public DateTimeOffset? AccessExpiresUtc { get; set; }
+    public string? RefreshTokenHash { get; set; }
+    public DateTimeOffset? RefreshExpiresUtc { get; set; }
+    public DateTimeOffset CreatedUtc { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? LastUsedUtc { get; set; }
+    public DateTimeOffset? RevokedUtc { get; set; }
+}
+
+/// <summary>
+/// What an app can be allowed to do. <c>read</c> covers everything signed-in people can look at; <c>write</c> covers
+/// every <c>write:…</c> scope. Nothing gives an app the admin and ops API, or account management: password, email,
+/// sessions, apps and tokens, invites, moving or deleting the account.
+/// </summary>
+public static class AppScopes
+{
+    public const string Read = "read";
+    public const string Profile = "profile";
+    public const string Write = "write";
+    public const string WritePosts = "write:posts";
+    public const string WriteAlbums = "write:albums";
+    public const string WriteComments = "write:comments";
+    public const string WriteLikes = "write:likes";
+    public const string WriteFollows = "write:follows";
+    public const string WriteProfile = "write:profile";
+
+    public static readonly IReadOnlyList<(string Scope, string Description)> All =
+    [
+        (Read, "See everything you can see while signed in, including your account"),
+        (Profile, "See your account's name, picture and settings"),
+        (Write, "Do everything the write scopes below allow"),
+        (WritePosts, "Post photos, and edit and delete your posts"),
+        (WriteAlbums, "Create, edit and delete your albums"),
+        (WriteComments, "Comment, and delete your comments"),
+        (WriteLikes, "Like and unlike posts"),
+        (WriteFollows, "Follow and unfollow, and approve or refuse follow requests"),
+        (WriteProfile, "Change your profile and posting preferences (not your email or password)")
+    ];
+
+    /// <summary>Parses space-separated scopes (Mastodon also accepts +). None means read. False for an unknown scope.</summary>
+    public static bool TryParse(string? text, out string[] scopes)
+    {
+        scopes = (text ?? string.Empty).Split([' ', '+', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (scopes.Length == 0)
+        {
+            scopes = [Read];
+        }
+
+        var known = All.Select(x => x.Scope).ToHashSet(StringComparer.Ordinal);
+        return scopes.All(known.Contains);
+    }
+
+    public static string[] Split(string scopes) => scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>Whether <paramref name="granted"/> allows <paramref name="required"/>.</summary>
+    public static bool Grants(IReadOnlyCollection<string> granted, string required) =>
+        granted.Contains(required)
+        || (required.StartsWith("write:", StringComparison.Ordinal) && granted.Contains(Write))
+        || (required == Profile && granted.Contains(Read));
+
+    /// <summary>Whether everything in <paramref name="requested"/> is allowed by <paramref name="allowed"/>.</summary>
+    public static bool Within(IEnumerable<string> requested, IReadOnlyCollection<string> allowed) => requested.All(x => Grants(allowed, x));
+}

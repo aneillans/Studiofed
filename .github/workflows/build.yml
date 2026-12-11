@@ -1,0 +1,93 @@
+name: Build
+run-name: ${{ github.ref_type == 'tag' && format('Build {0}', github.ref_name) || github.event.pull_request.title || github.event.head_commit.message || format('Build {0}', github.ref_name) }}
+
+# Builds and tests the API, SPA and client library, then builds both images. Main builds push to ProGet (dev
+# images); the tag builds Release dispatches push to GitHub Packages, ghcr.io/aneillans/studiofed-* (release
+# images); pull requests build without pushing.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    name: API build & test
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: write
+    uses: aneillans/github-templates/.github/workflows/dotnet-ci.yml@v1
+    with:
+      project: Studiofed.slnx
+      verify_format: true
+      audit_vulnerable: true
+
+  spa:
+    name: SPA lint & build
+    uses: aneillans/github-templates/.github/workflows/node-ci.yml@v1
+    with:
+      working_directory: src/Studiofed.Spa
+      lint_command: npm run lint
+      test_command: ""
+
+  client:
+    name: Client library build & test
+    uses: aneillans/github-templates/.github/workflows/node-ci.yml@v1
+    with:
+      working_directory: src/Studiofed.Client
+      lint_command: npm run typecheck
+      build_command: ""
+      test_command: npm test
+
+  version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.version.outputs.stamp }}
+    steps:
+      - name: Compute version (PR branches and titles, commit messages)
+        id: version
+        uses: aneillans/github-templates/actions/next-version@v1
+        with:
+          # a PR's merge commit belongs to no PR, so version from its head; empty on other events
+          sha: ${{ github.event.pull_request.head.sha }}
+
+  images:
+    name: Docker image
+    needs: [api, spa, version]
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - image: studiofed-api
+            dockerfile: src/Studiofed.Web/Dockerfile
+          - image: studiofed-frontend
+            dockerfile: src/Studiofed.Spa/Dockerfile
+    uses: aneillans/github-templates/.github/workflows/docker-build-push.yml@v1
+    with:
+      # Releases go to ghcr.io with the workflow's own token; everything else to ProGet.
+      registry: ${{ github.ref_type == 'tag' && 'ghcr.io' || vars.PROGET_SERVER }}
+      image_name: ${{ github.ref_type == 'tag' && format('{0}/{1}', github.repository_owner, matrix.image) || format('docker/{0}', matrix.image) }}
+      registry_username: ${{ github.ref_type == 'tag' && github.actor || 'api' }}
+      dockerfile: ${{ matrix.dockerfile }}
+      build_args: |
+        VERSION=${{ needs.version.outputs.version }}
+      push: ${{ github.event_name != 'pull_request' }}
+      provenance: true
+      sbom: true
+    secrets:
+      registry_password: ${{ github.ref_type == 'tag' && secrets.GITHUB_TOKEN || secrets.PROGET_API_KEY }}

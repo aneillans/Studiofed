@@ -1,0 +1,133 @@
+proxy_cache_path /var/cache/nginx/media levels=1:2 keys_zone=media:10m max_size=1g inactive=7d use_temp_path=off;
+
+# The official nginx image fills these in at start: NGINX_LOCAL_RESOLVERS from /etc/resolv.conf (enabled by
+# NGINX_ENTRYPOINT_LOCAL_RESOLVERS) and API_UPSTREAM from the environment. "resolve" makes nginx look the API up again
+# when its address changes, so recreating the API container doesn't leave the SPA proxying to the old one. nginx's
+# resolver ignores DNS search domains: outside Docker/Podman (Kubernetes, say), give API_UPSTREAM a full name.
+resolver ${NGINX_LOCAL_RESOLVERS} valid=10s;
+
+upstream api {
+  zone api 64k;
+  server ${API_UPSTREAM} resolve;
+}
+
+server {
+  listen 80;
+  server_name _;
+  client_max_body_size 256m;
+
+  # Liveness for the SPA container itself. The API's own health is at /api/health/{live,ready}.
+  location = /healthz {
+    access_log off;
+    default_type text/plain;
+    return 200 "ok\n";
+  }
+
+  location / {
+    root /usr/share/nginx/html;
+    try_files $uri /index.html;
+  }
+
+  # Media is streamed by the API (storage addresses are never exposed). Cache it here;
+  # cache lifetimes come from the API's Cache-Control headers.
+  location /api/media/ {
+    proxy_pass http://api;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_cache media;
+    proxy_cache_bypass $http_authorization;
+    proxy_no_cache $http_authorization;
+    proxy_cache_lock on;
+    # Post images expire here after a minute (s-maxage) so deletions and visibility changes take effect;
+    # rechecking with the ETag keeps that cheap.
+    proxy_cache_revalidate on;
+    proxy_cache_use_stale error timeout updating;
+    add_header X-Cache-Status $upstream_cache_status;
+  }
+
+  location ~ ^/api/users/[^/]+/avatar$ {
+    proxy_pass http://api;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_cache media;
+    proxy_cache_lock on;
+    proxy_cache_use_stale error timeout updating;
+    add_header X-Cache-Status $upstream_cache_status;
+  }
+
+  location /api/ {
+    proxy_pass http://api/api/;
+    # HTTP/1.0 (nginx's default) makes Kestrel refuse a POST with no body and no length, as scripts send.
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  }
+
+  # OAuth: apps swap codes and refresh or revoke tokens with the API. /oauth/authorize is the app's consent page.
+  location ~ ^/oauth/(token|revoke)$ {
+    proxy_pass http://api;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  }
+
+  location /.well-known/ {
+    proxy_pass http://api/.well-known/;
+    proxy_set_header Host $http_host;
+  }
+
+  location /users/ {
+    proxy_pass http://api/users/;
+    proxy_set_header Host $http_host;
+  }
+
+  # The relay actor, post objects (the ids federated posts carry) and NodeInfo are served by the API.
+  location = /actor {
+    proxy_pass http://api/actor;
+    proxy_set_header Host $http_host;
+  }
+
+  location /actor/ {
+    proxy_pass http://api/actor/;
+    proxy_set_header Host $http_host;
+  }
+
+  location /posts/ {
+    proxy_pass http://api/posts/;
+    proxy_set_header Host $http_host;
+  }
+
+  location /nodeinfo/ {
+    proxy_pass http://api/nodeinfo/;
+    proxy_set_header Host $http_host;
+  }
+
+  # Addresses a Pixelfed server used, for servers that replaced one (see docs/MIGRATING_FROM_PIXELFED.md). The
+  # API answers 404 unless Federation:PixelfedCompatibility is on, and none of them are pages of this app.
+  location /p/ {
+    proxy_pass http://api/p/;
+    proxy_set_header Host $http_host;
+  }
+
+  location = /f/inbox {
+    proxy_pass http://api/f/inbox;
+    proxy_set_header Host $http_host;
+  }
+
+  location /i/web/ {
+    proxy_pass http://api/i/web/;
+    proxy_set_header Host $http_host;
+  }
+
+  location /storage/ {
+    proxy_pass http://api/storage/;
+    proxy_set_header Host $http_host;
+  }
+
+  # Pixelfed collections, which the import turns into albums.
+  location ~ ^/c/[0-9]+$ {
+    proxy_pass http://api;
+    proxy_set_header Host $http_host;
+  }
+}
+

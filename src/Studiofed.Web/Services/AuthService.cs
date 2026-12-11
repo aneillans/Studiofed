@@ -1,0 +1,298 @@
+using System.Security.Cryptography;
+using Studiofed.Web.Data;
+using Studiofed.Web.Models;
+using Studiofed.Web.Options;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+namespace Studiofed.Web.Services;
+
+public sealed class AuthService(
+    AppDbContext dbContext,
+    IUserRepository userRepository,
+    IOptions<AuthOptions> authOptions,
+    IEmailNotificationService emailNotificationService,
+    ILogger<AuthService> logger) : IAuthService
+{
+    public async Task<AuthResult> LoginAsync(string usernameOrEmail, string password, CancellationToken cancellationToken = default)
+    {
+        var normalized = usernameOrEmail.Trim();
+        LocalUser? user;
+        if (normalized.Contains('@'))
+        {
+            user = await userRepository.FindByEmailAsync(normalized.ToLowerInvariant(), cancellationToken);
+        }
+        else
+        {
+            user = await userRepository.FindIncludingInactiveAsync(normalized, cancellationToken);
+        }
+
+        if (user is { SuspendedUtc: not null, DeletedUtc: null } && !string.IsNullOrWhiteSpace(user.PasswordHash) && VerifyPassword(password, user.PasswordHash))
+        {
+            return new AuthResult(false, "This account has been suspended.", null, null);
+        }
+
+        if (user is null || !user.IsActive || string.IsNullOrWhiteSpace(user.PasswordHash) || !VerifyPassword(password, user.PasswordHash))
+        {
+            // Not an account yet, but perhaps a sign-up still waiting on something: say what, to whoever knows its password.
+            if (await PendingSignUpAsync(normalized, password, cancellationToken) is { } pending)
+            {
+                return pending;
+            }
+
+            return new AuthResult(false, "Invalid username/email or password.", null, null);
+        }
+
+        // Accounts imported from Pixelfed arrive with its bcrypt hashes; the first sign-in moves them to ours.
+        if (IsBcrypt(user.PasswordHash))
+        {
+            user.PasswordHash = HashPassword(password);
+            await userRepository.UpdateAsync(user, cancellationToken);
+        }
+
+        var token = await CreateSessionTokenAsync(user.Id, cancellationToken);
+        var authUser = BuildAuthUser(user);
+        return new AuthResult(true, null, token, authUser);
+    }
+
+    private async Task<AuthResult?> PendingSignUpAsync(string usernameOrEmail, string password, CancellationToken cancellationToken)
+    {
+        var lowered = usernameOrEmail.ToLowerInvariant();
+        var signUps = dbContext.SignUps.AsNoTracking();
+        var signUp = lowered.Contains('@')
+            ? await signUps.FirstOrDefaultAsync(x => x.Email == lowered, cancellationToken)
+            : await signUps.FirstOrDefaultAsync(x => x.NormalizedUsername == lowered, cancellationToken);
+        if (signUp is null || !VerifyPassword(password, signUp.PasswordHash))
+        {
+            return null;
+        }
+
+        return signUp.EmailConfirmedUtc is null
+            ? new AuthResult(false, "Confirm your email address first: follow the link in the email we sent.", null, null, SignUpCodes.EmailUnconfirmed)
+            : signUp.State == SignUpState.AwaitingInfo
+                ? new AuthResult(false, "We've asked you a question about your application: check your email.", null, null, SignUpCodes.AwaitingInfo)
+                : new AuthResult(false, "Your account is waiting for an admin's approval. You'll get an email when it's ready.", null, null, SignUpCodes.PendingApproval);
+    }
+
+    public async Task<AuthUser?> GetUserFromBearerTokenAsync(string? authorizationHeader, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(authorizationHeader) || !authorizationHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var rawToken = authorizationHeader["Bearer ".Length..].Trim();
+        if (string.IsNullOrWhiteSpace(rawToken))
+        {
+            return null;
+        }
+
+        var tokenHash = HashToken(rawToken);
+        var now = DateTimeOffset.UtcNow;
+        Guid? userId;
+        if (rawToken.StartsWith(AppAuthorizations.AccessPrefix, StringComparison.Ordinal))
+        {
+            // An app's or personal token. What it may do is checked by AppScopeFilter before any action runs.
+            userId = (await dbContext.AppTokens
+                .AsNoTracking()
+                .FirstOrDefaultAsync(x => x.AccessTokenHash == tokenHash && x.RevokedUtc == null && (x.AccessExpiresUtc == null || x.AccessExpiresUtc > now), cancellationToken))?.LocalUserId;
+        }
+        else
+        {
+            userId = (await dbContext.UserSessions
+                .AsNoTracking()
+                .FirstOrDefaultAsync(x => x.TokenHash == tokenHash && x.RevokedUtc == null && x.ExpiresUtc > now, cancellationToken))?.LocalUserId;
+        }
+
+        if (userId is null)
+        {
+            return null;
+        }
+
+        var user = await userRepository.FindByIdAsync(userId.Value, cancellationToken);
+        if (user is null)
+        {
+            return null;
+        }
+
+        return BuildAuthUser(user);
+    }
+
+    public async Task LogoutAsync(string? authorizationHeader, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(authorizationHeader) || !authorizationHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        var tokenHash = HashToken(authorizationHeader["Bearer ".Length..].Trim());
+        var session = await dbContext.UserSessions.FirstOrDefaultAsync(x => x.TokenHash == tokenHash && x.RevokedUtc == null, cancellationToken);
+        if (session is not null)
+        {
+            session.RevokedUtc = DateTimeOffset.UtcNow;
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+    }
+
+    public async Task<string?> ChangePasswordAsync(Guid userId, string currentPassword, string newPassword, string? keepAuthorizationHeader = null, CancellationToken cancellationToken = default)
+    {
+        var user = await userRepository.FindByIdAsync(userId, cancellationToken);
+        if (user is null || string.IsNullOrWhiteSpace(user.PasswordHash) || !VerifyPassword(currentPassword, user.PasswordHash))
+        {
+            return "Your current password isn't right.";
+        }
+
+        if (newPassword.Length < authOptions.Value.MinPasswordLength)
+        {
+            return $"Password must be at least {authOptions.Value.MinPasswordLength} characters.";
+        }
+
+        user.PasswordHash = HashPassword(newPassword);
+        await userRepository.UpdateAsync(user, cancellationToken);
+        // Every other session ends; the one that made the change stays signed in.
+        var keep = keepAuthorizationHeader is { } header && header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+            ? HashToken(header["Bearer ".Length..].Trim())
+            : null;
+        await RevokeSessionsAsync(user.Id, keep, cancellationToken);
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return null;
+    }
+
+    public async Task<string?> RequestPasswordResetAsync(string usernameOrEmail, CancellationToken cancellationToken = default)
+    {
+        var normalized = usernameOrEmail.Trim();
+        LocalUser? user;
+        if (normalized.Contains('@'))
+        {
+            user = await userRepository.FindByEmailAsync(normalized.ToLowerInvariant(), cancellationToken);
+        }
+        else
+        {
+            user = await userRepository.FindByUsernameAsync(normalized, cancellationToken);
+        }
+
+        if (user is null || !user.IsActive)
+        {
+            return null;
+        }
+
+        var rawToken = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        var tokenHash = HashToken(rawToken);
+        var expires = DateTimeOffset.UtcNow.AddMinutes(Math.Clamp(authOptions.Value.PasswordResetMinutes, 5, 120));
+
+        dbContext.PasswordResetTokens.Add(new PasswordResetToken
+        {
+            LocalUserId = user.Id,
+            TokenHash = tokenHash,
+            ExpiresUtc = expires
+        });
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("Created password reset token for user {Username}", user.Username);
+        await emailNotificationService.QueuePasswordResetAsync(user, rawToken, expires, cancellationToken);
+
+        return authOptions.Value.ExposePasswordResetTokenInResponse ? rawToken : null;
+    }
+
+    public async Task<bool> SetPasswordAsync(Guid userId, string newPassword, CancellationToken cancellationToken = default)
+    {
+        if (newPassword.Length < authOptions.Value.MinPasswordLength)
+        {
+            return false;
+        }
+
+        var user = await userRepository.FindByIdAsync(userId, cancellationToken);
+        if (user is null)
+        {
+            return false;
+        }
+
+        user.PasswordHash = HashPassword(newPassword);
+        await userRepository.UpdateAsync(user, cancellationToken);
+        await RevokeSessionsAsync(user.Id, keepTokenHash: null, cancellationToken, includeApps: true);
+        await dbContext.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("Password set for user {Username} via ops API.", user.Username);
+        return true;
+    }
+
+    public async Task<bool> ResetPasswordAsync(string resetToken, string newPassword, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(resetToken) || newPassword.Length < authOptions.Value.MinPasswordLength)
+        {
+            return false;
+        }
+
+        var tokenHash = HashToken(resetToken);
+        var now = DateTimeOffset.UtcNow;
+
+        var reset = await dbContext.PasswordResetTokens
+            .FirstOrDefaultAsync(x => x.TokenHash == tokenHash && x.UsedUtc == null && x.ExpiresUtc > now, cancellationToken);
+
+        if (reset is null)
+        {
+            return false;
+        }
+
+        var user = await userRepository.FindByIdAsync(reset.LocalUserId, cancellationToken);
+        if (user is null)
+        {
+            return false;
+        }
+
+        user.PasswordHash = HashPassword(newPassword);
+        reset.UsedUtc = now;
+
+        await userRepository.UpdateAsync(user, cancellationToken);
+        // A reset is often how someone takes an account back: sign it out everywhere.
+        await RevokeSessionsAsync(user.Id, keepTokenHash: null, cancellationToken, includeApps: true);
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return true;
+    }
+
+    // Ends the account's sessions but one. A password reset or an admin setting the password (account recovery) also
+    // ends every app's and personal token; changing it while signed in leaves them, as on Mastodon.
+    private async Task RevokeSessionsAsync(Guid userId, string? keepTokenHash, CancellationToken cancellationToken, bool includeApps = false)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var sessions = await dbContext.UserSessions
+            .Where(x => x.LocalUserId == userId && x.RevokedUtc == null && x.TokenHash != keepTokenHash)
+            .ToListAsync(cancellationToken);
+        foreach (var session in sessions)
+        {
+            session.RevokedUtc = now;
+        }
+
+        if (includeApps)
+        {
+            foreach (var token in await dbContext.AppTokens.Where(x => x.LocalUserId == userId && x.RevokedUtc == null).ToListAsync(cancellationToken))
+            {
+                token.RevokedUtc = now;
+            }
+        }
+    }
+
+    private Task<string> CreateSessionTokenAsync(Guid userId, CancellationToken cancellationToken)
+        => Passwords.CreateSessionAsync(dbContext, userId, authOptions.Value.SessionDays, cancellationToken);
+
+    private static string HashPassword(string password) => Passwords.Hash(password);
+
+    private static bool VerifyPassword(string password, string storedHash) => Passwords.Verify(password, storedHash);
+
+    private static bool IsBcrypt(string storedHash) => Passwords.IsBcrypt(storedHash);
+
+    private static string HashToken(string rawToken) => Passwords.HashToken(rawToken);
+
+    internal static AuthUser BuildAuthUser(LocalUser user)
+        => new(
+            user.Id,
+            user.Username,
+            user.Email,
+            user.IsAdmin,
+            MediaUrls.ResolveAvatarUrl(user.Username, user.IconUrl),
+            user.ShowSensitiveMedia,
+            user.ExpandContentWarnings,
+            user.MarkSensitiveByDefault,
+            user.DefaultLicense.Info().Code,
+            user.MovedToUri,
+            user.AutoPlayAnimations);
+}

@@ -1,0 +1,29 @@
+/* /oauth/authorize: an app asks to act for the signed-in person. */
+.authorize__lead {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.authorize__scopes {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.authorize__redirect,
+.authorize__code {
+  font-family: var(--font-mono);
+  word-break: break-all;
+}
+
+.authorize__code {
+  display: block;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  user-select: all;
+}

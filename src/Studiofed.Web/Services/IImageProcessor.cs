@@ -1,0 +1,35 @@
+using Studiofed.Web.Models;
+namespace Studiofed.Web.Services;
+
+public interface IImageProcessor
+{
+    /// <summary>Display width and height after EXIF orientation, read from the header only. Null when the data isn't a decodable image.</summary>
+    (int Width, int Height)? ReadDimensions(Stream image);
+
+    /// <summary>
+    /// A WebP at most <paramref name="width"/> pixels wide, never upscaled, rotated upright, keeping only the colour
+    /// profile (EXIF, XMP and IPTC are dropped). With <paramref name="watermark"/>, the text is drawn in a dark band
+    /// along the bottom. Null when the data isn't a decodable image.
+    /// </summary>
+    byte[]? CreateRendition(byte[] image, int width, Watermark? watermark = null);
+
+    /// <summary>Whether the image is a GIF or WebP with more than one frame. Reads the header only.</summary>
+    bool IsAnimated(Stream image);
+
+    /// <summary>
+    /// An animated WebP at most <paramref name="width"/> pixels wide, never upscaled, with every frame watermarked
+    /// when <paramref name="watermark"/> is given. Null when the image isn't animated, has more than
+    /// <see cref="Animation.MaxFrames"/> frames, or can't be decoded; the caller then uses a still rendition.
+    /// </summary>
+    byte[]? CreateAnimatedRendition(byte[] image, int width, Watermark? watermark = null);
+
+    /// <summary>
+    /// A square WebP at most <paramref name="size"/> pixels a side, cropped from the centre, never upscaled, rotated
+    /// upright and keeping only the colour profile. An animated GIF or WebP stays animated. Null when the data isn't a
+    /// decodable image.
+    /// </summary>
+    byte[]? CreateSquare(byte[] image, int size);
+
+    /// <summary>The image's BlurHash (4×4 components, upright). Null when the data isn't a decodable image.</summary>
+    string? ComputeBlurHash(Stream image);
+}
