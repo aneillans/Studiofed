@@ -4,6 +4,7 @@ import { useAuth, getAuthBase } from '../contexts/AuthContext';
 import { GalleryWall } from '../components/GalleryWall';
 import { ProfileHeader } from '../components/ProfileHeader';
 import { FollowingPanel } from '../components/FollowingPanel';
+import { RecentActivity } from '../components/RecentActivity';
 import { MAX_BIO_LENGTH, MAX_DISPLAY_NAME_LENGTH } from '../config/profileOptions';
 import { LicensePicker } from '../components/PostFields';
 import { WatermarkSettings } from '../components/WatermarkSettings';
@@ -255,6 +256,7 @@ export function ProfilePage() {
         {publicProfile && (
           <ProfileHeader
             profile={publicProfile}
+            aside={<RecentActivity token={token} />}
             actions={(
               <>
                 <Link className="btn btn--primary" to="/upload">

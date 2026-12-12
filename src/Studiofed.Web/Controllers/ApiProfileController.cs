@@ -257,6 +257,87 @@ public sealed class ApiProfileController(
         return Ok(rows);
     }
 
+    /// <summary>
+    /// The newest things that happened to the caller, newest first: follows and follow requests, and appreciations,
+    /// boosts and comments on their posts by other people.
+    /// </summary>
+    [HttpGet("activity")]
+    public async Task<IActionResult> Activity([FromQuery] int limit = 10, CancellationToken cancellationToken = default)
+    {
+        var user = await ResolveCurrentUserAsync(cancellationToken);
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        if (db is null)
+        {
+            return Ok(Array.Empty<object>());
+        }
+
+        var take = Math.Clamp(limit, 1, 50);
+        var follows = await db.FollowRequests.AsNoTracking()
+            .Where(x => x.LocalUserId == user.Id && !x.Rejected)
+            .OrderByDescending(x => x.CreatedUtc).Take(take)
+            .Select(x => new ActivityRow(x.Approved ? "follow" : "followRequest", x.CreatedUtc, x.FollowerUser, x.RemoteActorId, null, null, null, null))
+            .ToListAsync(cancellationToken);
+        var likes = await db.LikeActivities.AsNoTracking()
+            .Where(x => x.Post!.OwnerId == user.Id && x.LocalUserId != user.Id)
+            .OrderByDescending(x => x.CreatedUtc).Take(take)
+            .Select(x => new ActivityRow("like", x.CreatedUtc, x.LocalUser, x.RemoteActorId, x.PostId, x.Post!.Caption, null, null))
+            .ToListAsync(cancellationToken);
+        var boosts = await db.AnnounceActivities.AsNoTracking()
+            .Where(x => x.Post!.OwnerId == user.Id && x.LocalUserId != user.Id)
+            .OrderByDescending(x => x.CreatedUtc).Take(take)
+            .Select(x => new ActivityRow("boost", x.CreatedUtc, x.LocalUser, x.RemoteActorId, x.PostId, x.Post!.Caption, null, null))
+            .ToListAsync(cancellationToken);
+        var comments = await db.Comments.AsNoTracking()
+            .Where(x => x.PostId != null && x.Post!.OwnerId == user.Id && x.LocalUserId != user.Id)
+            .OrderByDescending(x => x.CreatedUtc).Take(take)
+            .Select(x => new ActivityRow("comment", x.CreatedUtc, x.LocalUser, x.RemoteActorId, x.PostId, x.Post!.Caption, x.Content, x.ContentWarning))
+            .ToListAsync(cancellationToken);
+
+        var page = follows.Concat(likes).Concat(boosts).Concat(comments)
+            .Where(x => x.Local is not null || !string.IsNullOrEmpty(x.RemoteActorId))
+            .OrderByDescending(x => x.At)
+            .Take(take)
+            .ToList();
+
+        var actorUris = page.Where(x => x.Local is null).Select(x => x.RemoteActorId!).Distinct().ToList();
+        var actors = actorUris.Count == 0
+            ? new Dictionary<string, RemoteActor>()
+            : await db.RemoteActors.AsNoTracking().Where(a => actorUris.Contains(a.Uri)).ToDictionaryAsync(a => a.Uri, cancellationToken);
+
+        return Ok(page.Select(x =>
+        {
+            // Local people are linked by their page here; the handle needs no domain.
+            var account = x.Local is { } local
+                ? new AccountSummary(false, $"@{local.Username}", local.Username, string.IsNullOrWhiteSpace(local.DisplayName) ? local.Username : local.DisplayName, MediaUrls.ResolveAvatarUrl(local.Username, local.IconUrl), $"/@{local.Username}")
+                : AccountSummary.RemoteOrUri(x.RemoteActorId!, actors);
+            return new
+            {
+                kind = x.Kind,
+                at = x.At,
+                account = new { remote = account.IsRemote, account.Handle, account.DisplayName, account.AvatarUrl, account.ProfileUrl },
+                post = x.PostId is { } postId ? new { id = postId, caption = Excerpt(x.Caption, 60) } : null,
+                comment = x.Kind == "comment" ? new { text = x.ContentWarning is null ? Excerpt(x.Text, 140) : null, x.ContentWarning } : null
+            };
+        }));
+    }
+
+    private sealed record ActivityRow(string Kind, DateTimeOffset At, LocalUser? Local, string? RemoteActorId, Guid? PostId, string? Caption, string? Text, string? ContentWarning);
+
+    private static string? Excerpt(string? text, int max)
+    {
+        var trimmed = text?.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return null;
+        }
+
+        return trimmed.Length <= max ? trimmed : string.Concat(trimmed.AsSpan(0, max - 1).TrimEnd(), "…");
+    }
+
     [HttpPost("follows/{id:guid}/approve")]
     [AppScope(AppScopes.WriteFollows)]
     public async Task<IActionResult> ApproveFollow(Guid id, CancellationToken cancellationToken)

@@ -8,8 +8,8 @@ function joined(value) {
 }
 
 // The top of a profile: picture, name, handle, bio and counts. `actions` sit under the counts and
-// `children` below them (the remote-follow panel, for one).
-export function ProfileHeader({ profile, actions, children }) {
+// `children` below them (the remote-follow panel, for one). `aside` fills the space to the right.
+export function ProfileHeader({ profile, actions, children, aside }) {
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -85,6 +85,7 @@ export function ProfileHeader({ profile, actions, children }) {
         {actions && <div className="profile-head__cta">{actions}</div>}
         {children}
       </div>
+      {aside}
     </header>
   );
 }

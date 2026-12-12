@@ -486,6 +486,84 @@ public sealed class ApiProfileControllerTests
         Assert.Null(fanout.DestinationInbox);
     }
 
+    [Fact]
+    public async Task Activity_ReturnsUnauthorized_WhenNotAuthenticated()
+    {
+        var controller = BuildController(authUser: null, db: TestInbox.NewDb());
+
+        Assert.IsType<UnauthorizedResult>(await controller.Activity(10, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Activity_ListsFollowsAndResponsesToOwnPosts_NewestFirst()
+    {
+        var db = TestInbox.NewDb();
+        var now = DateTimeOffset.UtcNow;
+        var alice = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "alice@example.com" };
+        var bob = new LocalUser { Id = Guid.NewGuid(), Username = "bob", Email = "bob@example.com", DisplayName = "Bob" };
+        var carol = new LocalUser { Id = Guid.NewGuid(), Username = "carol", Email = "carol@example.com" };
+        var post = new ImagePost { OwnerId = alice.Id, Caption = "Sunset over the hills" };
+        var carolsPost = new ImagePost { OwnerId = carol.Id, Caption = "Not alice's" };
+        db.LocalUsers.AddRange(alice, bob, carol);
+        db.ImagePosts.AddRange(post, carolsPost);
+        db.RemoteActors.Add(new RemoteActor { Uri = "https://social.example/users/x1", Username = "fox", Domain = "social.example", DisplayName = "Fox", Inbox = "https://social.example/inbox" });
+        db.FollowRequests.AddRange(
+            new FollowRequest { ActivityId = "https://gallery.example/activities/1", LocalUserId = alice.Id, FollowerUserId = bob.Id, RemoteActorId = "https://gallery.example/users/bob", Approved = true, CreatedUtc = now.AddMinutes(-5) },
+            new FollowRequest { ActivityId = "https://gallery.example/activities/2", LocalUserId = alice.Id, RemoteActorId = "https://social.example/users/x1", CreatedUtc = now.AddMinutes(-1) },
+            new FollowRequest { ActivityId = "https://gallery.example/activities/3", LocalUserId = alice.Id, RemoteActorId = "https://spam.example/users/y", Rejected = true, CreatedUtc = now });
+        db.LikeActivities.AddRange(
+            new LikeActivity { ActivityId = "https://gallery.example/activities/4", PostId = post.Id, RemoteActorId = "https://social.example/users/x1", CreatedUtc = now.AddMinutes(-2) },
+            new LikeActivity { ActivityId = "https://gallery.example/activities/5", PostId = post.Id, LocalUserId = alice.Id, CreatedUtc = now },
+            new LikeActivity { ActivityId = "https://gallery.example/activities/6", PostId = carolsPost.Id, LocalUserId = bob.Id, CreatedUtc = now });
+        db.AnnounceActivities.Add(new AnnounceActivity { ActivityId = "https://gallery.example/activities/7", PostId = post.Id, LocalUserId = bob.Id, CreatedUtc = now.AddMinutes(-3) });
+        db.Comments.AddRange(
+            new Comment { Uri = "https://gallery.example/comments/9", PostId = post.Id, LocalUserId = bob.Id, Content = "Lovely light", CreatedUtc = now.AddMinutes(-4) },
+            new Comment { Uri = "https://gallery.example/comments/10", PostId = post.Id, LocalUserId = alice.Id, Content = "Thanks!", CreatedUtc = now });
+        await db.SaveChangesAsync();
+        var controller = BuildController(userRepo: new FakeUserRepository(alice), authUser: AuthFor(alice), db: db);
+
+        var rows = System.Text.Json.JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await controller.Activity(10, CancellationToken.None)).Value).EnumerateArray().ToList();
+
+        // Alice's own like and comment, the rejected follow and the like of carol's post are left out.
+        Assert.Equal(["followRequest", "like", "boost", "comment", "follow"], rows.Select(r => r.GetProperty("kind").GetString()));
+        Assert.Equal("@fox@social.example", rows[0].GetProperty("account").GetProperty("Handle").GetString());
+        Assert.Equal("Fox", rows[1].GetProperty("account").GetProperty("DisplayName").GetString());
+        Assert.Equal(post.Id, rows[1].GetProperty("post").GetProperty("id").GetGuid());
+        Assert.Equal("Sunset over the hills", rows[1].GetProperty("post").GetProperty("caption").GetString());
+        Assert.Equal("/@bob", rows[2].GetProperty("account").GetProperty("ProfileUrl").GetString());
+        Assert.Equal("Lovely light", rows[3].GetProperty("comment").GetProperty("text").GetString());
+        Assert.Equal("Bob", rows[4].GetProperty("account").GetProperty("DisplayName").GetString());
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, rows[4].GetProperty("post").ValueKind);
+    }
+
+    [Fact]
+    public async Task Activity_HidesCommentTextBehindAWarning_AndKeepsToTheLimit()
+    {
+        var db = TestInbox.NewDb();
+        var now = DateTimeOffset.UtcNow;
+        var alice = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "alice@example.com" };
+        var post = new ImagePost { OwnerId = alice.Id };
+        db.LocalUsers.Add(alice);
+        db.ImagePosts.Add(post);
+        db.Comments.Add(new Comment { Uri = "https://gallery.example/comments/11", PostId = post.Id, RemoteActorId = "https://unknown.example/users/z", Content = "Spoiler", ContentWarning = "plot", CreatedUtc = now });
+        for (var i = 1; i <= 5; i++)
+        {
+            db.LikeActivities.Add(new LikeActivity { ActivityId = $"https://gallery.example/likes/{i}", PostId = post.Id, RemoteActorId = $"https://unknown.example/users/{i}", CreatedUtc = now.AddMinutes(-i) });
+        }
+        await db.SaveChangesAsync();
+        var controller = BuildController(userRepo: new FakeUserRepository(alice), authUser: AuthFor(alice), db: db);
+
+        var rows = System.Text.Json.JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await controller.Activity(3, CancellationToken.None)).Value).EnumerateArray().ToList();
+
+        Assert.Equal(3, rows.Count);
+        var comment = rows[0].GetProperty("comment");
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, comment.GetProperty("text").ValueKind);
+        Assert.Equal("plot", comment.GetProperty("ContentWarning").GetString());
+        // Never stored: named from the URI.
+        Assert.Equal("@z@unknown.example", rows[0].GetProperty("account").GetProperty("Handle").GetString());
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, rows[0].GetProperty("post").GetProperty("caption").ValueKind);
+    }
+
     private static ApiProfileController BuildController(
         IUserRepository? userRepo = null,
         IFollowRequestRepository? followRepo = null,
