@@ -133,7 +133,7 @@ public sealed class ImageUploadValidationTests
     private static string Detail(ObjectResult result) => Assert.IsType<ValidationProblemDetails>(result.Value).Detail ?? string.Empty;
 
     private static ApiImagesController Build(RecordingPosting posting, bool signedIn = true)
-        => new(new NoImages(), posting, null!, null!, new BearerAuth(signedIn ? Alice : null), new NoFollows(), Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.PostOptions { MaxImagesPerPost = 3, MaxFileBytes = 100 }))
+        => new(new NoImages(), posting, null!, null!, new BearerAuth(signedIn ? Alice : null), new NoFollows(), Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.PostOptions { MaxImagesPerPost = 3, MaxFileBytes = 100 }), new NoBoosts())
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };

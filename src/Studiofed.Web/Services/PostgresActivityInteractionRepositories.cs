@@ -17,6 +17,7 @@ public sealed class PostgresAnnounceActivityRepository(AppDbContext dbContext) :
     {
         return await dbContext.AnnounceActivities
             .AsNoTracking()
+            .Include(x => x.LocalUser)
             .Where(x => x.PostId == postId)
             .OrderByDescending(x => x.CreatedUtc)
             .Take(limit)

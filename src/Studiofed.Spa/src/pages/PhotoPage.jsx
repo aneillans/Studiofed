@@ -8,6 +8,7 @@ import { MediaImage } from '../components/MediaImage';
 import { Avatar } from '../components/Avatar';
 import { AccountCard } from '../components/AccountCard';
 import { LikeButton } from '../components/LikeButton';
+import { BoostButton } from '../components/BoostButton';
 import { LinkedText } from '../components/LinkedText';
 import { ShareButton } from '../components/ShareButton';
 import { COMMENT_INPUT_ID, PostComments } from '../components/PostComments';
@@ -16,6 +17,7 @@ import { AddToAlbum } from '../components/AddToAlbum';
 import { exifRows } from '../config/exifFormat';
 import { getDecoratorClassBySeed } from '../config/photoPresentation';
 import { useLike } from '../hooks/useLike';
+import { useBoost } from '../hooks/useBoost';
 import { usePlayback } from '../hooks/usePlayback';
 import { AnimatedBadge } from '../components/AnimatedBadge';
 import { useSensitive } from '../hooks/useSensitive';
@@ -78,6 +80,7 @@ export function PhotoPage({ remote = false }) {
   const neighbours = adjacent.id === id ? adjacent : NO_NEIGHBOURS;
   const isOwner = Boolean(!remote && user && post && post.id === id && user.username === post.username);
   const like = useLike(post, token);
+  const boost = useBoost(post, token);
   const sensitivity = useSensitive(post);
   const mood = getDecoratorClassBySeed(id);
   const images = post && post.id === id ? postImages(post) : [];
@@ -405,6 +408,7 @@ export function PhotoPage({ remote = false }) {
               <div className="spread">
                 <div className="row" style={{ gap: '2px' }}>
                   {user && <LikeButton like={like} />}
+                  {user && post && <BoostButton post={post} boost={boost} />}
                   {user && (
                     <button className="icon-btn" type="button" aria-label="Comment" onClick={() => document.getElementById(COMMENT_INPUT_ID)?.focus()}>
                       <svg aria-hidden="true"><use href="#i-comment" /></svg>

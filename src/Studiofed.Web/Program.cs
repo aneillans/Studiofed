@@ -126,6 +126,7 @@ builder.Services.AddScoped<IInstanceActor, InstanceActor>();
 builder.Services.AddScoped<IRemotePosts, RemotePosts>();
 builder.Services.AddScoped<IRemoteGifs, RemoteGifs>();
 builder.Services.AddScoped<ILikes, Likes>();
+builder.Services.AddScoped<ILocalBoosts, LocalBoosts>();
 builder.Services.AddScoped<IComments, Comments>();
 builder.Services.AddScoped<IBoosts, Boosts>();
 builder.Services.AddScoped<IRelayFollows, RelayFollows>();

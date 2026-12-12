@@ -17,7 +17,7 @@ namespace Studiofed.Web.Controllers;
 [AppScopes(Read = AppScopes.Read, Write = AppScopes.WriteLikes)]
 [ApiController]
 [Route("api/remote-posts")]
-public sealed class ApiRemotePostsController(AppDbContext db, IAuthService authService, ILikes likes, IOptions<FederationOptions>? options = null) : ControllerBase
+public sealed class ApiRemotePostsController(AppDbContext db, IAuthService authService, ILikes likes, ILocalBoosts boosts, IOptions<FederationOptions>? options = null) : ControllerBase
 {
     [HttpGet("{id:guid}")]
     public async Task<IActionResult> Get(Guid id, CancellationToken cancellationToken)
@@ -35,7 +35,8 @@ public sealed class ApiRemotePostsController(AppDbContext db, IAuthService authS
         }
 
         var stats = await likes.ForRemotePostsAsync([post.Id], viewer?.Id, cancellationToken);
-        return Ok(RemotePostResponses.ToResponse(post, stats.GetValueOrDefault(post.Id)));
+        var boostStats = await boosts.ForRemotePostsAsync([post.Id], viewer?.Id, cancellationToken);
+        return Ok(RemotePostResponses.ToResponse(post, stats.GetValueOrDefault(post.Id), boostStats.GetValueOrDefault(post.Id)));
     }
 
     /// <summary>Likes a remote post the caller can see and sends a Like to its author's server.</summary>
@@ -45,6 +46,19 @@ public sealed class ApiRemotePostsController(AppDbContext db, IAuthService authS
     /// <summary>Removes the caller's like and sends an Undo of it to the author's server.</summary>
     [HttpDelete("{id:guid}/like")]
     public Task<IActionResult> Unlike(Guid id, CancellationToken cancellationToken) => SetLikeAsync(id, like: false, cancellationToken);
+
+    /// <summary>
+    /// Boosts a public or unlisted remote post to the caller's followers, and tells its author's server. Boosting twice
+    /// keeps one boost.
+    /// </summary>
+    [HttpPost("{id:guid}/boost")]
+    [AppScope(AppScopes.WriteBoosts)]
+    public Task<IActionResult> Boost(Guid id, CancellationToken cancellationToken) => SetBoostAsync(id, boost: true, cancellationToken);
+
+    /// <summary>Removes the caller's boost and sends an Undo of it to their followers and the author's server.</summary>
+    [HttpDelete("{id:guid}/boost")]
+    [AppScope(AppScopes.WriteBoosts)]
+    public Task<IActionResult> Unboost(Guid id, CancellationToken cancellationToken) => SetBoostAsync(id, boost: false, cancellationToken);
 
     /// <summary>The posts kept from one remote account (<c>handle</c> = user@server), newest first.</summary>
     [HttpGet]
@@ -71,7 +85,34 @@ public sealed class ApiRemotePostsController(AppDbContext db, IAuthService authS
 
         var posts = await query.OrderByDescending(x => x.PublishedUtc).Take(Math.Clamp(limit, 1, 100)).ToListAsync(cancellationToken);
         var stats = await likes.ForRemotePostsAsync([.. posts.Select(p => p.Id)], viewer?.Id, cancellationToken);
-        return Ok(posts.Select(p => RemotePostResponses.ToResponse(p, stats.GetValueOrDefault(p.Id))).ToList());
+        var boostStats = await boosts.ForRemotePostsAsync([.. posts.Select(p => p.Id)], viewer?.Id, cancellationToken);
+        return Ok(posts.Select(p => RemotePostResponses.ToResponse(p, stats.GetValueOrDefault(p.Id), boostStats.GetValueOrDefault(p.Id))).ToList());
+    }
+
+    private async Task<IActionResult> SetBoostAsync(Guid id, bool boost, CancellationToken cancellationToken)
+    {
+        var viewer = await authService.GetUserFromBearerTokenAsync(Request.Headers.Authorization.ToString(), cancellationToken);
+        if (viewer is null)
+        {
+            return Unauthorized();
+        }
+
+        var post = await Visible(viewer.Id).FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+        if (post is null)
+        {
+            return NotFound();
+        }
+
+        // Followers-only posts can't be boosted; a boost can always be undone.
+        if (boost && post.Visibility == RemotePostVisibility.FollowersOnly)
+        {
+            return UnprocessableEntity(new { error = "Only public and unlisted posts can be boosted." });
+        }
+
+        var stats = boost
+            ? await boosts.BoostRemoteAsync(Request, viewer, post, cancellationToken)
+            : await boosts.UnboostRemoteAsync(Request, viewer, post, cancellationToken);
+        return Ok(new { boostCount = stats.Count, boostedByMe = stats.BoostedByMe });
     }
 
     private async Task<IActionResult> SetLikeAsync(Guid id, bool like, CancellationToken cancellationToken)

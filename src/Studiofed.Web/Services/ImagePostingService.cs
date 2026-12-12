@@ -16,6 +16,7 @@ public sealed class ImagePostingService : IImagePostingService
     private readonly IImageMetadataReader _metadataReader;
     private readonly IRenditionQueue _renditionQueue;
     private readonly ILogger<ImagePostingService> _logger;
+    private readonly IAnnounceActivityRepository _announces;
 
     public ImagePostingService(
         IMediaStorage mediaStorage,
@@ -28,8 +29,10 @@ public sealed class ImagePostingService : IImagePostingService
         IImageProcessor imageProcessor,
         IImageMetadataReader metadataReader,
         IRenditionQueue renditionQueue,
-        ILogger<ImagePostingService> logger)
+        ILogger<ImagePostingService> logger,
+        IAnnounceActivityRepository announces)
     {
+        _announces = announces;
         _mediaStorage = mediaStorage;
         _imageRepository = imageRepository;
         _activityRepository = activityRepository;
@@ -245,13 +248,19 @@ public sealed class ImagePostingService : IImagePostingService
 
     public async Task DeletePostAsync(HttpRequest request, ImagePost post, CancellationToken cancellationToken = default)
     {
+        // As Mastodon does, the Delete also goes to the followers of people here who boosted the post: their
+        // servers may hold it only because of the boost. The boosts go with the post, so they're read first.
+        var boosters = (await _announces.GetByPostAsync(post.Id, 1000, cancellationToken))
+            .Where(x => x.LocalUserId is { } id && id != post.OwnerId)
+            .Select(x => x.LocalUserId!.Value)
+            .ToList();
         if (!await _imageRepository.DeleteAsync(post.Id, cancellationToken))
         {
             return;
         }
 
         await _activityRepository.RemoveOutboundAsync(OutboxActivityId(post.Id), cancellationToken);
-        await QueueAsync(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, post.Visibility), AudienceFor(post.Visibility) & Inboxes, cancellationToken);
+        await QueueAsync(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, post.Visibility), AudienceFor(post.Visibility) & Inboxes, cancellationToken, boosters);
 
         await DeleteObjectsAsync(post, cancellationToken);
     }
@@ -294,7 +303,7 @@ public sealed class ImagePostingService : IImagePostingService
         }
     }
 
-    private async Task QueueAsync(ImagePost post, string type, object activity, Audience audience, CancellationToken cancellationToken)
+    private async Task QueueAsync(ImagePost post, string type, object activity, Audience audience, CancellationToken cancellationToken, IReadOnlyList<Guid>? boosters = null)
     {
         if (audience == Audience.None)
         {
@@ -322,7 +331,18 @@ public sealed class ImagePostingService : IImagePostingService
         if (audience.HasFlag(Audience.Followers))
         {
             var approvedFollowers = await _followRequestRepository.ListApprovedForUserAsync(username, 1000, cancellationToken);
-            foreach (var follower in approvedFollowers.Where(f => f.FollowerUserId is null && !string.IsNullOrWhiteSpace(f.RemoteInbox)))
+            var inboxes = approvedFollowers.Where(f => f.FollowerUserId is null && !string.IsNullOrWhiteSpace(f.RemoteInbox)).Select(f => f.RemoteInbox).ToList();
+            var reached = inboxes.ToHashSet(StringComparer.Ordinal);
+            foreach (var booster in boosters ?? [])
+            {
+                var theirs = await _followRequestRepository.ListApprovedForUserAsync(booster, 1000, cancellationToken);
+                inboxes.AddRange(theirs
+                    .Where(f => f.FollowerUserId is null && !string.IsNullOrWhiteSpace(f.RemoteInbox))
+                    .Select(f => f.RemoteInbox)
+                    .Where(reached.Add));
+            }
+
+            foreach (var inbox in inboxes)
             {
                 await _activityRepository.AddOutboundAsync(new FederatedActivity
                 {
@@ -330,7 +350,7 @@ public sealed class ImagePostingService : IImagePostingService
                     Username = username,
                     Type = type,
                     PayloadJson = payload,
-                    DestinationInbox = follower.RemoteInbox,
+                    DestinationInbox = inbox,
                     Direction = ActivityDirection.Outbound
                 }, cancellationToken);
             }

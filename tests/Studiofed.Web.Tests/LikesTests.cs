@@ -471,7 +471,7 @@ public sealed class LikesTests
         await likes.LikeAsync(local.Id, alice.Id);
         await likes.LikeRemoteAsync(Request(), Viewer(alice), remote);
 
-        var controller = new ApiFeedController(db, new Viewers(alice), TestLikes.For(db)) { ControllerContext = Context() };
+        var controller = new ApiFeedController(db, new Viewers(alice), TestLikes.For(db), TestBoosts.For(db)) { ControllerContext = Context() };
         var feed = JsonArray(await controller.Get(30, null, CancellationToken.None));
 
         Assert.Equal(2, feed.Count);
@@ -577,13 +577,14 @@ public sealed class LikesTests
         new PostgresAnnounceActivityRepository(db),
         new Viewers(viewer),
         FollowsFor(db),
-        Microsoft.Extensions.Options.Options.Create(new PostOptions()))
+        Microsoft.Extensions.Options.Options.Create(new PostOptions()),
+        TestBoosts.For(db))
     {
         ControllerContext = Context()
     };
 
     private static ApiRemotePostsController RemoteApi(AppDbContext db, LocalUser? viewer)
-        => new(db, new Viewers(viewer), TestLikes.For(db)) { ControllerContext = Context() };
+        => new(db, new Viewers(viewer), TestLikes.For(db), TestBoosts.For(db)) { ControllerContext = Context() };
 
     private static FederationController Inbox(AppDbContext db, string body) => Federation(db, body);
 }

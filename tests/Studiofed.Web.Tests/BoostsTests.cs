@@ -462,5 +462,5 @@ public sealed class BoostsTests
     }
 
     private static ApiFeedController Feed(AppDbContext db, LocalUser viewer)
-        => new(db, new Viewers(viewer), TestLikes.For(db)) { ControllerContext = Context() };
+        => new(db, new Viewers(viewer), TestLikes.For(db), TestBoosts.For(db)) { ControllerContext = Context() };
 }

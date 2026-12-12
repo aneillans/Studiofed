@@ -22,6 +22,7 @@ export type Scope =
   | 'write:albums'
   | 'write:comments'
   | 'write:likes'
+  | 'write:boosts'
   | 'write:follows'
   | 'write:profile';
 
@@ -72,6 +73,11 @@ export interface Post {
   mediaCount: number;
   likeCount: number;
   likedByMe: boolean;
+  boostCount: number;
+  boostedByMe: boolean;
+  /** In a feed or a profile listed with boosts, who boosted the post into it. */
+  boostedBy?: BoostedBy | null;
+  boostedUtc?: string | null;
   media: Media[];
   /** In a hand-filled album's posts, where the post sits. */
   albumPosition?: number | null;
@@ -98,6 +104,19 @@ export interface AlbumChoice {
   title: string;
   /** Whether it holds the post asked about; false when none was. */
   containsPost: boolean;
+}
+
+/** Someone who boosted a post. `handle` is user@server for someone elsewhere, the bare username for someone here. */
+export interface BoostedBy {
+  handle: string;
+  displayName: string;
+  avatarUrl: string | null;
+  profileUrl: string;
+}
+
+export interface BoostState {
+  boostCount: number;
+  boostedByMe: boolean;
 }
 
 export interface LikeState {

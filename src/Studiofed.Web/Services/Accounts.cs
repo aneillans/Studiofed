@@ -197,6 +197,9 @@ public sealed class Accounts(
         db.Comments.RemoveRange(await db.Comments.IgnoreQueryFilters().Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken));
         db.LikeActivities.RemoveRange(await db.LikeActivities.IgnoreQueryFilters().Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken));
         db.RemotePostLikes.RemoveRange(await db.RemotePostLikes.IgnoreQueryFilters().Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken));
+        db.AnnounceActivities.RemoveRange(await db.AnnounceActivities.IgnoreQueryFilters().Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken));
+        var boosts = await db.RemotePostBoosts.IgnoreQueryFilters().Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken);
+        db.RemotePostBoosts.RemoveRange(boosts);
         db.FollowRequests.RemoveRange(await db.FollowRequests.Where(x => x.LocalUserId == userId || x.FollowerUserId == userId).ToListAsync(cancellationToken));
         db.RemoteFollows.RemoveRange(await db.RemoteFollows.Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken));
         db.Invites.RemoveRange(await db.Invites.Where(x => x.CreatedById == userId).ToListAsync(cancellationToken));
@@ -215,6 +218,7 @@ public sealed class Accounts(
         user.ImageUrl = null;
         user.PurgedUtc = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
+        await RemotePosts.DropUnkeptAsync(db, [.. boosts.Select(x => x.RemotePostId)], cancellationToken);
         logger.LogInformation("Removed the data of deleted account {Username}", user.Username);
     }
 

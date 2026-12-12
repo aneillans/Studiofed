@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261211153546_AppAuthorizations";
+    public override string LastMigrationId => "20261212144940_LocalBoosts";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -122,11 +122,13 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTimeOffset>("CreatedUtc")
                     .HasColumnType("timestamp with time zone");
 
+                b.Property<Guid?>("LocalUserId")
+                    .HasColumnType("uuid");
+
                 b.Property<Guid>("PostId")
                     .HasColumnType("uuid");
 
                 b.Property<string>("RemoteActorId")
-                    .IsRequired()
                     .HasColumnType("text");
 
                 b.HasKey("Id");
@@ -135,6 +137,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.HasIndex("RemoteActorId");
+
+                b.HasIndex("LocalUserId", "CreatedUtc");
+
+                b.HasIndex("PostId", "LocalUserId")
+                    .IsUnique();
 
                 b.HasIndex("PostId", "RemoteActorId")
                     .IsUnique();
@@ -1339,6 +1346,38 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("RemotePosts");
             });
 
+        modelBuilder.Entity("Studiofed.Web.Models.RemotePostBoost", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<string>("ActivityId")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("CreatedUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid>("LocalUserId")
+                    .HasColumnType("uuid");
+
+                b.Property<Guid>("RemotePostId")
+                    .HasColumnType("uuid");
+
+                b.HasKey("Id");
+
+                b.HasIndex("ActivityId")
+                    .IsUnique();
+
+                b.HasIndex("LocalUserId", "CreatedUtc");
+
+                b.HasIndex("RemotePostId", "LocalUserId")
+                    .IsUnique();
+
+                b.ToTable("RemotePostBoosts");
+            });
+
         modelBuilder.Entity("Studiofed.Web.Models.RemotePostLike", b =>
             {
                 b.Property<Guid>("Id")
@@ -1696,11 +1735,18 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
         modelBuilder.Entity("Studiofed.Web.Models.AnnounceActivity", b =>
             {
+                b.HasOne("Studiofed.Web.Models.LocalUser", "LocalUser")
+                    .WithMany()
+                    .HasForeignKey("LocalUserId")
+                    .OnDelete(DeleteBehavior.Cascade);
+
                 b.HasOne("Studiofed.Web.Models.ImagePost", "Post")
                     .WithMany()
                     .HasForeignKey("PostId")
                     .OnDelete(DeleteBehavior.Cascade)
                     .IsRequired();
+
+                b.Navigation("LocalUser");
 
                 b.Navigation("Post");
             });
@@ -1908,6 +1954,25 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsRequired();
 
                 b.Navigation("RemoteActor");
+            });
+
+        modelBuilder.Entity("Studiofed.Web.Models.RemotePostBoost", b =>
+            {
+                b.HasOne("Studiofed.Web.Models.LocalUser", "LocalUser")
+                    .WithMany()
+                    .HasForeignKey("LocalUserId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("Studiofed.Web.Models.RemotePost", "RemotePost")
+                    .WithMany()
+                    .HasForeignKey("RemotePostId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("LocalUser");
+
+                b.Navigation("RemotePost");
             });
 
         modelBuilder.Entity("Studiofed.Web.Models.RemotePostLike", b =>

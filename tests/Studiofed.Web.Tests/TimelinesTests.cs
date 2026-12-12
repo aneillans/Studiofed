@@ -66,7 +66,7 @@ public sealed class TimelinesTests
     }
 
     private static ApiTimelinesController Timelines(AppDbContext db, LocalUser? viewer, Microsoft.Extensions.Options.IOptions<FederationOptions>? options = null)
-        => new(db, new PostgresImageRepository(db), new Viewers(viewer), TestLikes.For(db), options ?? InteractionKit.Options())
+        => new(db, new PostgresImageRepository(db), new Viewers(viewer), TestLikes.For(db), TestBoosts.For(db), options ?? InteractionKit.Options())
         {
             ControllerContext = Context()
         };

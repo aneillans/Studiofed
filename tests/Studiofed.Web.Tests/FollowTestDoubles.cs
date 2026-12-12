@@ -130,6 +130,30 @@ internal static class TestLikes
     }
 }
 
+internal static class TestBoosts
+{
+    /// <summary>The real service over <paramref name="db"/>, for a server at https://studiofed.example.</summary>
+    public static LocalBoosts For(AppDbContext db)
+    {
+        var options = Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = "https://studiofed.example" });
+        return new LocalBoosts(db, new ActivityPubService(options), new PostgresActivityRepository(db), new PostgresFollowRequestRepository(db), new PublicUrls(options));
+    }
+}
+
+/// <summary>An ILocalBoosts that knows of no boosts, for tests without a database.</summary>
+internal sealed class NoBoosts : ILocalBoosts
+{
+    public Task<BoostStats> BoostAsync(HttpRequest request, AuthUser viewer, ImagePost post, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<BoostStats> UnboostAsync(HttpRequest request, AuthUser viewer, ImagePost post, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<BoostStats> BoostRemoteAsync(HttpRequest request, AuthUser viewer, RemotePost post, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<BoostStats> UnboostRemoteAsync(HttpRequest request, AuthUser viewer, RemotePost post, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<IReadOnlyList<LocalBoost>> ListAsync(IReadOnlyCollection<Guid> boosterIds, DateTimeOffset? before, int limit, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<LocalBoost>>([]);
+    public Task<IReadOnlyList<LocalBoost>> ListForUserAsync(string username, DateTimeOffset? before, int limit, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<LocalBoost>>([]);
+    public object AnnounceFor(HttpRequest request, LocalBoost boost) => throw new NotSupportedException();
+    public Task<IReadOnlyDictionary<Guid, BoostStats>> ForPostsAsync(IReadOnlyCollection<Guid> postIds, Guid? viewerId, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyDictionary<Guid, BoostStats>>(new Dictionary<Guid, BoostStats>());
+    public Task<IReadOnlyDictionary<Guid, BoostStats>> ForRemotePostsAsync(IReadOnlyCollection<Guid> postIds, Guid? viewerId, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyDictionary<Guid, BoostStats>>(new Dictionary<Guid, BoostStats>());
+}
+
 internal static class TestInbox
 {
     public static AppDbContext NewDb()

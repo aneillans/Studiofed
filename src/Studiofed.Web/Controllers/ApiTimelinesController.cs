@@ -23,6 +23,7 @@ public sealed class ApiTimelinesController(
     IImageRepository images,
     IAuthService authService,
     ILikes likes,
+    ILocalBoosts boosts,
     IOptions<FederationOptions>? options = null) : ControllerBase
 {
     [HttpGet("federated")]
@@ -53,10 +54,12 @@ public sealed class ApiTimelinesController(
 
         var localLikes = await likes.ForPostsAsync([.. local.Select(p => p.Id)], viewer?.Id, cancellationToken);
         var remoteLikes = await likes.ForRemotePostsAsync([.. remote.Select(p => p.Id)], viewer?.Id, cancellationToken);
+        var localBoosts = await boosts.ForPostsAsync([.. local.Select(p => p.Id)], viewer?.Id, cancellationToken);
+        var remoteBoosts = await boosts.ForRemotePostsAsync([.. remote.Select(p => p.Id)], viewer?.Id, cancellationToken);
 
         // Both lists are newest first; the page is the newest of them, so "before" the last item continues it.
-        var page = local.Select(p => (At: p.CreatedUtc, Response: ApiImagesController.ToResponse(p, localLikes.GetValueOrDefault(p.Id), Watermarks.HandleDomain(Request))))
-            .Concat(remote.Select(p => (At: p.PublishedUtc, Response: RemotePostResponses.ToResponse(p, remoteLikes.GetValueOrDefault(p.Id)))))
+        var page = local.Select(p => (At: p.CreatedUtc, Response: ApiImagesController.ToResponse(p, localLikes.GetValueOrDefault(p.Id), Watermarks.HandleDomain(Request), localBoosts.GetValueOrDefault(p.Id))))
+            .Concat(remote.Select(p => (At: p.PublishedUtc, Response: RemotePostResponses.ToResponse(p, remoteLikes.GetValueOrDefault(p.Id), remoteBoosts.GetValueOrDefault(p.Id)))))
             .OrderByDescending(x => x.At)
             .Take(limit)
             .Select(x => x.Response)

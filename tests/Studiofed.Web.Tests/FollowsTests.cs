@@ -785,7 +785,7 @@ public sealed class FollowsTests
     [Fact]
     public async Task Feed_SignedOut_IsUnauthorized()
     {
-        var controller = new ApiFeedController(TestInbox.NewDb(), new ViewerAuth(null), new FakeLikes()) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+        var controller = new ApiFeedController(TestInbox.NewDb(), new ViewerAuth(null), new FakeLikes(), new NoBoosts()) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
 
         Assert.IsType<UnauthorizedResult>(await controller.Get());
     }
@@ -915,7 +915,7 @@ public sealed class FollowsTests
 
     private static async Task<List<JsonElement>> Feed(AppDbContext db, LocalUser viewer, int limit = 30, DateTimeOffset? before = null)
     {
-        var controller = new ApiFeedController(db, new ViewerAuth(viewer), TestLikes.For(db)) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+        var controller = new ApiFeedController(db, new ViewerAuth(viewer), TestLikes.For(db), TestBoosts.For(db)) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
         var result = Assert.IsType<OkObjectResult>(await controller.Get(limit, before, CancellationToken.None));
         return JsonSerializer.SerializeToElement(result.Value, new JsonSerializerOptions(JsonSerializerDefaults.Web)).EnumerateArray().ToList();
     }

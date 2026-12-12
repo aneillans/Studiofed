@@ -163,7 +163,8 @@ internal static class InteractionKit
             comments: CommentsFor(db),
             boosts: BoostsFor(db, remote),
             relayFollows: relayFollows,
-            relayParticipation: relayParticipation)
+            relayParticipation: relayParticipation,
+            localBoosts: TestBoosts.For(db))
         {
             ControllerContext = Context()
         };

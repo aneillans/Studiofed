@@ -274,7 +274,8 @@ public sealed class RemotePosts(
 
     /// <summary>
     /// Removes those of <paramref name="postIds"/> nothing keeps any more: a post is kept while someone here follows
-    /// its author or it has a boost (boosts only last while their booster is followed).
+    /// its author or it has a boost (a remote account's boosts only last while their booster is followed; boosts by
+    /// people here last until they're undone).
     /// </summary>
     public static async Task<int> DropUnkeptAsync(AppDbContext db, IReadOnlyCollection<Guid> postIds, CancellationToken cancellationToken = default)
     {
@@ -288,6 +289,7 @@ public sealed class RemotePosts(
             .Where(x => postIds.Contains(x.Id))
             .Where(x => !db.RemoteFollows.Any(f => f.RemoteActorId == x.RemoteActorId && f.State == RemoteFollowState.Accepted))
             .Where(x => !db.RemoteBoosts.Any(b => b.RemotePostId == x.Id))
+            .Where(x => !db.RemotePostBoosts.Any(b => b.RemotePostId == x.Id))
             .Where(x => x.RelayedUtc == null)
             .ToListAsync(cancellationToken);
         if (unkept.Count > 0)

@@ -15,6 +15,7 @@ public sealed class ApiImagesController : ControllerBase
     private readonly IImageRepository _imageRepository;
     private readonly IImagePostingService _imagePostingService;
     private readonly ILikes _likes;
+    private readonly ILocalBoosts _boosts;
     private readonly IAnnounceActivityRepository _announceActivityRepository;
     private readonly IAuthService _authService;
     private readonly IFollows _follows;
@@ -27,8 +28,10 @@ public sealed class ApiImagesController : ControllerBase
         IAnnounceActivityRepository announceActivityRepository,
         IAuthService authService,
         IFollows follows,
-        IOptions<PostOptions> postOptions)
+        IOptions<PostOptions> postOptions,
+        ILocalBoosts boosts)
     {
+        _boosts = boosts;
         _follows = follows;
         _postOptions = postOptions.Value;
         _imageRepository = imageRepository;
@@ -296,16 +299,59 @@ public sealed class ApiImagesController : ControllerBase
         return Ok(tags.Select(x => new { tag = x.Tag, count = x.Count }));
     }
 
+    /// <summary>
+    /// A user's posts, newest first. With <c>boosts=true</c> their boosts are mixed in, placed by when they were
+    /// boosted, each with <c>boostedBy</c> and <c>boostedUtc</c>; page those with <c>before</c> set to the last item's
+    /// boostedUtc, or createdUtc when it has none.
+    /// </summary>
     [HttpGet("user/{username}")]
-    public async Task<IActionResult> ListForUser(string username, [FromQuery] int limit = 50, [FromQuery] DateTimeOffset? before = null, CancellationToken cancellationToken = default)
+    public async Task<IActionResult> ListForUser(string username, [FromQuery] int limit = 50, [FromQuery] DateTimeOffset? before = null, [FromQuery] bool boosts = false, CancellationToken cancellationToken = default)
     {
         limit = Math.Clamp(limit, 1, 200);
         var viewer = await GetViewerAsync(cancellationToken);
         var audience = await _follows.AudienceAsync(username, viewer, cancellationToken);
 
         var posts = await _imageRepository.ListForUserAsync(username, limit, audience, before, cancellationToken);
-        return Ok(await ToResponsesAsync(posts, viewer, cancellationToken));
+        if (!boosts)
+        {
+            return Ok(await ToResponsesAsync(posts, viewer, cancellationToken));
+        }
+
+        var boosted = await _boosts.ListForUserAsync(username, before, limit, cancellationToken);
+        var localIds = posts.Select(p => p.Id).Concat(boosted.Where(b => b.Post is not null).Select(b => b.PostId)).Distinct().ToList();
+        var remoteIds = boosted.Where(b => b.RemotePost is not null).Select(b => b.PostId).Distinct().ToList();
+        var likes = await _likes.ForPostsAsync(localIds, viewer?.Id, cancellationToken);
+        var remoteLikes = await _likes.ForRemotePostsAsync(remoteIds, viewer?.Id, cancellationToken);
+        var boostStats = await _boosts.ForPostsAsync(localIds, viewer?.Id, cancellationToken);
+        var remoteBoostStats = await _boosts.ForRemotePostsAsync(remoteIds, viewer?.Id, cancellationToken);
+        var domain = Watermarks.HandleDomain(Request);
+
+        // A post they boosted shows once, at its newest place.
+        var page = posts.Select(p => (Key: p.Id, At: p.CreatedUtc, Response: ToResponse(p, likes.GetValueOrDefault(p.Id), domain, boostStats.GetValueOrDefault(p.Id))))
+            .Concat(boosted.Select(b => (Key: b.PostId, At: b.BoostedUtc, Response: b.Post is null
+                ? BoostedBy.ToResponse(b, remoteLikes.GetValueOrDefault(b.PostId), remoteBoostStats.GetValueOrDefault(b.PostId), domain)
+                : BoostedBy.ToResponse(b, likes.GetValueOrDefault(b.PostId), boostStats.GetValueOrDefault(b.PostId), domain))))
+            .GroupBy(x => x.Key)
+            .Select(g => g.MaxBy(x => x.At))
+            .OrderByDescending(x => x.At)
+            .Take(limit)
+            .Select(x => x.Response)
+            .ToList();
+        return Ok(page);
     }
+
+    /// <summary>
+    /// Boosts a public or unlisted post (the caller's own too) to the caller's followers. Boosting twice keeps one
+    /// boost; to boost again, unboost first.
+    /// </summary>
+    [HttpPost("{id:guid}/boost")]
+    [AppScope(AppScopes.WriteBoosts)]
+    public Task<IActionResult> Boost(Guid id, CancellationToken cancellationToken) => SetBoostAsync(id, boost: true, cancellationToken);
+
+    /// <summary>Removes the caller's boost and sends an Undo of it to their followers.</summary>
+    [HttpDelete("{id:guid}/boost")]
+    [AppScope(AppScopes.WriteBoosts)]
+    public Task<IActionResult> Unboost(Guid id, CancellationToken cancellationToken) => SetBoostAsync(id, boost: false, cancellationToken);
 
     /// <summary>Likes a post the caller can see. Liking twice keeps one like; nothing is sent to other servers.</summary>
     [HttpPost("{id:guid}/like")]
@@ -343,7 +389,8 @@ public sealed class ApiImagesController : ControllerBase
     public async Task<IActionResult> PostShares(Guid id, [FromQuery] int limit = 100, CancellationToken cancellationToken = default)
     {
         var shares = await _announceActivityRepository.GetByPostAsync(id, Math.Clamp(limit, 1, 500), cancellationToken);
-        return Ok(shares.Select(x => new { x.ActivityId, x.RemoteActorId, x.Content, x.CreatedUtc }));
+        // username is set for a boost by someone here, remoteActorId for one from elsewhere.
+        return Ok(shares.Select(x => new { x.ActivityId, x.RemoteActorId, username = x.LocalUser?.Username, x.Content, x.CreatedUtc }));
     }
 
     private Task<AuthUser?> GetViewerAsync(CancellationToken cancellationToken)
@@ -369,14 +416,41 @@ public sealed class ApiImagesController : ControllerBase
         return Ok(new { likeCount = stats.Count, likedByMe = stats.LikedByMe });
     }
 
+    private async Task<IActionResult> SetBoostAsync(Guid id, bool boost, CancellationToken cancellationToken)
+    {
+        var viewer = await GetViewerAsync(cancellationToken);
+        if (viewer is null)
+        {
+            return Unauthorized(new { error = "Authentication required." });
+        }
+
+        var post = await _imageRepository.FindAsync(id, cancellationToken);
+        if (post is null || !post.Visibility.CanOpen(await _follows.AudienceAsync(post.OwnerId, viewer.Id, cancellationToken)))
+        {
+            return NotFound();
+        }
+
+        // As on Mastodon, followers-only and private posts can't be boosted, but a boost can always be undone.
+        if (boost && !post.Visibility.IsLinkReadable())
+        {
+            return UnprocessableEntity(new { error = "Only public and unlisted posts can be boosted." });
+        }
+
+        var stats = boost
+            ? await _boosts.BoostAsync(Request, viewer, post, cancellationToken)
+            : await _boosts.UnboostAsync(Request, viewer, post, cancellationToken);
+        return Ok(new { boostCount = stats.Count, boostedByMe = stats.BoostedByMe });
+    }
+
     private async Task<object> ToResponseAsync(ImagePost post, AuthUser? viewer, CancellationToken cancellationToken)
         => (await ToResponsesAsync([post], viewer, cancellationToken))[0];
 
     private async Task<List<object>> ToResponsesAsync(IReadOnlyList<ImagePost> posts, AuthUser? viewer, CancellationToken cancellationToken)
     {
         var likes = await _likes.ForPostsAsync([.. posts.Select(p => p.Id)], viewer?.Id, cancellationToken);
+        var boosts = await _boosts.ForPostsAsync([.. posts.Select(p => p.Id)], viewer?.Id, cancellationToken);
         var domain = Watermarks.HandleDomain(Request);
-        return [.. posts.Select(p => ToResponse(p, likes.GetValueOrDefault(p.Id), domain))];
+        return [.. posts.Select(p => ToResponse(p, likes.GetValueOrDefault(p.Id), domain, boosts.GetValueOrDefault(p.Id)))];
     }
 
     // Someone else's post is reported as missing, so its existence isn't revealed.
@@ -412,10 +486,11 @@ public sealed class ApiImagesController : ControllerBase
             : null;
 
     // The top-level altText, size, blurHash, exif and mediaUrl describe the cover (first image); media lists every
-    // image in order. likeCount counts likes from here and elsewhere; likedByMe is the viewer's own.
-    // Image URLs carry the watermark's tag (?v=), so browsers fetch afresh when the licence or watermark changes.
-    // license is the licence's code, name and link.
-    internal static object ToResponse(ImagePost post, LikeStats likes, string handleDomain)
+    // image in order. likeCount counts likes from here and elsewhere; likedByMe is the viewer's own; boostCount and
+    // boostedByMe are the same for boosts. In a feed or profile, a post there because someone boosted it has boostedBy
+    // and boostedUtc. Image URLs carry the watermark's tag (?v=), so browsers fetch afresh when the licence or
+    // watermark changes. license is the licence's code, name and link.
+    internal static object ToResponse(ImagePost post, LikeStats likes, string handleDomain, BoostStats boosts = default, BoostedBy? boost = null)
     {
         var cover = post.Cover;
         var watermark = Watermarks.For(post, post.Owner, handleDomain);
@@ -444,6 +519,10 @@ public sealed class ApiImagesController : ControllerBase
             mediaCount = post.Media.Count,
             likeCount = likes.Count,
             likedByMe = likes.LikedByMe,
+            boostCount = boosts.Count,
+            boostedByMe = boosts.BoostedByMe,
+            boostedBy = boost?.Account(),
+            boostedUtc = boost?.BoostedUtc,
             media = post.Ordered.Select(m => new
             {
                 m.Id,

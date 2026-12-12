@@ -303,6 +303,8 @@ public sealed class AppAuthorizationsTests
     [InlineData(typeof(ApiImagesController), nameof(ApiImagesController.Upload), "POST", AppScopes.WritePosts)]
     [InlineData(typeof(ApiImagesController), nameof(ApiImagesController.Update), "PATCH", AppScopes.WritePosts)]
     [InlineData(typeof(ApiImagesController), nameof(ApiImagesController.Like), "POST", AppScopes.WriteLikes)]
+    [InlineData(typeof(ApiImagesController), nameof(ApiImagesController.Boost), "POST", AppScopes.WriteBoosts)]
+    [InlineData(typeof(ApiRemotePostsController), nameof(ApiRemotePostsController.Unboost), "DELETE", AppScopes.WriteBoosts)]
     [InlineData(typeof(ApiAlbumsController), nameof(ApiAlbumsController.Create), "POST", AppScopes.WriteAlbums)]
     [InlineData(typeof(ApiProfileController), nameof(ApiProfileController.Update), "PUT", AppScopes.WriteProfile)]
     [InlineData(typeof(ApiProfileController), nameof(ApiProfileController.ApproveFollow), "POST", AppScopes.WriteFollows)]
