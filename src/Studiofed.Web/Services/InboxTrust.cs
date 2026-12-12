@@ -18,14 +18,22 @@ public enum InboxSender
     /// <summary>Signed by a relay we subscribe to, forwarding someone else's activity.</summary>
     Relay,
 
-    /// <summary>Signed by someone other than the actor who isn't one of our relays: refused.</summary>
+    /// <summary>
+    /// Signed by someone other than the actor who isn't one of our relays: forwarded, as Mastodon forwards replies and
+    /// deletions to the followers of the post they concern. Only what the actor's own server confirms is applied
+    /// (see <see cref="ForwardedActivities"/>).
+    /// </summary>
+    Forwarded,
+
+    /// <summary>Not signed at all while signatures are checked: refused.</summary>
     Mismatch
 }
 
 /// <summary>
 /// Decides whether an inbox delivery can be believed. The signature middleware proves who signed; this
 /// checks that the signer is the activity's actor. Relays sign activities they forward for others, so a
-/// subscribed relay is let through, marked as such, and what it forwards isn't trusted as written.
+/// subscribed relay is let through, marked as such, and what it forwards isn't trusted as written. Anyone else's
+/// forwarding is marked too, and checked with the actor's server before it's applied.
 /// </summary>
 public sealed class InboxTrust(AppDbContext db, IOptions<FederationOptions> options)
 {
@@ -49,7 +57,7 @@ public sealed class InboxTrust(AppDbContext db, IOptions<FederationOptions> opti
         // Only a relay that accepted our subscription may forward others' activities.
         return await db.RelaySubscriptions.AnyAsync(x => x.RelayActorId == signer && x.Approved, cancellationToken)
             ? InboxSender.Relay
-            : InboxSender.Mismatch;
+            : InboxSender.Forwarded;
     }
 
     /// <summary>Whether <paramref name="actorUri"/> is a relay this instance subscribes to and that has accepted.</summary>

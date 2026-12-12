@@ -160,7 +160,8 @@ public sealed class RelayFollowsTests
 
         var controller = Federation(db, Answer("Accept", RelayActor, pending.FollowActivityId!).GetRawText(), relayFollows: follows);
         controller.HttpContext.SignedBy("https://evil.example/actor");
-        Assert.IsType<UnauthorizedResult>(await controller.SharedInbox(CancellationToken.None));
+        // Forwarded, and the relay's server doesn't confirm it: accepted so it isn't retried, but not applied.
+        Assert.IsType<AcceptedResult>(await controller.SharedInbox(CancellationToken.None));
 
         Assert.False((await db.RelaySubscriptions.SingleAsync()).Approved);
     }

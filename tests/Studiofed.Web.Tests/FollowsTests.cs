@@ -471,19 +471,19 @@ public sealed class FollowsTests
         Assert.Equal(InboxSender.Mismatch, await trust.ClassifyAsync(new DefaultHttpContext(), activity));
         Assert.Equal(InboxSender.Actor, await trust.ClassifyAsync(Signed("https://remote.example/users/carol"), activity));
         Assert.Equal(InboxSender.Relay, await trust.ClassifyAsync(Signed("https://relay.example/actor"), activity));
-        Assert.Equal(InboxSender.Mismatch, await trust.ClassifyAsync(Signed("https://evil.example/users/mallory"), activity));
+        Assert.Equal(InboxSender.Forwarded, await trust.ClassifyAsync(Signed("https://evil.example/users/mallory"), activity));
         Assert.Equal(InboxSender.Unverified, await TestInbox.Trust(db, verify: false).ClassifyAsync(new DefaultHttpContext(), activity));
     }
 
     [Fact]
-    public async Task SharedInbox_RefusesActivitiesSignedBySomeoneElse()
+    public async Task SharedInbox_DoesntApplyUnconfirmedActivitiesSignedBySomeoneElse()
     {
         var db = TestInbox.NewDb();
         var inbox = new RecordingInbox();
         var controller = SharedInboxController(db, inbox, """{"type":"Follow","actor":"https://remote.example/users/carol","object":"https://studiofed.example/users/alice"}""");
         controller.HttpContext.SignedBy("https://evil.example/users/mallory");
 
-        Assert.IsType<UnauthorizedResult>(await controller.SharedInbox(CancellationToken.None));
+        Assert.IsType<AcceptedResult>(await controller.SharedInbox(CancellationToken.None));
         Assert.Empty(inbox.Calls);
     }
 
@@ -645,14 +645,14 @@ public sealed class FollowsTests
     }
 
     [Fact]
-    public async Task RelayInbox_RefusesAFollowSignedBySomeoneElse()
+    public async Task RelayInbox_DoesntApplyAnUnconfirmedFollowSignedBySomeoneElse()
     {
         var db = TestInbox.NewDb();
         var controller = RelayController(db);
         controller.HttpContext.Request.Body = Body("""{"type":"Follow","actor":"https://relay.example/actor","object":"https://studiofed.example/actor"}""");
         controller.HttpContext.SignedBy("https://evil.example/actor");
 
-        Assert.IsType<UnauthorizedResult>(await controller.RelayInbox(CancellationToken.None));
+        Assert.IsType<AcceptedResult>(await controller.RelayInbox(CancellationToken.None));
         Assert.Empty(db.RelaySubscriptions);
     }
 

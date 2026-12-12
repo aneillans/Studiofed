@@ -199,7 +199,8 @@ public sealed class HardeningTests
         context.SignedBy("https://relay.example/actor");
         var activity = JsonDocument.Parse("""{"type":"Create","actor":"https://remote.example/users/carol"}""").RootElement;
 
-        Assert.Equal(InboxSender.Mismatch, await TestInbox.Trust(db).ClassifyAsync(context, activity));
+        // Not a relay: what it sends counts as forwarded, applied only once the actor's server confirms it.
+        Assert.Equal(InboxSender.Forwarded, await TestInbox.Trust(db).ClassifyAsync(context, activity));
     }
 
     // ---- #7 uploads must be web images ----

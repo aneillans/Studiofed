@@ -19,6 +19,12 @@ public interface IRemoteActors
     Task<RemoteActor?> GetByKeyIdAsync(string keyId, bool refresh = false, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Whether the actor is stored here: anything kept about a remote actor (posts, follows, likes, comments) came
+    /// in under their verified signature, which stored them. The default (for test doubles) says yes.
+    /// </summary>
+    Task<bool> IsKnownAsync(string actorUri, CancellationToken cancellationToken = default) => Task.FromResult(true);
+
+    /// <summary>
     /// Fetches an ActivityPub object by its id (signed when <c>Federation:SignedFetch</c> is on), or null if it
     /// can't be fetched. The caller decides whether to trust what comes back.
     /// </summary>
@@ -141,6 +147,9 @@ public sealed partial class RemoteActors(
         var actor = await GetAsync(actorUri, refresh: true, cancellationToken);
         return actor?.PublicKeyId == keyId ? actor : null;
     }
+
+    public Task<bool> IsKnownAsync(string actorUri, CancellationToken cancellationToken = default)
+        => db.RemoteActors.AnyAsync(x => x.Uri == actorUri, cancellationToken);
 
     /// <summary>
     /// Reads an actor document. Returns null unless it's an actor with an inbox whose id is on the host we

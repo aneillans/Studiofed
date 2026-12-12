@@ -93,6 +93,19 @@ public sealed class PublicUrls
         return uri.GetLeftPart(UriPartial.Authority);
     }
 
+    /// <summary>Like <see cref="NormalizeBaseUrl"/>, but null for an invalid base URL instead of throwing.</summary>
+    public static string? TryNormalizeBaseUrl(string? value)
+    {
+        try
+        {
+            return NormalizeBaseUrl(value);
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
     public static bool IsValidBaseUrl(string? value)
     {
         try
