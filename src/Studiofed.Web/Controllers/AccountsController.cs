@@ -3,7 +3,7 @@ using Studiofed.Web.Services;
 
 namespace Studiofed.Web.Controllers;
 
-/// <summary>Deleting your own account, and admins suspending, unsuspending and deleting accounts.</summary>
+/// <summary>Deleting your own account, and admins suspending, unsuspending, deleting accounts and resetting their two-factor sign-in.</summary>
 [ApiController]
 public sealed class AccountsController(Accounts accounts, IAuthService authService, IOpsAuthService opsAuth) : ControllerBase
 {
@@ -32,6 +32,14 @@ public sealed class AccountsController(Accounts accounts, IAuthService authServi
     [HttpDelete("/api/ops/users/{id:guid}")]
     public Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
         => AsAdminAsync(acting => accounts.DeleteAsync(Request, id, acting, cancellationToken), cancellationToken);
+
+    /// <summary>
+    /// Turns two-factor sign-in off for an account that lost its authenticator app, passkeys and recovery codes. Its
+    /// password signs in alone again (an admin's then only reaches the two-factor setup).
+    /// </summary>
+    [HttpPost("/api/ops/users/{id:guid}/two-factor/reset")]
+    public Task<IActionResult> ResetTwoFactor(Guid id, [FromServices] TwoFactor twoFactor, CancellationToken cancellationToken)
+        => AsAdminAsync(async _ => await twoFactor.ResetAsync(id, cancellationToken) ? null : "Account not found.", cancellationToken);
 
     private async Task<IActionResult> AsAdminAsync(Func<Guid?, Task<string?>> action, CancellationToken cancellationToken)
     {

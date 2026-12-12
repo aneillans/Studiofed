@@ -9,6 +9,7 @@ import { LicensePicker } from '../components/PostFields';
 import { WatermarkSettings } from '../components/WatermarkSettings';
 import { InvitesPanel } from '../components/InvitesPanel';
 import { PasswordChange } from '../components/PasswordChange';
+import { TwoFactorSettings } from '../components/TwoFactorSettings';
 import { AccountDeletion } from '../components/AccountDeletion';
 import { AccountMove } from '../components/AccountMove';
 import { AuthorisedApps } from '../components/AuthorisedApps';
@@ -491,6 +492,8 @@ export function ProfilePage() {
               </form>
 
               <PasswordChange />
+
+              <TwoFactorSettings />
 
               <InvitesPanel />
 

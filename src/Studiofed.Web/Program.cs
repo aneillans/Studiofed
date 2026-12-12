@@ -24,6 +24,7 @@ builder.Services.AddControllers(options =>
 {
     options.Filters.Add<Studiofed.Web.Middleware.AppScopeFilter>();
     options.Filters.Add<Studiofed.Web.Middleware.MovedAccountFilter>();
+    options.Filters.Add<Studiofed.Web.Middleware.TwoFactorEnrolmentFilter>();
 });
 builder.Services.AddScoped<Studiofed.Web.Middleware.MovedAccountFilter>();
 builder.Services.AddScoped<Studiofed.Web.Middleware.AppScopeFilter>();
@@ -103,6 +104,7 @@ builder.Services.AddScoped<IOpsAuthService, OpsAuthService>();
 builder.Services.AddSingleton<IActivityPubSignatureService, ActivityPubSignatureService>();
 builder.Services.AddSingleton<IReplayProtectionService, RedisReplayProtectionService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddScoped<TwoFactor>();
 builder.Services.AddScoped<Registrations>();
 builder.Services.AddScoped<Invites>();
 builder.Services.AddHostedService<SignUpCleanupService>();
@@ -156,6 +158,18 @@ builder.Services.AddRateLimiter(options =>
     options.AddPolicy(Studiofed.Web.Controllers.TelemetryController.RateLimitPolicy, context =>
     {
         var perMinute = context.RequestServices.GetRequiredService<IOptions<TelemetryOptions>>().Value.Browser.RequestsPerMinute;
+        var client = context.Request.Headers["X-Forwarded-For"].ToString().Split(',')[0].Trim() is { Length: > 0 } forwarded
+            ? forwarded
+            : context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(client, _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = Math.Max(1, perMinute),
+            Window = TimeSpan.FromMinutes(1)
+        });
+    });
+    options.AddPolicy(Studiofed.Web.Controllers.ApiAuthController.SignInRateLimitPolicy, context =>
+    {
+        var perMinute = context.RequestServices.GetRequiredService<IOptions<AuthOptions>>().Value.SignInAttemptsPerMinute;
         var client = context.Request.Headers["X-Forwarded-For"].ToString().Split(',')[0].Trim() is { Length: > 0 } forwarded
             ? forwarded
             : context.Connection.RemoteIpAddress?.ToString() ?? "unknown";

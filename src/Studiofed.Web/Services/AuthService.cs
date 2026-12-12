@@ -50,6 +50,12 @@ public sealed class AuthService(
             await userRepository.UpdateAsync(user, cancellationToken);
         }
 
+        // No session yet: the second factor finishes signing in. The user goes back to the caller, never to the client.
+        if (user.TwoFactorEnabled)
+        {
+            return new AuthResult(false, "Enter a code from your authenticator app or a recovery code, or use a passkey.", null, BuildAuthUser(user), SignUpCodes.TwoFactorRequired);
+        }
+
         var token = await CreateSessionTokenAsync(user.Id, cancellationToken);
         var authUser = BuildAuthUser(user);
         return new AuthResult(true, null, token, authUser);
@@ -294,5 +300,6 @@ public sealed class AuthService(
             user.MarkSensitiveByDefault,
             user.DefaultLicense.Info().Code,
             user.MovedToUri,
-            user.AutoPlayAnimations);
+            user.AutoPlayAnimations,
+            user.TwoFactorEnabled);
 }

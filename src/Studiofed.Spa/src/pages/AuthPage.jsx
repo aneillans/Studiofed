@@ -4,9 +4,11 @@ import { useAuth, resolveMediaUrl } from '../contexts/AuthContext';
 import { RegisterForm, ResendConfirmation } from '../components/RegisterForm';
 import { smallAvatarUrl } from '../components/Avatar';
 import { PolicyLinks } from '../components/PolicyLinks';
+import { SecondFactorForm } from '../components/SecondFactorForm';
+import { passkeySignIn, passkeysSupported } from '../api/twoFactor';
 
 export function AuthPage() {
-  const { user, login, forgotPassword, resetPassword } = useAuth();
+  const { user, login, startSession, forgotPassword, resetPassword } = useAuth();
   // /invite/:code opens the sign-up form with the invite filled in.
   const { code: inviteCode = '' } = useParams();
   const navigate = useNavigate();
@@ -31,6 +33,8 @@ export function AuthPage() {
 
   // Login form
   const [loginForm, setLoginForm] = useState({ usernameOrEmail: '', password: '' });
+  // After the right password for an account with two-factor sign-in: { challenge, methods, passkeyOptions }.
+  const [secondFactor, setSecondFactor] = useState(null);
 
   // Forgot
   const [forgotEmail, setForgotEmail] = useState('');
@@ -76,8 +80,29 @@ export function AuthPage() {
       await login(loginForm.usernameOrEmail, loginForm.password);
       navigate(next || '/feed');
     } catch (err) {
-      setError(err.message);
-      setErrorCode(err.code || '');
+      if (err.secondFactor) {
+        setSecondFactor(err.secondFactor);
+      } else {
+        setError(err.message);
+        setErrorCode(err.code || '');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function signedIn(token, signedInUser) {
+    startSession(token, signedInUser);
+    navigate(next || '/feed');
+  }
+
+  async function handlePasskey() {
+    setError(''); setErrorCode(''); setMessage(''); setSubmitting(true);
+    try {
+      const { token, user: signedInUser } = await passkeySignIn();
+      signedIn(token, signedInUser);
+    } catch (err) {
+      if (err.name !== 'NotAllowedError') setError(err.message);
     } finally {
       setSubmitting(false);
     }
@@ -120,6 +145,7 @@ export function AuthPage() {
     setError('');
     setErrorCode('');
     setMessage('');
+    setSecondFactor(null);
   }
 
   return (
@@ -156,7 +182,10 @@ export function AuthPage() {
         {message && <div className="auth-message">{message}</div>}
 
         {/* Login */}
-        {activeTab === 'Login' && (
+        {activeTab === 'Login' && secondFactor && (
+          <SecondFactorForm prompt={secondFactor} onSignedIn={signedIn} onCancel={() => setSecondFactor(null)} />
+        )}
+        {activeTab === 'Login' && !secondFactor && (
           <form onSubmit={handleLogin}>
             <div className="field">
               <label htmlFor="login-id">Username or email</label>
@@ -192,6 +221,17 @@ export function AuthPage() {
             >
               {submitting ? 'Signing in…' : 'Sign in'}
             </button>
+            {passkeysSupported() && (
+              <button
+                className="btn"
+                type="button"
+                disabled={submitting}
+                onClick={handlePasskey}
+                style={{ width: '100%', justifyContent: 'center', marginTop: '10px' }}
+              >
+                Sign in with a passkey
+              </button>
+            )}
             <p className="auth-form-footer">
               Forgot your password?{' '}
               <button type="button" onClick={() => switchTab('Forgot password')}>

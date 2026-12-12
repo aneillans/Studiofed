@@ -96,6 +96,20 @@ public sealed class LocalUser
     public bool IsActive => SuspendedUtc is null && DeletedUtc is null;
     public string? PublicKeyPem { get; set; }
     public string? PrivateKeyPem { get; set; }
+
+    /// <summary>The authenticator app's shared secret (base32): set while enrolling, in use once TotpEnabledUtc is set.</summary>
+    public string? TotpSecret { get; set; }
+    public DateTimeOffset? TotpEnabledUtc { get; set; }
+
+    /// <summary>The last 30-second step whose code was accepted, so a code can't be used twice.</summary>
+    public long? TotpLastStep { get; set; }
+
+    /// <summary>
+    /// Whether signing in with a password also needs a second factor: an authenticator app or a passkey. Kept up to
+    /// date by <see cref="Services.TwoFactor"/>, so reading it needs no join.
+    /// </summary>
+    public bool TwoFactorEnabled { get; set; }
+
     public ICollection<ImagePost> Posts { get; set; } = new List<ImagePost>();
 }
 

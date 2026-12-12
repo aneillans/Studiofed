@@ -145,15 +145,21 @@ public sealed class ApiAuthControllerTests
     }
 
     private static ApiAuthController Build(StubAuth auth, AuthOptions? options = null)
-        => new(auth, BuildRegistrations(new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options), null), Microsoft.Extensions.Options.Options.Create(options ?? new AuthOptions()))
+    {
+        var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        return new(auth, BuildRegistrations(db, null), Microsoft.Extensions.Options.Options.Create(options ?? new AuthOptions()), TwoFactorFor(db))
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
+    }
+
+    private static TwoFactor TwoFactorFor(AppDbContext db)
+        => new(db, new PublicUrls(InteractionKit.Options()), Microsoft.Extensions.Options.Options.Create(new AuthOptions()));
 
     private static (ApiAuthController Controller, AppDbContext Db) BuildWithRegistrations(RegistrationOptions? options = null)
     {
         var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
-        var controller = new ApiAuthController(new StubAuth(), BuildRegistrations(db, options), Microsoft.Extensions.Options.Options.Create(new AuthOptions()))
+        var controller = new ApiAuthController(new StubAuth(), BuildRegistrations(db, options), Microsoft.Extensions.Options.Options.Create(new AuthOptions()), TwoFactorFor(db))
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };

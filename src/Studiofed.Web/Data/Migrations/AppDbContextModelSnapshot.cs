@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261212144940_LocalBoosts";
+    public override string LastMigrationId => "20261212152702_TwoFactor";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -207,6 +207,41 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("LocalUserId", "AppId");
 
                 b.ToTable("AppTokens");
+            });
+
+        modelBuilder.Entity("Studiofed.Web.Models.AuthChallenge", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<DateTimeOffset>("ExpiresUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("FailedAttempts")
+                    .HasColumnType("integer");
+
+                b.Property<int>("Kind")
+                    .HasColumnType("integer");
+
+                b.Property<Guid?>("LocalUserId")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("OptionsJson")
+                    .HasColumnType("text");
+
+                b.Property<string>("TokenHash")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.HasKey("Id");
+
+                b.HasIndex("ExpiresUtc");
+
+                b.HasIndex("TokenHash")
+                    .IsUnique();
+
+                b.ToTable("AuthChallenges");
             });
 
         modelBuilder.Entity("Studiofed.Web.Models.BlockedDomain", b =>
@@ -804,6 +839,18 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTimeOffset?>("SuspendedUtc")
                     .HasColumnType("timestamp with time zone");
 
+                b.Property<DateTimeOffset?>("TotpEnabledUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<long?>("TotpLastStep")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("TotpSecret")
+                    .HasColumnType("text");
+
+                b.Property<bool>("TwoFactorEnabled")
+                    .HasColumnType("boolean");
+
                 b.Property<string>("Username")
                     .IsRequired()
                     .HasMaxLength(64)
@@ -976,6 +1023,46 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("OAuthCodes");
             });
 
+        modelBuilder.Entity("Studiofed.Web.Models.Passkey", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<DateTimeOffset>("CreatedUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<byte[]>("CredentialId")
+                    .IsRequired()
+                    .HasColumnType("bytea");
+
+                b.Property<DateTimeOffset?>("LastUsedUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid>("LocalUserId")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<byte[]>("PublicKey")
+                    .IsRequired()
+                    .HasColumnType("bytea");
+
+                b.Property<long>("SignCount")
+                    .HasColumnType("bigint");
+
+                b.HasKey("Id");
+
+                b.HasIndex("CredentialId")
+                    .IsUnique();
+
+                b.HasIndex("LocalUserId");
+
+                b.ToTable("Passkeys");
+            });
+
         modelBuilder.Entity("Studiofed.Web.Models.PasswordResetToken", b =>
             {
                 b.Property<Guid>("Id")
@@ -1082,6 +1169,32 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("PostId", "Position");
 
                 b.ToTable("PostMedia");
+            });
+
+        modelBuilder.Entity("Studiofed.Web.Models.RecoveryCode", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<string>("CodeHash")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("CreatedUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid>("LocalUserId")
+                    .HasColumnType("uuid");
+
+                b.Property<DateTimeOffset?>("UsedUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("Id");
+
+                b.HasIndex("LocalUserId");
+
+                b.ToTable("RecoveryCodes");
             });
 
         modelBuilder.Entity("Studiofed.Web.Models.RelaySubscription", b =>
@@ -1887,6 +2000,17 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("App");
             });
 
+        modelBuilder.Entity("Studiofed.Web.Models.Passkey", b =>
+            {
+                b.HasOne("Studiofed.Web.Models.LocalUser", "LocalUser")
+                    .WithMany()
+                    .HasForeignKey("LocalUserId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("LocalUser");
+            });
+
         modelBuilder.Entity("Studiofed.Web.Models.PasswordResetToken", b =>
             {
                 b.HasOne("Studiofed.Web.Models.LocalUser", "LocalUser")
@@ -1905,6 +2029,17 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasForeignKey("PostId")
                     .OnDelete(DeleteBehavior.Cascade)
                     .IsRequired();
+            });
+
+        modelBuilder.Entity("Studiofed.Web.Models.RecoveryCode", b =>
+            {
+                b.HasOne("Studiofed.Web.Models.LocalUser", "LocalUser")
+                    .WithMany()
+                    .HasForeignKey("LocalUserId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("LocalUser");
             });
 
         modelBuilder.Entity("Studiofed.Web.Models.RemoteBoost", b =>

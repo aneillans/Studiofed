@@ -310,6 +310,8 @@ public sealed class AppAuthorizationsTests
     [InlineData(typeof(ApiProfileController), nameof(ApiProfileController.ApproveFollow), "POST", AppScopes.WriteFollows)]
     [InlineData(typeof(ApiAuthController), nameof(ApiAuthController.Me), "GET", AppScopes.Profile)]
     [InlineData(typeof(ApiAuthController), nameof(ApiAuthController.ChangePassword), "POST", null)]
+    [InlineData(typeof(ApiTwoFactorController), nameof(ApiTwoFactorController.BeginTotp), "POST", null)]
+    [InlineData(typeof(ApiTwoFactorController), nameof(ApiTwoFactorController.Get), "GET", null)]
     [InlineData(typeof(ApiAuthController), nameof(ApiAuthController.Logout), "POST", null)]
     [InlineData(typeof(OpsController), nameof(OpsController.CreateUser), "POST", null)]
     [InlineData(typeof(AccountMovesController), nameof(AccountMovesController.AddAlias), "POST", null)]

@@ -8,5 +8,14 @@ public sealed class AuthOptions
     public bool ExposePasswordResetTokenInResponse { get; set; }
     public int SessionDays { get; set; } = 7;
     public int PasswordResetMinutes { get; set; } = 30;
+
+    /// <summary>Sign-in attempts (passwords, codes, passkeys) allowed per client address per minute.</summary>
+    public int SignInAttemptsPerMinute { get; set; } = 10;
+
+    /// <summary>
+    /// Origins besides Federation:PublicBaseUrl's that passkeys may be used from, such as http://localhost:5173 for
+    /// the SPA's dev server. A passkey belongs to PublicBaseUrl's host (or the request's, when it's unset).
+    /// </summary>
+    public string[] PasskeyOrigins { get; set; } = [];
 }
 
