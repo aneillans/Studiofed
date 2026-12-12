@@ -164,7 +164,8 @@ internal static class InteractionKit
             boosts: BoostsFor(db, remote),
             relayFollows: relayFollows,
             relayParticipation: relayParticipation,
-            localBoosts: TestBoosts.For(db))
+            localBoosts: TestBoosts.For(db),
+            forwarded: new ForwardedActivities(remote ?? new StubRemoteActors(), NullLogger<ForwardedActivities>.Instance))
         {
             ControllerContext = Context()
         };

@@ -501,14 +501,14 @@ public sealed class RemotePostsTests
     }
 
     [Fact]
-    public async Task SharedInbox_RefusesAPostSignedBySomeoneElse()
+    public async Task SharedInbox_DoesntStoreAnUnconfirmedPostSignedBySomeoneElse()
     {
         var (db, posts) = New();
         Follow(db, true);
         var controller = SharedInbox(db, posts, Activity("Create", Carol, Note("1")).GetRawText());
         controller.HttpContext.SignedBy("https://evil.example/users/mallory");
 
-        Assert.IsType<UnauthorizedResult>(await controller.SharedInbox(CancellationToken.None));
+        Assert.IsType<AcceptedResult>(await controller.SharedInbox(CancellationToken.None));
         Assert.Empty(db.RemotePosts);
     }
 

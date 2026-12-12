@@ -9,7 +9,9 @@ public sealed class RelayController(
     PublicUrls urls,
     IInstanceActor instanceActor,
     InboxTrust inboxTrust,
-    IRelayFollows? relayFollows = null) : ControllerBase
+    IRelayFollows? relayFollows = null,
+    ForwardedActivities? forwarded = null,
+    ILogger<RelayController>? logger = null) : ControllerBase
 {
     [HttpGet("/actor")]
     public async Task<IActionResult> RelayActor(CancellationToken cancellationToken)
@@ -71,15 +73,43 @@ public sealed class RelayController(
         try
         {
             using var document = System.Text.Json.JsonDocument.Parse(body);
-            if (await inboxTrust.ClassifyAsync(HttpContext, document.RootElement, cancellationToken) is InboxSender.Mismatch or InboxSender.Relay)
+            var root = document.RootElement;
+            var sender = await inboxTrust.ClassifyAsync(HttpContext, root, cancellationToken);
+            var log = logger ?? (ILogger)Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+            if (sender is InboxSender.Mismatch or InboxSender.Relay)
             {
+                log.LogWarning("Refusing {Type} from {Actor} at /actor/inbox: {Reason}",
+                    InboundChecks.Text(root, "type"),
+                    InboxTrust.ActorOf(root),
+                    sender == InboxSender.Relay ? "a relay can't send these for someone else" : "it isn't signed");
                 return Unauthorized();
+            }
+
+            if (sender == InboxSender.Forwarded && forwarded is null)
+            {
+                log.LogWarning("Forwarded {Type} from {Actor} at /actor/inbox not applied: forwarding isn't set up",
+                    InboundChecks.Text(root, "type"), InboxTrust.ActorOf(root));
+            }
+
+            // Someone else's activity, forwarded: applied as the actor's own only once their server confirms it.
+            using var confirmed = sender == InboxSender.Forwarded && forwarded is not null
+                ? await forwarded.ConfirmAsync(root, HttpContext.Items[Middleware.SignatureVerificationMiddleware.SignedActorKey] as string, cancellationToken)
+                : null;
+            if (sender == InboxSender.Forwarded)
+            {
+                if (confirmed is null)
+                {
+                    return Accepted();
+                }
+
+                root = confirmed.RootElement;
+                body = root.GetRawText();
             }
 
             // A relay we subscribed to answering our Follow.
             if (relayFollows is not null)
             {
-                await relayFollows.HandleResponseAsync(document.RootElement, cancellationToken);
+                await relayFollows.HandleResponseAsync(root, cancellationToken);
             }
         }
         catch (System.Text.Json.JsonException)

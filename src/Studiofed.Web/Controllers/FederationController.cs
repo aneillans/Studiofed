@@ -29,6 +29,8 @@ public sealed class FederationController : ControllerBase
     private readonly AccountMoves? _moves;
     private readonly IRelayFollows? _relayFollows;
     private readonly IRelayParticipationStore? _relayParticipation;
+    private readonly ForwardedActivities? _forwarded;
+    private readonly ILogger<FederationController> _logger;
 
     public FederationController(
         IActivityPubService activityPubService,
@@ -48,8 +50,12 @@ public sealed class FederationController : ControllerBase
         AccountMoves? moves = null,
         IRelayFollows? relayFollows = null,
         IRelayParticipationStore? relayParticipation = null,
-        ILocalBoosts? localBoosts = null)
+        ILocalBoosts? localBoosts = null,
+        ForwardedActivities? forwarded = null,
+        ILogger<FederationController>? logger = null)
     {
+        _forwarded = forwarded;
+        _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<FederationController>.Instance;
         _localBoosts = localBoosts;
         _moves = moves;
         _relayFollows = relayFollows;
@@ -452,20 +458,35 @@ public sealed class FederationController : ControllerBase
             return BadRequest("Request body must be JSON.");
         }
 
-        var sender = await _inboxTrust.ClassifyAsync(HttpContext, document.RootElement, cancellationToken);
+        var root = document.RootElement;
+        var sender = await _inboxTrust.ClassifyAsync(HttpContext, root, cancellationToken);
         if (sender == InboxSender.Mismatch)
         {
-            return Unauthorized();
+            return RefuseUnsigned(root);
         }
 
-        var relayed = await IsRelayedAsync(document.RootElement, sender, cancellationToken);
-        await HandleRemotePostAsync(document.RootElement, relayed, cancellationToken);
+        // A forwarded activity is applied as its actor's own once their server confirms it.
+        using var confirmed = sender == InboxSender.Forwarded ? await ConfirmForwardedAsync(root, cancellationToken) : null;
+        if (sender == InboxSender.Forwarded)
+        {
+            if (confirmed is null)
+            {
+                return Accepted();
+            }
+
+            root = confirmed.RootElement;
+            body = root.GetRawText();
+            sender = InboxSender.Actor;
+        }
+
+        var relayed = await IsRelayedAsync(root, sender, cancellationToken);
+        await HandleRemotePostAsync(root, relayed, cancellationToken);
 
         // What a relay brings isn't trusted as written: posts, edits and deletions are checked with their own
         // servers (above), and nothing else it sends is acted on.
         if (!relayed)
         {
-            await HandleInteractionsAsync(document.RootElement, cancellationToken);
+            await HandleInteractionsAsync(root, cancellationToken);
 
             // A suspended account's inbox still takes deliveries for the instance (above), but follows and the like
             // for the account itself wait until it's back.
@@ -511,7 +532,21 @@ public sealed class FederationController : ControllerBase
         var sender = await _inboxTrust.ClassifyAsync(HttpContext, root, cancellationToken);
         if (sender == InboxSender.Mismatch)
         {
-            return Unauthorized();
+            return RefuseUnsigned(root);
+        }
+
+        // A forwarded activity is applied as its actor's own once their server confirms it.
+        using var confirmed = sender == InboxSender.Forwarded ? await ConfirmForwardedAsync(root, cancellationToken) : null;
+        if (sender == InboxSender.Forwarded)
+        {
+            if (confirmed is null)
+            {
+                return Accepted();
+            }
+
+            root = confirmed.RootElement;
+            body = root.GetRawText();
+            sender = InboxSender.Actor;
         }
 
         var relayed = await IsRelayedAsync(root, sender, cancellationToken);
@@ -548,6 +583,25 @@ public sealed class FederationController : ControllerBase
         }
 
         return Accepted();
+    }
+
+    private async Task<JsonDocument?> ConfirmForwardedAsync(JsonElement root, CancellationToken cancellationToken)
+    {
+        var signer = HttpContext.Items[Middleware.SignatureVerificationMiddleware.SignedActorKey] as string;
+        if (_forwarded is null)
+        {
+            _logger.LogWarning("Forwarded {Type} from {Actor}, signed by {Signer}, not applied: forwarding isn't set up",
+                InboundChecks.Text(root, "type"), InboxTrust.ActorOf(root), signer);
+            return null;
+        }
+
+        return await _forwarded.ConfirmAsync(root, signer, cancellationToken);
+    }
+
+    private UnauthorizedResult RefuseUnsigned(JsonElement root)
+    {
+        _logger.LogWarning("Refusing {Type} from {Actor} at {Path}: it isn't signed", InboundChecks.Text(root, "type"), InboxTrust.ActorOf(root), Request.Path);
+        return Unauthorized();
     }
 
     // Brought by a relay: someone else's activity under a relay's signature, or a relay's own Announce, which is how

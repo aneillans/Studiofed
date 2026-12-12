@@ -509,7 +509,7 @@ public sealed class LikesTests
     }
 
     [Fact]
-    public async Task Inbox_IgnoresLikesForwardedByARelay_AndRefusesOnesSignedBySomeoneElse()
+    public async Task Inbox_IgnoresLikesForwardedByARelay_AndUnconfirmedOnesSignedBySomeoneElse()
     {
         var (db, _) = New();
         var post = AddPost(db, AddUser(db, "alice"));
@@ -522,7 +522,8 @@ public sealed class LikesTests
 
         var forged = Inbox(db, LikeOf(Carol, PostUri(post)).GetRawText());
         forged.HttpContext.SignedBy(Dave);
-        Assert.IsType<UnauthorizedResult>(await forged.SharedInbox(CancellationToken.None));
+        // Forwarded, and Carol's server doesn't confirm it: accepted so it isn't retried, but not applied.
+        Assert.IsType<AcceptedResult>(await forged.SharedInbox(CancellationToken.None));
 
         Assert.Empty(db.LikeActivities);
     }
