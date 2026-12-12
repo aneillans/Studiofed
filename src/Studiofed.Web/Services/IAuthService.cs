@@ -31,7 +31,12 @@ public sealed record AuthUser(
     bool MarkSensitiveByDefault = false,
     string DefaultLicense = "all-rights-reserved",
     string? MovedToUri = null,
-    bool AutoPlayAnimations = false);
+    bool AutoPlayAnimations = false,
+    bool TwoFactorEnabled = false)
+{
+    /// <summary>An admin without two-factor sign-in: until it's set up, the account can do nothing else.</summary>
+    public bool TwoFactorRequired => IsAdmin && !TwoFactorEnabled;
+}
 
 /// <summary>The outcome of signing in. <paramref name="Code"/> says why a sign-up can't sign in yet (see <see cref="SignUpCodes"/>).</summary>
 public sealed record AuthResult(bool Success, string? Error, string? AccessToken, AuthUser? User, string? Code = null);
@@ -41,5 +46,8 @@ public static class SignUpCodes
     public const string EmailUnconfirmed = "email_unconfirmed";
     public const string PendingApproval = "pending_approval";
     public const string AwaitingInfo = "awaiting_info";
+
+    /// <summary>The password was right; a code or passkey must follow (see <see cref="TwoFactor"/>).</summary>
+    public const string TwoFactorRequired = "two_factor_required";
 }
 

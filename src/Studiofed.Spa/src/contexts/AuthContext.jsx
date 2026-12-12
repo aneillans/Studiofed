@@ -134,9 +134,13 @@ export function AuthProvider({ children }) {
     });
     const payload = await res.json();
     if (!res.ok) {
-      // code says why a sign-up can't sign in yet: email_unconfirmed, pending_approval or awaiting_info.
+      // code says why a sign-up can't sign in yet: email_unconfirmed, pending_approval or awaiting_info; or
+      // two_factor_required, with the challenge, methods and passkeyOptions for the second step.
       const error = new Error(payload.error || 'Login failed');
       error.code = payload.code;
+      if (payload.code === 'two_factor_required') {
+        error.secondFactor = { challenge: payload.challenge, methods: payload.methods || [], passkeyOptions: payload.passkeyOptions || null };
+      }
       throw error;
     }
     saveToken(payload.token);

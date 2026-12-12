@@ -65,6 +65,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<ModerationReport> ModerationReports => Set<ModerationReport>();
     public DbSet<RelaySubscription> RelaySubscriptions => Set<RelaySubscription>();
     public DbSet<UserSession> UserSessions => Set<UserSession>();
+    public DbSet<RecoveryCode> RecoveryCodes => Set<RecoveryCode>();
+    public DbSet<Passkey> Passkeys => Set<Passkey>();
+    public DbSet<AuthChallenge> AuthChallenges => Set<AuthChallenge>();
     public DbSet<OAuthApp> OAuthApps => Set<OAuthApp>();
     public DbSet<OAuthCode> OAuthCodes => Set<OAuthCode>();
     public DbSet<AppToken> AppTokens => Set<AppToken>();
@@ -183,6 +186,28 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.Property(x => x.Scopes).HasMaxLength(500);
             entity.HasOne(x => x.App).WithMany().HasForeignKey(x => x.AppId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<LocalUser>().WithMany().HasForeignKey(x => x.LocalUserId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<RecoveryCode>(entity =>
+        {
+            entity.HasQueryFilter(x => x.LocalUser != null);
+            entity.HasIndex(x => x.LocalUserId);
+            entity.HasOne(x => x.LocalUser).WithMany().HasForeignKey(x => x.LocalUserId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<Passkey>(entity =>
+        {
+            // A suspended or deleted account's passkeys don't sign anyone in.
+            entity.HasQueryFilter(x => x.LocalUser != null);
+            entity.HasIndex(x => x.CredentialId).IsUnique();
+            entity.HasIndex(x => x.LocalUserId);
+            entity.HasOne(x => x.LocalUser).WithMany().HasForeignKey(x => x.LocalUserId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AuthChallenge>(entity =>
+        {
+            entity.HasIndex(x => x.TokenHash).IsUnique();
+            entity.HasIndex(x => x.ExpiresUtc);
         });
 
         modelBuilder.Entity<UserSession>(entity =>

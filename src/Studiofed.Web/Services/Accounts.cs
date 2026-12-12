@@ -205,6 +205,8 @@ public sealed class Accounts(
         db.Invites.RemoveRange(await db.Invites.Where(x => x.CreatedById == userId).ToListAsync(cancellationToken));
         db.Albums.RemoveRange(await db.Albums.IgnoreQueryFilters().Where(x => x.OwnerId == userId).ToListAsync(cancellationToken));
         db.UserSessions.RemoveRange(await db.UserSessions.Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken));
+        db.Passkeys.RemoveRange(await db.Passkeys.IgnoreQueryFilters().Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken));
+        db.RecoveryCodes.RemoveRange(await db.RecoveryCodes.IgnoreQueryFilters().Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken));
         db.AppTokens.RemoveRange(await db.AppTokens.Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken));
         db.OAuthCodes.RemoveRange(await db.OAuthCodes.Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken));
         db.PasswordResetTokens.RemoveRange(await db.PasswordResetTokens.Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken));
@@ -216,6 +218,10 @@ public sealed class Accounts(
 
         user.IconUrl = null;
         user.ImageUrl = null;
+        user.TotpSecret = null;
+        user.TotpEnabledUtc = null;
+        user.TotpLastStep = null;
+        user.TwoFactorEnabled = false;
         user.PurgedUtc = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
         await RemotePosts.DropUnkeptAsync(db, [.. boosts.Select(x => x.RemotePostId)], cancellationToken);

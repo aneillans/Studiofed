@@ -2,15 +2,20 @@ using Studiofed.Web.Models;
 using Studiofed.Web.Middleware;
 using Studiofed.Web.Options;
 using Studiofed.Web.Services;
+using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
 
 namespace Studiofed.Web.Controllers;
 
 [ApiController]
 [Route("api/auth")]
-public sealed class ApiAuthController(IAuthService authService, Registrations registrations, IOptions<AuthOptions> authOptions) : ControllerBase
+public sealed class ApiAuthController(IAuthService authService, Registrations registrations, IOptions<AuthOptions> authOptions, TwoFactor twoFactor) : ControllerBase
 {
+    /// <summary>Caps sign-in attempts per client address (Auth:SignInAttemptsPerMinute).</summary>
+    public const string SignInRateLimitPolicy = "sign-in";
+
     /// <summary>How registration works here: the sign-up page reads it first.</summary>
     [HttpGet("registration")]
     public IActionResult Registration() => Ok(registrations.Info());
@@ -81,7 +86,14 @@ public sealed class ApiAuthController(IAuthService authService, Registrations re
         };
     }
 
+    /// <summary>
+    /// Signs in with a password. For an account with two-factor sign-in this answers 403 with code
+    /// <c>two_factor_required</c>, a <c>challenge</c>, the <c>methods</c> it can be answered with (totp, passkey,
+    /// recovery_code) and, when a passkey can, <c>passkeyOptions</c> for navigator.credentials.get; finish at
+    /// login/second-factor.
+    /// </summary>
     [HttpPost("login")]
+    [EnableRateLimiting(SignInRateLimitPolicy)]
     public async Task<IActionResult> Login([FromBody] LoginRequest requestBody, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(requestBody.UsernameOrEmail) || string.IsNullOrWhiteSpace(requestBody.Password))
@@ -90,6 +102,12 @@ public sealed class ApiAuthController(IAuthService authService, Registrations re
         }
 
         var result = await authService.LoginAsync(requestBody.UsernameOrEmail, requestBody.Password, cancellationToken);
+        if (result.Code == SignUpCodes.TwoFactorRequired)
+        {
+            var prompt = await twoFactor.BeginSecondFactorAsync(Request, result.User!.Id, cancellationToken);
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = result.Error, code = result.Code, prompt.Challenge, prompt.Methods, prompt.PasskeyOptions });
+        }
+
         if (!result.Success)
         {
             return result.Code is null
@@ -99,6 +117,35 @@ public sealed class ApiAuthController(IAuthService authService, Registrations re
 
         return Ok(new { token = result.AccessToken, user = result.User });
     }
+
+    /// <summary>
+    /// Finishes a password sign-in with the second factor: <c>code</c> (from the authenticator app, or a recovery code)
+    /// or <c>credential</c> (the passkey's answer to passkeyOptions, as PublicKeyCredential.toJSON() gives it).
+    /// </summary>
+    [HttpPost("login/second-factor")]
+    [EnableRateLimiting(SignInRateLimitPolicy)]
+    public async Task<IActionResult> SecondFactor([FromBody] SecondFactorRequest requestBody, CancellationToken cancellationToken)
+        => Session(await twoFactor.FinishSecondFactorAsync(Request, requestBody.Challenge, requestBody.Code, requestBody.Credential, cancellationToken));
+
+    /// <summary>Starts signing in with a passkey alone: a <c>challenge</c> and <c>options</c> for navigator.credentials.get.</summary>
+    [HttpPost("passkey/options")]
+    [EnableRateLimiting(SignInRateLimitPolicy)]
+    public async Task<IActionResult> PasskeyOptions(CancellationToken cancellationToken)
+    {
+        var start = await twoFactor.BeginPasskeySignInAsync(Request, cancellationToken);
+        return Ok(new { start.Challenge, options = start.PasskeyOptions });
+    }
+
+    /// <summary>Signs in with the passkey's answer to passkey/options.</summary>
+    [HttpPost("passkey")]
+    [EnableRateLimiting(SignInRateLimitPolicy)]
+    public async Task<IActionResult> PasskeySignIn([FromBody] PasskeySignInRequest requestBody, CancellationToken cancellationToken)
+        => requestBody.Credential is { } credential
+            ? Session(await twoFactor.FinishPasskeySignInAsync(Request, requestBody.Challenge, credential, cancellationToken))
+            : ValidationProblem("credential is required.");
+
+    private IActionResult Session(AuthResult result)
+        => result.Success ? Ok(new { token = result.AccessToken, user = result.User }) : Unauthorized(new { error = result.Error });
 
     /// <summary>Ends the current session. Always 204.</summary>
     [HttpPost("logout")]
@@ -178,6 +225,8 @@ public sealed record ChangePasswordRequest(string? CurrentPassword, string? NewP
 public sealed record ResendConfirmationRequest(string? Email);
 public sealed record ApplicationReplyRequest(string? Token, string? Text);
 public sealed record LoginRequest(string UsernameOrEmail, string Password);
+public sealed record SecondFactorRequest(string? Challenge, string? Code, JsonElement? Credential);
+public sealed record PasskeySignInRequest(string? Challenge, JsonElement? Credential);
 public sealed record ForgotPasswordRequest(string UsernameOrEmail);
 public sealed record ResetPasswordRequest(string Token, string NewPassword);
 

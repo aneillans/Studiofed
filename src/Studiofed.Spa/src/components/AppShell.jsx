@@ -2,6 +2,7 @@ import { NavLink } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { Avatar } from './Avatar';
 import { PolicyLinks } from './PolicyLinks';
+import { TwoFactorSettings } from './TwoFactorSettings';
 
 export function AppShell({ children }) {
   const { user } = useAuth();
@@ -85,7 +86,12 @@ export function AppShell({ children }) {
             This account has moved and is read-only. <NavLink to="/profile?tab=settings">Manage the move</NavLink>
           </div>
         )}
-        {children}
+        {/* An admin without two-factor sign-in can do nothing else until it's set up (the API refuses the rest). */}
+        {user?.twoFactorRequired ? (
+          <div className="page" style={{ maxWidth: '560px', margin: '0 auto', padding: '32px 16px' }}>
+            <TwoFactorSettings />
+          </div>
+        ) : children}
       </div>
 
        {/* Mobile tab bar */}
