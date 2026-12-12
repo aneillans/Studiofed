@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import {
   addPasskey,
+  answerStepUp,
+  beginStepUp,
   beginTotp,
   confirmTotp,
   disableTotp,
@@ -12,7 +14,8 @@ import {
 } from '../api/twoFactor';
 
 // Two-factor sign-in: an authenticator app, passkeys, and recovery codes for when both are lost.
-// Turning things off, and new recovery codes, ask for the password again.
+// Turning things off, new recovery codes and adding a passkey ask for the password again and, with two-factor on, a
+// code or passkey too, so a session left signed in somewhere can't change how the account signs in.
 export function TwoFactorSettings() {
   const { token, refreshUser } = useAuth();
   const [status, setStatus] = useState(null);
@@ -24,9 +27,11 @@ export function TwoFactorSettings() {
   // Recovery codes just made, shown once.
   const [codes, setCodes] = useState(null);
   const [passkeyName, setPasskeyName] = useState('');
-  // An action waiting for the password: { kind: 'disable-totp' | 'recovery-codes' | 'remove-passkey', id?, label }.
+  // An action waiting for confirmation: { kind: 'disable-totp' | 'recovery-codes' | 'remove-passkey' | 'add-passkey',
+  // id?, name?, label, prompt }, where prompt is the step-up challenge (its methods are empty with two-factor off).
   const [confirming, setConfirming] = useState(null);
   const [password, setPassword] = useState('');
+  const [stepCode, setStepCode] = useState('');
 
   const load = useCallback(async () => {
     try {
@@ -72,24 +77,44 @@ export function TwoFactorSettings() {
     });
   };
 
-  const createPasskey = e => {
-    e.preventDefault();
-    run(async () => {
-      const result = await addPasskey(token, passkeyName.trim() || 'Passkey');
-      setPasskeyName('');
-      if (result.recoveryCodes.length) setCodes(result.recoveryCodes);
-    });
+  // Opens the confirmation for an action, with a fresh step-up challenge.
+  const ask = action => run(async () => {
+    setPassword('');
+    setStepCode('');
+    setConfirming({ ...action, prompt: await beginStepUp(token) });
+  });
+
+  const closeConfirmation = () => {
+    setConfirming(null);
+    setPassword('');
+    setStepCode('');
   };
 
-  const confirmWithPassword = e => {
+  const createPasskey = e => {
     e.preventDefault();
-    const { kind, id } = confirming;
+    ask({ kind: 'add-passkey', name: passkeyName.trim() || 'Passkey', label: 'Add a passkey' });
+  };
+
+  const confirm = usePasskey => {
+    const { kind, id, name, prompt } = confirming;
     run(async () => {
-      if (kind === 'disable-totp') await disableTotp(token, password);
-      if (kind === 'remove-passkey') await removePasskey(token, id, password);
-      if (kind === 'recovery-codes') setCodes((await newRecoveryCodes(token, password)).recoveryCodes);
-      setConfirming(null);
-      setPassword('');
+      try {
+        const stepUp = await answerStepUp(prompt, { code: stepCode, usePasskey });
+        if (kind === 'disable-totp') await disableTotp(token, password, stepUp);
+        if (kind === 'remove-passkey') await removePasskey(token, id, password, stepUp);
+        if (kind === 'recovery-codes') setCodes((await newRecoveryCodes(token, password, stepUp)).recoveryCodes);
+        if (kind === 'add-passkey') {
+          const result = await addPasskey(token, name, password, stepUp);
+          setPasskeyName('');
+          if (result.recoveryCodes.length) setCodes(result.recoveryCodes);
+        }
+        closeConfirmation();
+      } catch (err) {
+        // A used or spent challenge can't be answered again: the next try gets a new one.
+        setConfirming(current => current && { ...current, prompt: null });
+        beginStepUp(token).then(fresh => setConfirming(current => current && { ...current, prompt: fresh })).catch(() => {});
+        throw err;
+      }
     });
   };
 
@@ -126,7 +151,7 @@ export function TwoFactorSettings() {
       {/* Authenticator app */}
       <strong>Authenticator app</strong>
       {status.totpEnabled && (
-        <button className="btn" type="button" disabled={busy} onClick={() => setConfirming({ kind: 'disable-totp', label: 'Turn off the authenticator app' })}>
+        <button className="btn" type="button" disabled={busy} onClick={() => ask({ kind: 'disable-totp', label: 'Turn off the authenticator app' })}>
           Turn off
         </button>
       )}
@@ -160,7 +185,7 @@ export function TwoFactorSettings() {
                   {passkey.lastUsedUtc && <>{' · last used '}{new Date(passkey.lastUsedUtc).toLocaleDateString()}</>}
                 </span>
               </span>
-              <button className="btn" type="button" disabled={busy} onClick={() => setConfirming({ kind: 'remove-passkey', id: passkey.id, label: `Remove ${passkey.name}` })}>
+              <button className="btn" type="button" disabled={busy} onClick={() => ask({ kind: 'remove-passkey', id: passkey.id, label: `Remove ${passkey.name}` })}>
                 Remove
               </button>
             </li>
@@ -184,23 +209,57 @@ export function TwoFactorSettings() {
         <>
           <strong>Recovery codes</strong>
           <p className="muted" style={{ margin: 0 }}>{status.recoveryCodesLeft} left.</p>
-          <button className="btn" type="button" disabled={busy} onClick={() => setConfirming({ kind: 'recovery-codes', label: 'Make new recovery codes' })}>
+          <button className="btn" type="button" disabled={busy} onClick={() => ask({ kind: 'recovery-codes', label: 'Make new recovery codes' })}>
             Make new codes
           </button>
         </>
       )}
 
       {confirming && (
-        <form className="stack stack--md" onSubmit={confirmWithPassword}>
-          <span>{confirming.label}: enter your password.</span>
-          <div className="field">
-            <label htmlFor="two-factor-password">Password</label>
-            <input id="two-factor-password" className="input" type="password" autoComplete="current-password" required value={password} onChange={e => setPassword(e.target.value)} />
-          </div>
-          <button className="btn" type="submit" disabled={busy}>Confirm</button>
-          <button className="btn" type="button" disabled={busy} onClick={() => { setConfirming(null); setPassword(''); }}>Cancel</button>
-        </form>
+        <ConfirmForm
+          confirming={confirming}
+          busy={busy}
+          password={password}
+          setPassword={setPassword}
+          stepCode={stepCode}
+          setStepCode={setStepCode}
+          onConfirm={confirm}
+          onCancel={closeConfirmation}
+        />
       )}
     </div>
+  );
+}
+
+// The password, and with two-factor on a code (app or recovery) or a passkey, before a change to how the account signs in.
+function ConfirmForm({ confirming, busy, password, setPassword, stepCode, setStepCode, onConfirm, onCancel }) {
+  const methods = confirming.prompt?.methods || [];
+  const needsFactor = methods.length > 0;
+  const hasApp = methods.includes('totp');
+  const canUsePasskey = methods.includes('passkey') && confirming.prompt?.passkeyOptions && passkeysSupported();
+  const ready = Boolean(confirming.prompt);
+
+  return (
+    <form className="stack stack--md" onSubmit={e => { e.preventDefault(); onConfirm(false); }}>
+      <span>
+        {confirming.label}: enter your password
+        {needsFactor ? (canUsePasskey ? ', then a code or your passkey.' : ', then a code.') : '.'}
+      </span>
+      <div className="field">
+        <label htmlFor="two-factor-password">Password</label>
+        <input id="two-factor-password" className="input" type="password" autoComplete="current-password" required value={password} onChange={e => setPassword(e.target.value)} />
+      </div>
+      {needsFactor && (
+        <div className="field">
+          <label htmlFor="two-factor-step-code">{hasApp ? 'Code from your authenticator app, or a recovery code' : 'Recovery code'}</label>
+          <input id="two-factor-step-code" className="input" inputMode={hasApp ? 'numeric' : 'text'} autoComplete="one-time-code" value={stepCode} onChange={e => setStepCode(e.target.value)} />
+        </div>
+      )}
+      <button className="btn" type="submit" disabled={busy || !ready || (needsFactor && !stepCode.trim())}>Confirm</button>
+      {canUsePasskey && (
+        <button className="btn" type="button" disabled={busy || !ready || !password} onClick={() => onConfirm(true)}>Confirm with a passkey</button>
+      )}
+      <button className="btn" type="button" disabled={busy} onClick={onCancel}>Cancel</button>
+    </form>
   );
 }

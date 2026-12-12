@@ -207,6 +207,12 @@ public sealed class AdminControllerTests
 
     private sealed class FakeFollowRequestRepository : IFollowRequestRepository
     {
+        public Task<IReadOnlyList<FollowRequest>> ListApprovedPageAsync(Guid localUserId, int skip, int take, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<FollowRequest>>([]);
+
+        public Task<int> CountApprovedForUserAsync(Guid localUserId, CancellationToken cancellationToken = default)
+            => Task.FromResult(0);
+
         public FollowRequest? Rejected { get; set; }
 
         public Task<FollowRequest> UpsertPendingAsync(FollowRequest request, CancellationToken cancellationToken = default)

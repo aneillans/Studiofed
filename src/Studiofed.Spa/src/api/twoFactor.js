@@ -23,15 +23,32 @@ async function call(token, path, body) {
 export const getTwoFactor = token => call(token, '/auth/two-factor');
 export const beginTotp = token => call(token, '/auth/two-factor/totp', {});
 export const confirmTotp = (token, code) => call(token, '/auth/two-factor/totp/confirm', { code });
-export const disableTotp = (token, password) => call(token, '/auth/two-factor/totp/disable', { password });
-export const newRecoveryCodes = (token, password) => call(token, '/auth/two-factor/recovery-codes', { password });
-export const removePasskey = (token, id, password) => call(token, `/auth/two-factor/passkeys/${id}/delete`, { password });
+// Changing two-factor settings needs the password and, with two-factor on, a second factor again (stepUp below).
+export const disableTotp = (token, password, stepUp) => call(token, '/auth/two-factor/totp/disable', { password, stepUp });
+export const newRecoveryCodes = (token, password, stepUp) => call(token, '/auth/two-factor/recovery-codes', { password, stepUp });
+export const removePasskey = (token, id, password, stepUp) => call(token, `/auth/two-factor/passkeys/${id}/delete`, { password, stepUp });
 
-// Registers a passkey on this device: the server's options, the browser's prompt, then the server keeps the key.
-export async function addPasskey(token, name) {
+// A step-up prompt for the signed-in account: { challenge, methods, passkeyOptions }. methods is empty when
+// two-factor is off, and then the password alone is asked for.
+export const beginStepUp = token => call(token, '/auth/two-factor/step-up', {});
+
+// Answers a step-up prompt with a code (app or recovery) or, with usePasskey, this device's passkey. Undefined when the
+// prompt needs no answer.
+export async function answerStepUp(prompt, { code, usePasskey }) {
+  if (!prompt?.methods?.length) return undefined;
+  if (usePasskey) {
+    const credential = await navigator.credentials.get({ publicKey: requestOptions(prompt.passkeyOptions) });
+    return { challenge: prompt.challenge, credential: credentialJson(credential) };
+  }
+  return { challenge: prompt.challenge, code };
+}
+
+// Registers a passkey on this device: the server's options, the browser's prompt, then the server keeps the key. A
+// passkey signs in by itself, so the password (and stepUp, with two-factor on) go with it.
+export async function addPasskey(token, name, password, stepUp) {
   const { challenge, options } = await call(token, '/auth/two-factor/passkeys/options', {});
   const credential = await navigator.credentials.create({ publicKey: creationOptions(options) });
-  return call(token, '/auth/two-factor/passkeys', { challenge, name, credential: credentialJson(credential) });
+  return call(token, '/auth/two-factor/passkeys', { challenge, name, credential: credentialJson(credential), password, stepUp });
 }
 
 // Finishes a password sign-in with a code (app or recovery) or the passkey for the challenge's options.

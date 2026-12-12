@@ -69,8 +69,10 @@ public sealed class ActivityPubSignatureService : IActivityPubSignatureService
                 .Select(n => n.ToLowerInvariant())
                 .ToList();
 
-            // A signature that doesn't cover the request line, or the body digest for a POST, proves little.
-            if (!names.Contains("(request-target)") || (method.Equals("POST", StringComparison.OrdinalIgnoreCase) && !names.Contains("digest")))
+            // A signature that doesn't cover the request line, or the body digest for a POST, proves little. One that
+            // doesn't cover the date can be replayed forever under a fresh Date header, so that's required too.
+            if (!names.Contains("(request-target)") || !names.Contains("date")
+                || (method.Equals("POST", StringComparison.OrdinalIgnoreCase) && !names.Contains("digest")))
             {
                 return false;
             }

@@ -16,107 +16,83 @@ public sealed class SignatureVerificationMiddleware(
     /// <summary>HttpContext.Items key holding the verified signer's actor id.</summary>
     public const string SignedActorKey = "studiofed:signed-actor";
 
+    /// <summary>The largest inbox delivery read. Activities are small; Mastodon caps them near this too.</summary>
+    public const int MaxBodyBytes = 1_048_576;
+
     private static readonly TimeSpan MaxClockSkew = TimeSpan.FromMinutes(5);
 
     public async Task InvokeAsync(HttpContext context, IRemoteActors remoteActors, Microsoft.Extensions.Options.IOptions<Options.FederationOptions> federationOptions)
     {
-        if (!federationOptions.Value.VerifyInboundSignatures)
+        if (!federationOptions.Value.VerifyInboundSignatures
+            || context.Request.Method != HttpMethods.Post
+            || !IsInboxPath(context.Request.Path))
         {
             await next(context);
             return;
         }
 
-        // Only verify POST requests to inbox endpoints
-        if (context.Request.Method != HttpMethods.Post || !context.Request.Path.Value?.Contains("/inbox", StringComparison.OrdinalIgnoreCase) == true)
+        // Everything that can be checked without the body is, so a request that will be refused is never read.
+        if (!context.Request.Headers.TryGetValue("Signature", out var signatureHeader))
         {
-            await next(context);
+            await RejectAsync(context, 401, "Missing required Signature header");
             return;
         }
 
-        // Read body for digest verification (note: body can only be read once)
+        if (!context.Request.Headers.TryGetValue("Digest", out var digestHeader))
+        {
+            await RejectAsync(context, 401, "Missing required Digest header");
+            return;
+        }
+
+        if (!context.Request.Headers.TryGetValue("Date", out var dateHeader))
+        {
+            await RejectAsync(context, 401, "Missing required Date header");
+            return;
+        }
+
+        if (!DateTimeOffset.TryParse(dateHeader.ToString(), out var parsedDate))
+        {
+            await RejectAsync(context, 401, "Invalid Date header format");
+            return;
+        }
+
+        var nowUtc = DateTimeOffset.UtcNow;
+        if (parsedDate < nowUtc - MaxClockSkew || parsedDate > nowUtc + MaxClockSkew)
+        {
+            logger.LogWarning("Rejecting inbox request: Date header outside allowed clock skew window. Date={Date}", parsedDate);
+            await RejectAsync(context, 401, "Date header outside allowed clock skew window");
+            return;
+        }
+
+        var parsedSignature = signatureService.ParseSignatureHeader(signatureHeader.ToString());
+        if (!parsedSignature.TryGetValue("keyId", out var keyId) || string.IsNullOrWhiteSpace(keyId))
+        {
+            await RejectAsync(context, 401, "Invalid Signature header: keyId missing");
+            return;
+        }
+
+        if (context.Request.ContentLength > MaxBodyBytes)
+        {
+            await RejectAsync(context, 413, "Activity too large");
+            return;
+        }
+
         var originalBodyStream = context.Request.Body;
-        var memoryStream = new MemoryStream();
-
         try
         {
-            await context.Request.Body.CopyToAsync(memoryStream);
-            memoryStream.Position = 0;
-
-            var body = await new StreamReader(memoryStream).ReadToEndAsync();
-            memoryStream.Position = 0;
-            context.Request.Body = memoryStream;
-
-            // Check for required headers
-            if (!context.Request.Headers.TryGetValue("Signature", out var signatureHeader))
+            // A missing or wrong Content-Length doesn't get past the cap.
+            var body = await ReadAtMostAsync(originalBodyStream, MaxBodyBytes, context.RequestAborted);
+            if (body is null)
             {
-                logger.LogWarning("Rejecting inbox request: missing Signature header");
-                context.Response.StatusCode = 401;
-                await context.Response.WriteAsync("Missing required Signature header");
+                await RejectAsync(context, 413, "Activity too large");
                 return;
             }
 
-            if (!context.Request.Headers.TryGetValue("Digest", out var digestHeader))
-            {
-                logger.LogWarning("Rejecting inbox request: missing Digest header");
-                context.Response.StatusCode = 401;
-                await context.Response.WriteAsync("Missing required Digest header");
-                return;
-            }
+            context.Request.Body = new MemoryStream(body, writable: false);
 
-            if (!context.Request.Headers.TryGetValue("Date", out var dateHeader))
+            if (!DigestMatches(digestHeader.ToString(), body))
             {
-                logger.LogWarning("Rejecting inbox request: missing Date header");
-                context.Response.StatusCode = 401;
-                await context.Response.WriteAsync("Missing required Date header");
-                return;
-            }
-
-            if (!DateTimeOffset.TryParse(dateHeader.ToString(), out var parsedDate))
-            {
-                logger.LogWarning("Rejecting inbox request: invalid Date header format");
-                context.Response.StatusCode = 401;
-                await context.Response.WriteAsync("Invalid Date header format");
-                return;
-            }
-
-            var nowUtc = DateTimeOffset.UtcNow;
-            if (parsedDate < nowUtc - MaxClockSkew || parsedDate > nowUtc + MaxClockSkew)
-            {
-                logger.LogWarning("Rejecting inbox request: Date header outside allowed clock skew window. Date={Date}", parsedDate);
-                context.Response.StatusCode = 401;
-                await context.Response.WriteAsync("Date header outside allowed clock skew window");
-                return;
-            }
-
-            var suppliedDigest = digestHeader.ToString();
-            var calculatedDigest = signatureService.CalculateDigest(body);
-            if (!FixedTimeEquals(suppliedDigest, calculatedDigest))
-            {
-                logger.LogWarning("Rejecting inbox request: digest mismatch");
-                context.Response.StatusCode = 401;
-                await context.Response.WriteAsync("Digest mismatch");
-                return;
-            }
-
-            var parsedSignature = signatureService.ParseSignatureHeader(signatureHeader.ToString());
-            if (!parsedSignature.TryGetValue("keyId", out var keyId) || string.IsNullOrWhiteSpace(keyId))
-            {
-                logger.LogWarning("Rejecting inbox request: missing keyId in Signature header");
-                context.Response.StatusCode = 401;
-                await context.Response.WriteAsync("Invalid Signature header: keyId missing");
-                return;
-            }
-
-            replayProtectionService.Cleanup(nowUtc);
-            var replayKey = BuildReplayKey(keyId, signatureHeader.ToString(), suppliedDigest, dateHeader.ToString());
-            if (!replayProtectionService.TryRegister(replayKey, nowUtc.Add(MaxClockSkew)))
-            {
-                logger.LogWarning("Replay signature detected and rejected. KeyId={KeyId} Path={Path} RemoteIp={RemoteIp}",
-                    keyId,
-                    context.Request.Path,
-                    context.Connection.RemoteIpAddress?.ToString() ?? "unknown");
-                context.Response.StatusCode = 401;
-                await context.Response.WriteAsync("Replay detected");
+                await RejectAsync(context, 401, "Digest mismatch");
                 return;
             }
 
@@ -132,8 +108,20 @@ public sealed class SignatureVerificationMiddleware(
             if (!signatureValid)
             {
                 logger.LogWarning("Rejecting inbox request: signature verification failed for keyId {KeyId}", keyId);
-                context.Response.StatusCode = 401;
-                await context.Response.WriteAsync("Invalid HTTP signature");
+                await RejectAsync(context, 401, "Invalid HTTP signature");
+                return;
+            }
+
+            // Only a verified request is recorded, so one that failed (a stale key, a transient fetch error) can be
+            // retried by its sender. It's remembered until its Date leaves the window: until then it would be accepted.
+            var replayKey = BuildReplayKey(keyId, signatureHeader.ToString(), digestHeader.ToString(), dateHeader.ToString());
+            if (!await replayProtectionService.TryRegisterAsync(replayKey, parsedDate + MaxClockSkew + TimeSpan.FromSeconds(30), context.RequestAborted))
+            {
+                logger.LogWarning("Replay signature detected and rejected. KeyId={KeyId} Path={Path} RemoteIp={RemoteIp}",
+                    keyId,
+                    context.Request.Path,
+                    context.Connection.RemoteIpAddress?.ToString() ?? "unknown");
+                await RejectAsync(context, 401, "Replay detected");
                 return;
             }
 
@@ -148,6 +136,50 @@ public sealed class SignatureVerificationMiddleware(
         }
     }
 
+    /// <summary>
+    /// The inboxes FederationController and RelayController serve: /users/{name}/inbox, the shared /users/inbox,
+    /// Pixelfed's /f/inbox and the instance actor's /actor/inbox.
+    /// </summary>
+    public static bool IsInboxPath(PathString path)
+    {
+        var segments = (path.Value ?? string.Empty).Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return segments switch
+        {
+            [var users, _, var inbox] => Is(users, "users") && Is(inbox, "inbox"),
+            [var first, var inbox] => Is(inbox, "inbox") && (Is(first, "users") || Is(first, "f") || Is(first, "actor")),
+            _ => false
+        };
+
+        static bool Is(string segment, string name) => string.Equals(segment, name, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Whether the Digest header has a SHA-256 of exactly these bytes. Other algorithms listed alongside are ignored;
+    /// one of them alone doesn't pass.
+    /// </summary>
+    public static bool DigestMatches(string digestHeader, byte[] body)
+    {
+        var expected = Encoding.ASCII.GetBytes(Convert.ToBase64String(SHA256.HashData(body)));
+        foreach (var part in digestHeader.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var at = part.IndexOf('=');
+            if (at > 0 && string.Equals(part[..at], "SHA-256", StringComparison.OrdinalIgnoreCase)
+                && CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(part[(at + 1)..]), expected))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private async Task RejectAsync(HttpContext context, int status, string message)
+    {
+        logger.LogWarning("Rejecting inbox request: {Reason}", message);
+        context.Response.StatusCode = status;
+        await context.Response.WriteAsync(message);
+    }
+
     private bool Verify(HttpContext context, string publicKeyPem, string signatureHeader)
         => signatureService.VerifySignedHeaders(
             publicKeyPem,
@@ -158,18 +190,28 @@ public sealed class SignatureVerificationMiddleware(
                 : context.Request.Headers.TryGetValue(name, out var value) ? value.ToString() : null,
             signatureHeader);
 
-    private static bool FixedTimeEquals(string left, string right)
+    // Null when the body is longer than the limit.
+    private static async Task<byte[]?> ReadAtMostAsync(Stream body, int limit, CancellationToken cancellationToken)
     {
-        var leftBytes = Encoding.UTF8.GetBytes(left);
-        var rightBytes = Encoding.UTF8.GetBytes(right);
-        return CryptographicOperations.FixedTimeEquals(leftBytes, rightBytes);
+        using var buffer = new MemoryStream();
+        var chunk = new byte[16 * 1024];
+        int read;
+        while ((read = await body.ReadAsync(chunk, cancellationToken)) > 0)
+        {
+            if (buffer.Length + read > limit)
+            {
+                return null;
+            }
+
+            buffer.Write(chunk, 0, read);
+        }
+
+        return buffer.ToArray();
     }
 
     private static string BuildReplayKey(string keyId, string signatureHeader, string digest, string date)
     {
-        using var sha = SHA256.Create();
         var payload = $"{keyId}|{signatureHeader}|{digest}|{date}";
-        return Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes(payload)));
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
     }
 }
-

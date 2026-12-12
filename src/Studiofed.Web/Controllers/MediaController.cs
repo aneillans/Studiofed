@@ -29,14 +29,7 @@ public sealed class MediaController(
 
     // Only raster formats are served inline. Anything else (including SVG and HTML) is forced to download
     // so uploaded content can never execute in the application origin.
-    private static readonly HashSet<string> InlineContentTypes = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "image/jpeg",
-        "image/png",
-        "image/gif",
-        "image/webp",
-        "image/avif"
-    };
+    private static readonly IReadOnlySet<string> InlineContentTypes = ImageFormats.Web;
 
     /// <summary>
     /// Streams a post's first image. With <paramref name="w"/>, serves a WebP rendition at the next supported width

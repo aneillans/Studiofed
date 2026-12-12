@@ -3,13 +3,14 @@ services:
     image: ghcr.io/aneillans/studiofed-api:${STUDIOFED_VERSION:?Set STUDIOFED_VERSION to a release tag, such as v1.5.0 (release.env in the release zip sets it)}
     environment:
       ASPNETCORE_ENVIRONMENT: Production
-      ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=studiofed;Username=studiofed;Password=${POSTGRES_PASSWORD:-studiofed}
+      ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=studiofed;Username=studiofed;Password=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD (see .env.example)}
       S3__Endpoint: rustfs:9000
-      S3__AccessKey: ${RUSTFS_ACCESS_KEY:-studiofed}
-      S3__SecretKey: ${RUSTFS_SECRET_KEY:-studiofed-secret}
+      S3__AccessKey: ${RUSTFS_ACCESS_KEY:?Set RUSTFS_ACCESS_KEY (see .env.example)}
+      S3__SecretKey: ${RUSTFS_SECRET_KEY:?Set RUSTFS_SECRET_KEY (see .env.example)}
       S3__Bucket: images
       S3__UseSsl: "false"
-      Ops__ApiToken: ${ADMIN_API_TOKEN:-change-me}
+      # X-Ops-Token for the ops API: 32+ random characters. Left empty, admins use their own sign-in.
+      Ops__ApiToken: ${ADMIN_API_TOKEN:-}
       # Open, Approval or Closed (the default, as Mastodon). Invites: Everyone, Admins or Off.
       Registration__Mode: ${REGISTRATION_MODE:-Closed}
       Registration__Invites: ${REGISTRATION_INVITES:-Everyone}
@@ -20,6 +21,9 @@ services:
       Auth__ExposePasswordResetTokenInResponse: "false"
       Federation__DefaultAdminUsername: admin
       Federation__PublicBaseUrl: ${STUDIOFED_PUBLIC_URL:-}
+      # Rate limits key on the client address in X-Forwarded-For, believing only proxies on private addresses
+      # (Network__TrustedProxies__0, __1 … to change). Set STUDIOFED_TRUST_CLOUDFLARE=true behind Cloudflare.
+      Network__TrustCloudflare: ${STUDIOFED_TRUST_CLOUDFLARE:-false}
       Federation__SignedFetch: ${STUDIOFED_SIGNED_FETCH:-true}
       Posts__MaxImagesPerPost: ${STUDIOFED_MAX_IMAGES_PER_POST:-10}
       Federation__VerifyInboundSignatures: ${STUDIOFED_VERIFY_SIGNATURES:-true}
@@ -75,7 +79,7 @@ services:
     environment:
       POSTGRES_DB: studiofed
       POSTGRES_USER: studiofed
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-studiofed}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD (see .env.example)}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -88,8 +92,8 @@ services:
     image: docker.io/rustfs/rustfs:latest
     command: server /data
     environment:
-      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-studiofed}
-      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-studiofed-secret}
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?Set RUSTFS_ACCESS_KEY (see .env.example)}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?Set RUSTFS_SECRET_KEY (see .env.example)}
       RUSTFS_CONSOLE_ENABLE: "true"
     volumes:
       - rustfs_data:/data

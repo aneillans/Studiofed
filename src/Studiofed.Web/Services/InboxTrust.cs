@@ -46,7 +46,8 @@ public sealed class InboxTrust(AppDbContext db, IOptions<FederationOptions> opti
             return InboxSender.Actor;
         }
 
-        return await db.RelaySubscriptions.AnyAsync(x => x.RelayActorId == signer, cancellationToken)
+        // Only a relay that accepted our subscription may forward others' activities.
+        return await db.RelaySubscriptions.AnyAsync(x => x.RelayActorId == signer && x.Approved, cancellationToken)
             ? InboxSender.Relay
             : InboxSender.Mismatch;
     }

@@ -6,7 +6,9 @@ namespace Studiofed.Web.Controllers;
 
 /// <summary>
 /// The signed-in account's two-factor sign-in: an authenticator app, passkeys and recovery codes. Sessions only:
-/// apps can't reach it. Turning a factor off, or making new recovery codes, needs the password again.
+/// apps can't reach it. Turning a factor off, making new recovery codes and adding a passkey need the password again
+/// and, with two-factor on, <c>stepUp</c>: the <c>challenge</c> from step-up, answered with a <c>code</c> (app or
+/// recovery) or a passkey's <c>credential</c>.
 /// </summary>
 [ApiController]
 [Route("api/auth/two-factor")]
@@ -30,7 +32,26 @@ public sealed class ApiTwoFactorController(IAuthService authService, TwoFactor t
             : Conflict(new { error = "An authenticator app is already set up. Turn it off first." });
     }
 
-    /// <summary>Turns the app on with a code from it. Answers <c>recoveryCodes</c>, shown this once (empty if the account already has some).</summary>
+    /// <summary>
+    /// Starts proving a second factor before a change: a <c>challenge</c>, the <c>methods</c> that can answer it and,
+    /// when a passkey can, <c>passkeyOptions</c> for navigator.credentials.get. With two-factor off, methods is empty.
+    /// </summary>
+    [HttpPost("step-up")]
+    public async Task<IActionResult> StepUp(CancellationToken cancellationToken)
+    {
+        if (await ViewerAsync(cancellationToken) is not { } viewer)
+        {
+            return Unauthorized();
+        }
+
+        var start = await twoFactor.BeginStepUpAsync(Request, viewer.Id, cancellationToken);
+        return Ok(new { start.Challenge, start.Methods, start.PasskeyOptions });
+    }
+
+    /// <summary>
+    /// Turns the app on with a code from it. Answers <c>recoveryCodes</c>, shown this once (empty if the account already
+    /// has some). Turning two-factor on signs out the account's other sessions.
+    /// </summary>
     [HttpPost("totp/confirm")]
     public async Task<IActionResult> ConfirmTotp([FromBody] TotpCodeRequest body, CancellationToken cancellationToken)
     {
@@ -39,34 +60,33 @@ public sealed class ApiTwoFactorController(IAuthService authService, TwoFactor t
             return Unauthorized();
         }
 
-        return await twoFactor.ConfirmTotpAsync(viewer.Id, body.Code, cancellationToken) is { } codes
+        return await twoFactor.ConfirmTotpAsync(viewer.Id, body.Code, Request.Headers.Authorization.ToString(), cancellationToken) is { } codes
             ? Ok(new { recoveryCodes = codes })
             : BadRequest(new { error = "That code didn't match. Check the time on your device and try again." });
     }
 
     [HttpPost("totp/disable")]
-    public async Task<IActionResult> DisableTotp([FromBody] PasswordRequest body, CancellationToken cancellationToken)
+    public async Task<IActionResult> DisableTotp([FromBody] ConfirmRequest body, CancellationToken cancellationToken)
     {
         if (await ViewerAsync(cancellationToken) is not { } viewer)
         {
             return Unauthorized();
         }
 
-        return await twoFactor.DisableTotpAsync(viewer.Id, body.Password, cancellationToken) is { } error ? BadRequest(new { error }) : NoContent();
+        return await twoFactor.DisableTotpAsync(Request, viewer.Id, body.Password, body.StepUp, cancellationToken) is { } error ? BadRequest(new { error }) : NoContent();
     }
 
     /// <summary>Replaces the recovery codes; the old ones stop working.</summary>
     [HttpPost("recovery-codes")]
-    public async Task<IActionResult> NewRecoveryCodes([FromBody] PasswordRequest body, CancellationToken cancellationToken)
+    public async Task<IActionResult> NewRecoveryCodes([FromBody] ConfirmRequest body, CancellationToken cancellationToken)
     {
         if (await ViewerAsync(cancellationToken) is not { } viewer)
         {
             return Unauthorized();
         }
 
-        return await twoFactor.NewRecoveryCodesAsync(viewer.Id, body.Password, cancellationToken) is { } codes
-            ? Ok(new { recoveryCodes = codes })
-            : BadRequest(new { error = "The password is wrong, or two-factor sign-in is off." });
+        var (codes, error) = await twoFactor.NewRecoveryCodesAsync(Request, viewer.Id, body.Password, body.StepUp, cancellationToken);
+        return codes is not null ? Ok(new { recoveryCodes = codes }) : BadRequest(new { error });
     }
 
     /// <summary>Starts registering a passkey: a <c>challenge</c> and <c>options</c> for navigator.credentials.create.</summary>
@@ -82,7 +102,10 @@ public sealed class ApiTwoFactorController(IAuthService authService, TwoFactor t
         return Ok(new { start.Challenge, options = start.PasskeyOptions });
     }
 
-    /// <summary>Keeps the passkey the browser made (<c>credential</c>, as PublicKeyCredential.toJSON() gives it) under <c>name</c>.</summary>
+    /// <summary>
+    /// Keeps the passkey the browser made (<c>credential</c>, as PublicKeyCredential.toJSON() gives it) under <c>name</c>.
+    /// A passkey signs in by itself, so this needs <c>password</c>, and <c>stepUp</c> when two-factor is already on.
+    /// </summary>
     [HttpPost("passkeys")]
     public async Task<IActionResult> AddPasskey([FromBody] AddPasskeyRequest body, CancellationToken cancellationToken)
     {
@@ -96,21 +119,22 @@ public sealed class ApiTwoFactorController(IAuthService authService, TwoFactor t
             return ValidationProblem("credential is required.");
         }
 
-        var (passkey, codes, error) = await twoFactor.FinishPasskeyRegistrationAsync(Request, viewer.Id, body.Challenge, body.Name, credential, cancellationToken);
+        var (passkey, codes, error) = await twoFactor.FinishPasskeyRegistrationAsync(
+            Request, viewer.Id, body.Challenge, body.Name, credential, body.Password, body.StepUp, Request.Headers.Authorization.ToString(), cancellationToken);
         return passkey is null
             ? BadRequest(new { error })
             : Ok(new { passkey = new { passkey.Id, passkey.Name, passkey.CreatedUtc, passkey.LastUsedUtc }, recoveryCodes = codes });
     }
 
     [HttpPost("passkeys/{id:guid}/delete")]
-    public async Task<IActionResult> RemovePasskey(Guid id, [FromBody] PasswordRequest body, CancellationToken cancellationToken)
+    public async Task<IActionResult> RemovePasskey(Guid id, [FromBody] ConfirmRequest body, CancellationToken cancellationToken)
     {
         if (await ViewerAsync(cancellationToken) is not { } viewer)
         {
             return Unauthorized();
         }
 
-        return await twoFactor.RemovePasskeyAsync(viewer.Id, id, body.Password, cancellationToken) is { } error ? BadRequest(new { error }) : NoContent();
+        return await twoFactor.RemovePasskeyAsync(Request, viewer.Id, id, body.Password, body.StepUp, cancellationToken) is { } error ? BadRequest(new { error }) : NoContent();
     }
 
     private Task<AuthUser?> ViewerAsync(CancellationToken cancellationToken)
@@ -127,5 +151,6 @@ public sealed class ApiTwoFactorController(IAuthService authService, TwoFactor t
 }
 
 public sealed record TotpCodeRequest(string? Code);
-public sealed record PasswordRequest(string? Password);
-public sealed record AddPasskeyRequest(string? Challenge, string? Name, JsonElement? Credential);
+/// <summary>The password, and <c>stepUp</c> (see step-up) when two-factor is on.</summary>
+public sealed record ConfirmRequest(string? Password, StepUp? StepUp = null);
+public sealed record AddPasskeyRequest(string? Challenge, string? Name, JsonElement? Credential, string? Password = null, StepUp? StepUp = null);

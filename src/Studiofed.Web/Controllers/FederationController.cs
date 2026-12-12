@@ -328,20 +328,28 @@ public sealed class FederationController : ControllerBase
         };
     }
 
+    /// <summary>Highest collection page served: deeper pages would only make the database skip rows for nothing.</summary>
+    public const int MaxCollectionPage = 100_000;
+
     [HttpGet("/users/{username}/followers")]
     public async Task<IActionResult> Followers(string username, [FromQuery] int limit = 200, [FromQuery] int? page = null, CancellationToken cancellationToken = default)
     {
+        var user = await _userRepository.FindByUsernameAsync(username, cancellationToken);
+        if (user is null)
+        {
+            return NotFound();
+        }
+
         limit = Math.Clamp(limit, 1, 200);
-        var baseUrl = $"{_urls.Base(Request)}/users/{username}/followers";
+        var baseUrl = $"{_urls.Base(Request)}/users/{user.Username}/followers";
 
         if (page is null)
         {
-            var preview = await _followRequestRepository.ListApprovedForUserAsync(username, limit, cancellationToken);
             var payload = ActivityPubJson.Document(new
             {
                 id = baseUrl,
                 type = "OrderedCollection",
-                totalItems = preview.Count,
+                totalItems = await _followRequestRepository.CountApprovedForUserAsync(user.Id, cancellationToken),
                 first = $"{baseUrl}?page=1&limit={limit}"
             });
 
@@ -351,17 +359,16 @@ public sealed class FederationController : ControllerBase
             };
         }
 
-        var safePage = Math.Max(1, page.Value);
-        var fetchCount = checked(limit * safePage);
-        var allToPage = await _followRequestRepository.ListApprovedForUserAsync(username, fetchCount, cancellationToken);
-        var orderedItems = allToPage.Skip((safePage - 1) * limit).Take(limit).Select(x => x.RemoteActorId).ToList();
+        var safePage = Math.Clamp(page.Value, 1, MaxCollectionPage);
+        var followers = await _followRequestRepository.ListApprovedPageAsync(user.Id, (safePage - 1) * limit, limit, cancellationToken);
+        var orderedItems = followers.Select(x => x.RemoteActorId).ToList();
 
         var pagePayload = ActivityPubJson.Document(new
         {
             id = $"{baseUrl}?page={safePage}&limit={limit}",
             type = "OrderedCollectionPage",
             partOf = baseUrl,
-            next = orderedItems.Count == limit ? $"{baseUrl}?page={safePage + 1}&limit={limit}" : null,
+            next = orderedItems.Count == limit && safePage < MaxCollectionPage ? $"{baseUrl}?page={safePage + 1}&limit={limit}" : null,
             orderedItems
         });
 
@@ -399,15 +406,14 @@ public sealed class FederationController : ControllerBase
             };
         }
 
-        var safePage = Math.Max(1, page.Value);
-        var all = await _follows.ListFollowingActorIdsAsync(Request, user.Id, checked(limit * safePage), cancellationToken);
-        var items = all.Skip((safePage - 1) * limit).Take(limit).ToList();
+        var safePage = Math.Clamp(page.Value, 1, MaxCollectionPage);
+        var items = await _follows.ListFollowingActorIdsAsync(Request, user.Id, limit, (safePage - 1) * limit, cancellationToken);
         var pagePayload = ActivityPubJson.Document(new
         {
             id = $"{baseUrl}?page={safePage}&limit={limit}",
             type = "OrderedCollectionPage",
             partOf = baseUrl,
-            next = items.Count == limit ? $"{baseUrl}?page={safePage + 1}&limit={limit}" : null,
+            next = items.Count == limit && safePage < MaxCollectionPage ? $"{baseUrl}?page={safePage + 1}&limit={limit}" : null,
             orderedItems = items
         });
 
@@ -420,6 +426,18 @@ public sealed class FederationController : ControllerBase
     [HttpPost("/users/{username}/inbox")]
     public async Task<IActionResult> Inbox(string username, CancellationToken cancellationToken)
     {
+        // Nothing is done for an inbox that isn't here: senders stop retrying on 404 and 410, not on errors.
+        var recipient = await _userRepository.FindIncludingInactiveAsync(username, cancellationToken);
+        if (recipient is null)
+        {
+            return NotFound();
+        }
+
+        if (recipient.DeletedUtc is not null)
+        {
+            return StatusCode(StatusCodes.Status410Gone);
+        }
+
         using var reader = new StreamReader(Request.Body);
         var body = await reader.ReadToEndAsync(cancellationToken);
 
@@ -448,7 +466,13 @@ public sealed class FederationController : ControllerBase
         if (!relayed)
         {
             await HandleInteractionsAsync(document.RootElement, cancellationToken);
-            await _federationInboxService.ProcessInboundAsync(username, body, cancellationToken);
+
+            // A suspended account's inbox still takes deliveries for the instance (above), but follows and the like
+            // for the account itself wait until it's back.
+            if (recipient.SuspendedUtc is null)
+            {
+                await _federationInboxService.ProcessInboundAsync(recipient.Username, body, cancellationToken);
+            }
         }
 
         return Accepted();

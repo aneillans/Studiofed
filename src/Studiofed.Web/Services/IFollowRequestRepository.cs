@@ -15,5 +15,10 @@ public interface IFollowRequestRepository
     Task<bool> RemoveByRemoteActorAsync(Guid localUserId, string remoteActorId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<FollowRequest>> ListApprovedForUserAsync(string username, int limit, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<FollowRequest>> ListApprovedForUserAsync(Guid localUserId, int limit, CancellationToken cancellationToken = default);
+
+    /// <summary>One page of an account's approved followers, newest first, paged in the database.</summary>
+    Task<IReadOnlyList<FollowRequest>> ListApprovedPageAsync(Guid localUserId, int skip, int take, CancellationToken cancellationToken = default);
+
+    Task<int> CountApprovedForUserAsync(Guid localUserId, CancellationToken cancellationToken = default);
 }
 

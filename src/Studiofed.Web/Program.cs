@@ -42,6 +42,7 @@ builder.Services.Configure<AlbumOptions>(builder.Configuration.GetSection(AlbumO
 builder.Services.Configure<ReplayProtectionOptions>(builder.Configuration.GetSection(ReplayProtectionOptions.SectionName));
 builder.Services.Configure<EmailOptions>(builder.Configuration.GetSection(EmailOptions.SectionName));
 builder.Services.Configure<AppsOptions>(builder.Configuration.GetSection(AppsOptions.SectionName));
+builder.Services.Configure<NetworkOptions>(builder.Configuration.GetSection(NetworkOptions.SectionName));
 
 var replayOptions = builder.Configuration.GetSection(ReplayProtectionOptions.SectionName).Get<ReplayProtectionOptions>() ?? new ReplayProtectionOptions();
 builder.Services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer.Connect(replayOptions.RedisConnectionString));
@@ -158,9 +159,7 @@ builder.Services.AddRateLimiter(options =>
     options.AddPolicy(Studiofed.Web.Controllers.TelemetryController.RateLimitPolicy, context =>
     {
         var perMinute = context.RequestServices.GetRequiredService<IOptions<TelemetryOptions>>().Value.Browser.RequestsPerMinute;
-        var client = context.Request.Headers["X-Forwarded-For"].ToString().Split(',')[0].Trim() is { Length: > 0 } forwarded
-            ? forwarded
-            : context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var client = Studiofed.Web.Middleware.ClientNetwork.Address(context);
         return RateLimitPartition.GetFixedWindowLimiter(client, _ => new FixedWindowRateLimiterOptions
         {
             PermitLimit = Math.Max(1, perMinute),
@@ -170,9 +169,7 @@ builder.Services.AddRateLimiter(options =>
     options.AddPolicy(Studiofed.Web.Controllers.ApiAuthController.SignInRateLimitPolicy, context =>
     {
         var perMinute = context.RequestServices.GetRequiredService<IOptions<AuthOptions>>().Value.SignInAttemptsPerMinute;
-        var client = context.Request.Headers["X-Forwarded-For"].ToString().Split(',')[0].Trim() is { Length: > 0 } forwarded
-            ? forwarded
-            : context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var client = Studiofed.Web.Middleware.ClientNetwork.Address(context);
         return RateLimitPartition.GetFixedWindowLimiter(client, _ => new FixedWindowRateLimiterOptions
         {
             PermitLimit = Math.Max(1, perMinute),
@@ -182,9 +179,7 @@ builder.Services.AddRateLimiter(options =>
     options.AddPolicy(Studiofed.Web.Controllers.OAuthController.RateLimitPolicy, context =>
     {
         var perMinute = context.RequestServices.GetRequiredService<IOptions<AppsOptions>>().Value.RequestsPerMinute;
-        var client = context.Request.Headers["X-Forwarded-For"].ToString().Split(',')[0].Trim() is { Length: > 0 } forwarded
-            ? forwarded
-            : context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var client = Studiofed.Web.Middleware.ClientNetwork.Address(context);
         return RateLimitPartition.GetFixedWindowLimiter(client, _ => new FixedWindowRateLimiterOptions
         {
             PermitLimit = Math.Max(1, perMinute),
@@ -213,6 +208,16 @@ if (app.Services.GetRequiredService<IOptions<RegistrationOptions>>().Value.Requi
     && !app.Services.GetRequiredService<IOptions<EmailOptions>>().Value.Enabled)
 {
     app.Logger.LogWarning("Registration:RequireEmailConfirmation is on but Email:Enabled is off: new accounts can't be sent a confirmation link, so they're created without one.");
+}
+
+var ops = app.Services.GetRequiredService<IOptions<OpsOptions>>().Value;
+if (!string.IsNullOrWhiteSpace(ops.ApiToken) && !ops.TokenUsable)
+{
+    app.Logger.LogWarning("Ops:ApiToken is shorter than {Length} characters or a placeholder, so X-Ops-Token is turned off. Set a long random token (openssl rand -hex 32), or Ops:AllowWeakToken for local development.", OpsOptions.MinTokenLength);
+}
+else if (ops.TokenUsable && ops.AllowWeakToken && OpsOptions.IsWeak(ops.ApiToken))
+{
+    app.Logger.LogWarning("Ops:AllowWeakToken is on and Ops:ApiToken is weak. Use this only for local development.");
 }
 
 if (!app.Services.GetRequiredService<IOptions<FederationOptions>>().Value.VerifyInboundSignatures)
@@ -259,6 +264,8 @@ if (command is not null)
 app.MapHealthChecks("/api/health/live", new HealthCheckOptions { Predicate = _ => false, ResponseWriter = HealthResponseWriter.WriteAsync });
 app.MapHealthChecks("/api/health/ready", new HealthCheckOptions { Predicate = c => c.Tags.Contains("ready"), ResponseWriter = HealthResponseWriter.WriteAsync });
 
+// Before anything reads the client's address (rate limits, logs): only trusted proxies' X-Forwarded-For counts.
+app.UseForwardedHeaders(ClientNetwork.ForwardedHeaders(app.Services.GetRequiredService<IOptions<NetworkOptions>>().Value));
 app.UseExceptionHandler();
 app.UseHttpsRedirection();
 app.UseMiddleware<SignatureVerificationMiddleware>();

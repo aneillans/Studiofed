@@ -564,6 +564,12 @@ public sealed class ApiProfileControllerTests
 
     private sealed class FakeFollowRequestRepository : IFollowRequestRepository
     {
+        public Task<IReadOnlyList<FollowRequest>> ListApprovedPageAsync(Guid localUserId, int skip, int take, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<FollowRequest>>([]);
+
+        public Task<int> CountApprovedForUserAsync(Guid localUserId, CancellationToken cancellationToken = default)
+            => Task.FromResult(0);
+
         public IReadOnlyList<FollowRequest> PendingForUser { get; init; } = [];
         public IReadOnlyList<FollowRequest> ApprovedForUser { get; init; } = [];
         public FollowRequest? ApprovedRequest { get; set; }

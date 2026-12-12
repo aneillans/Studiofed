@@ -13,7 +13,10 @@ namespace Studiofed.Web.Controllers;
 [Route("api/auth")]
 public sealed class ApiAuthController(IAuthService authService, Registrations registrations, IOptions<AuthOptions> authOptions, TwoFactor twoFactor) : ControllerBase
 {
-    /// <summary>Caps sign-in attempts per client address (Auth:SignInAttemptsPerMinute).</summary>
+    /// <summary>
+    /// Caps sign-in attempts per client address (Auth:SignInAttemptsPerMinute). Signing up, confirming, and asking for
+    /// or using a password reset share it, so none of them can be scripted to guess tokens or send floods of email.
+    /// </summary>
     public const string SignInRateLimitPolicy = "sign-in";
 
     /// <summary>How registration works here: the sign-up page reads it first.</summary>
@@ -30,6 +33,7 @@ public sealed class ApiAuthController(IAuthService authService, Registrations re
     /// <c>confirm-email</c> or <c>pending-approval</c>.
     /// </summary>
     [HttpPost("register")]
+    [EnableRateLimiting(SignInRateLimitPolicy)]
     public async Task<IActionResult> Register([FromBody] RegisterRequest requestBody, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(requestBody.Username)
@@ -48,11 +52,13 @@ public sealed class ApiAuthController(IAuthService authService, Registrations re
 
     /// <summary>Confirms an email address from the link in the confirmation email.</summary>
     [HttpPost("confirm-email")]
+    [EnableRateLimiting(SignInRateLimitPolicy)]
     public async Task<IActionResult> ConfirmEmail([FromBody] TokenRequest requestBody, CancellationToken cancellationToken)
         => Outcome(await registrations.ConfirmEmailAsync(Request, requestBody.Token, cancellationToken));
 
     /// <summary>Sends a new confirmation link. Always 202, so it doesn't reveal which addresses have signed up.</summary>
     [HttpPost("resend-confirmation")]
+    [EnableRateLimiting(SignInRateLimitPolicy)]
     public async Task<IActionResult> ResendConfirmation([FromBody] ResendConfirmationRequest requestBody, CancellationToken cancellationToken)
     {
         await registrations.ResendConfirmationAsync(Request, requestBody.Email, cancellationToken);
@@ -66,6 +72,7 @@ public sealed class ApiAuthController(IAuthService authService, Registrations re
 
     /// <summary>The applicant's answer to an admin's question.</summary>
     [HttpPost("application/reply")]
+    [EnableRateLimiting(SignInRateLimitPolicy)]
     public async Task<IActionResult> ReplyToApplication([FromBody] ApplicationReplyRequest requestBody, CancellationToken cancellationToken)
         => await registrations.ReplyAsync(Request, requestBody.Token, requestBody.Text, cancellationToken) is { } error
             ? BadRequest(new { error })
@@ -184,6 +191,7 @@ public sealed class ApiAuthController(IAuthService authService, Registrations re
     }
 
     [HttpPost("forgot-password")]
+    [EnableRateLimiting(SignInRateLimitPolicy)]
     public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordRequest requestBody, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(requestBody.UsernameOrEmail))
@@ -201,6 +209,7 @@ public sealed class ApiAuthController(IAuthService authService, Registrations re
     }
 
     [HttpPost("reset-password")]
+    [EnableRateLimiting(SignInRateLimitPolicy)]
     public async Task<IActionResult> ResetPassword([FromBody] ResetPasswordRequest requestBody, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(requestBody.Token) || string.IsNullOrWhiteSpace(requestBody.NewPassword))

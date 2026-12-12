@@ -39,6 +39,34 @@ public sealed class VipsImageProcessor : IImageProcessor
         }
     }
 
+    public string? DetectContentType(Stream image)
+    {
+        try
+        {
+            using var header = Image.NewFromStream(image, access: Enums.Access.Sequential);
+            var loader = header.Contains("vips-loader") ? header.Get("vips-loader") as string : null;
+            return loader switch
+            {
+                null => null,
+                _ when loader.StartsWith("jpeg", StringComparison.Ordinal) => "image/jpeg",
+                _ when loader.StartsWith("png", StringComparison.Ordinal) => "image/png",
+                _ when loader.StartsWith("gif", StringComparison.Ordinal) => "image/gif",
+                _ when loader.StartsWith("webp", StringComparison.Ordinal) => "image/webp",
+                // HEIF holds AVIF (AV1) and HEIC (HEVC); only AVIF shows in browsers.
+                _ when loader.StartsWith("heif", StringComparison.Ordinal) => header.Contains("heif-compression")
+                    && string.Equals(header.Get("heif-compression") as string, "av1", StringComparison.OrdinalIgnoreCase) ? "image/avif" : "image/heic",
+                _ when loader.StartsWith("tiff", StringComparison.Ordinal) => "image/tiff",
+                _ when loader.StartsWith("jxl", StringComparison.Ordinal) => "image/jxl",
+                _ => "application/octet-stream"
+            };
+        }
+        catch (Exception ex) when (ex is VipsException or TypeInitializationException or DllNotFoundException)
+        {
+            _logger.LogInformation(ex, "Upload isn't a decodable image");
+            return null;
+        }
+    }
+
     public string? ComputeBlurHash(Stream image)
     {
         try

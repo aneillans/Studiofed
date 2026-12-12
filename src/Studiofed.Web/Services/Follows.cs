@@ -41,7 +41,11 @@ public interface IFollows
     Task<IReadOnlyList<FollowedAccount>> ListFollowingAsync(Guid viewerId, CancellationToken cancellationToken = default);
 
     /// <summary>Actor ids <paramref name="userId"/> follows (accepted), for their following collection.</summary>
-    Task<IReadOnlyList<string>> ListFollowingActorIdsAsync(HttpRequest request, Guid userId, int limit, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// The actor ids an account follows: local accounts first, then remote ones, each oldest first. Paged in the
+    /// database: <paramref name="skip"/> counts across both.
+    /// </summary>
+    Task<IReadOnlyList<string>> ListFollowingActorIdsAsync(HttpRequest request, Guid userId, int limit, int skip = 0, CancellationToken cancellationToken = default);
 
     Task<int> CountFollowingAsync(Guid userId, CancellationToken cancellationToken = default);
 
@@ -267,22 +271,32 @@ public sealed class Follows(
             .ToList();
     }
 
-    public async Task<IReadOnlyList<string>> ListFollowingActorIdsAsync(HttpRequest request, Guid userId, int limit, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<string>> ListFollowingActorIdsAsync(HttpRequest request, Guid userId, int limit, int skip = 0, CancellationToken cancellationToken = default)
     {
-        var local = await db.FollowRequests.AsNoTracking()
-            .Where(x => x.FollowerUserId == userId && x.Approved && !x.Rejected)
-            .OrderBy(x => x.ApprovedUtc).ThenBy(x => x.Id)
-            .Select(x => x.LocalUser!.Username)
-            .Take(limit)
-            .ToListAsync(cancellationToken);
-        var remote = await db.RemoteFollows.AsNoTracking()
-            .Where(x => x.LocalUserId == userId && x.State == RemoteFollowState.Accepted)
-            .OrderBy(x => x.AcceptedUtc).ThenBy(x => x.Id)
-            .Select(x => x.RemoteActor!.Uri)
-            .Take(limit)
-            .ToListAsync(cancellationToken);
+        var localFollows = db.FollowRequests.AsNoTracking().Where(x => x.FollowerUserId == userId && x.Approved && !x.Rejected);
+        var localCount = await localFollows.CountAsync(cancellationToken);
+        var local = skip >= localCount
+            ? []
+            : await localFollows
+                .OrderBy(x => x.ApprovedUtc).ThenBy(x => x.Id)
+                .Select(x => x.LocalUser!.Username)
+                .Skip(skip)
+                .Take(limit)
+                .ToListAsync(cancellationToken);
 
-        return local.Select(name => urls.Absolute(request, $"/users/{name}")).Concat(remote).Take(limit).ToList();
+        // The rest of the page comes from the remote follows, past the ones earlier pages showed.
+        var remoteTake = limit - local.Count;
+        var remote = remoteTake <= 0
+            ? []
+            : await db.RemoteFollows.AsNoTracking()
+                .Where(x => x.LocalUserId == userId && x.State == RemoteFollowState.Accepted)
+                .OrderBy(x => x.AcceptedUtc).ThenBy(x => x.Id)
+                .Select(x => x.RemoteActor!.Uri)
+                .Skip(Math.Max(0, skip - localCount))
+                .Take(remoteTake)
+                .ToListAsync(cancellationToken);
+
+        return local.Select(name => urls.Absolute(request, $"/users/{name}")).Concat(remote).ToList();
     }
 
     public async Task<int> CountFollowingAsync(Guid userId, CancellationToken cancellationToken = default)

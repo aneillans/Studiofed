@@ -15,7 +15,7 @@ public sealed class RedisReplayProtectionService : IReplayProtectionService
         _options = options.Value;
     }
 
-    public bool TryRegister(string key, DateTimeOffset expiresAtUtc)
+    public async Task<bool> TryRegisterAsync(string key, DateTimeOffset expiresAtUtc, CancellationToken cancellationToken = default)
     {
         var ttl = expiresAtUtc - DateTimeOffset.UtcNow;
         if (ttl <= TimeSpan.Zero)
@@ -23,13 +23,8 @@ public sealed class RedisReplayProtectionService : IReplayProtectionService
             return false;
         }
 
-        var db = _redis.GetDatabase();
-        return db.StringSet(BuildKey(key), "1", ttl, when: When.NotExists);
-    }
-
-    public void Cleanup(DateTimeOffset nowUtc)
-    {
-        // Valkey handles expiry automatically.
+        // Valkey expires the key itself.
+        return await _redis.GetDatabase().StringSetAsync(BuildKey(key), "1", ttl, when: When.NotExists);
     }
 
     private string BuildKey(string key) => _options.KeyPrefix + key;

@@ -1080,8 +1080,7 @@ public sealed class FollowsTests
 
     private sealed class NoReplay : IReplayProtectionService
     {
-        public bool TryRegister(string key, DateTimeOffset expiresAtUtc) => true;
-        public void Cleanup(DateTimeOffset nowUtc) { }
+        public Task<bool> TryRegisterAsync(string key, DateTimeOffset expiresAtUtc, CancellationToken cancellationToken = default) => Task.FromResult(true);
     }
 
     private sealed class RecordingInbox : IFederationInboxService

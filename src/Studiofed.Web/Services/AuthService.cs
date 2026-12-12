@@ -14,6 +14,13 @@ public sealed class AuthService(
     IEmailNotificationService emailNotificationService,
     ILogger<AuthService> logger) : IAuthService
 {
+    /// <summary>How often one account can be sent a password reset email.</summary>
+    public static readonly TimeSpan PasswordResetCooldown = TimeSpan.FromMinutes(5);
+
+    // Checked when there's no account (or no password) to check against, so a wrong username costs as much time as
+    // a wrong password and the timing doesn't say which usernames exist.
+    private static readonly Lazy<string> DummyHash = new(() => Passwords.Hash(Convert.ToBase64String(RandomNumberGenerator.GetBytes(16))));
+
     public async Task<AuthResult> LoginAsync(string usernameOrEmail, string password, CancellationToken cancellationToken = default)
     {
         var normalized = usernameOrEmail.Trim();
@@ -27,12 +34,17 @@ public sealed class AuthService(
             user = await userRepository.FindIncludingInactiveAsync(normalized, cancellationToken);
         }
 
-        if (user is { SuspendedUtc: not null, DeletedUtc: null } && !string.IsNullOrWhiteSpace(user.PasswordHash) && VerifyPassword(password, user.PasswordHash))
+        // One hash check whatever the account's state, so the time taken doesn't say whether the username exists.
+        var storedHash = user?.PasswordHash;
+        var hasPassword = !string.IsNullOrWhiteSpace(storedHash);
+        var passwordMatches = VerifyPassword(password, hasPassword ? storedHash! : DummyHash.Value) && hasPassword;
+
+        if (user is { SuspendedUtc: not null, DeletedUtc: null } && passwordMatches)
         {
             return new AuthResult(false, "This account has been suspended.", null, null);
         }
 
-        if (user is null || !user.IsActive || string.IsNullOrWhiteSpace(user.PasswordHash) || !VerifyPassword(password, user.PasswordHash))
+        if (user is null || !user.IsActive || !passwordMatches)
         {
             // Not an account yet, but perhaps a sign-up still waiting on something: say what, to whoever knows its password.
             if (await PendingSignUpAsync(normalized, password, cancellationToken) is { } pending)
@@ -44,7 +56,7 @@ public sealed class AuthService(
         }
 
         // Accounts imported from Pixelfed arrive with its bcrypt hashes; the first sign-in moves them to ours.
-        if (IsBcrypt(user.PasswordHash))
+        if (IsBcrypt(storedHash!))
         {
             user.PasswordHash = HashPassword(password);
             await userRepository.UpdateAsync(user, cancellationToken);
@@ -179,6 +191,14 @@ public sealed class AuthService(
 
         if (user is null || !user.IsActive)
         {
+            return null;
+        }
+
+        // One email per account per cooldown, however often the form is sent: it can't be used to flood an inbox.
+        var since = DateTimeOffset.UtcNow - PasswordResetCooldown;
+        if (await dbContext.PasswordResetTokens.AnyAsync(x => x.LocalUserId == user.Id && x.CreatedUtc > since, cancellationToken))
+        {
+            logger.LogInformation("Password reset for user {Username} skipped: one was sent in the last {Minutes} minutes", user.Username, PasswordResetCooldown.TotalMinutes);
             return null;
         }
 

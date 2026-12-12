@@ -11,7 +11,7 @@ public sealed class OpsAuthServiceTests
     {
         var service = BuildService();
         var context = new DefaultHttpContext();
-        context.Request.Headers["X-Ops-Token"] = "secret-token";
+        context.Request.Headers["X-Ops-Token"] = Token;
 
         Assert.True(await service.IsAuthorizedAsync(context.Request));
     }
@@ -65,8 +65,43 @@ public sealed class OpsAuthServiceTests
         Assert.False(await service.IsAuthorizedAsync(new DefaultHttpContext().Request));
     }
 
+    [Theory]
+    [InlineData("change-me", false)]
+    [InlineData("CHANGE-ME", false)]
+    [InlineData("short-but-not-a-placeholder", false)]
+    [InlineData("", false)]
+    [InlineData("change-me", true)]
+    public async Task IsAuthorized_RefusesAWeakOrEmptyToken_UnlessAllowed(string configured, bool allowWeak)
+    {
+        var service = new OpsAuthService(
+            Microsoft.Extensions.Options.Options.Create(new OpsOptions { ApiToken = configured, AllowWeakToken = allowWeak }),
+            new StubAuthService(null));
+        var context = new DefaultHttpContext();
+        context.Request.Headers["X-Ops-Token"] = configured;
+
+        Assert.Equal(allowWeak && configured.Length > 0, await service.IsAuthorizedAsync(context.Request));
+    }
+
+    [Fact]
+    public async Task IsAuthorized_StillLetsAdminsIn_WhenTheTokenIsOff()
+    {
+        var service = new OpsAuthService(
+            Microsoft.Extensions.Options.Options.Create(new OpsOptions { ApiToken = "" }),
+            new StubAuthService(new AuthUser(Guid.NewGuid(), "admin", null, true, null)));
+        var context = new DefaultHttpContext();
+        context.Request.Headers.Authorization = "Bearer valid";
+
+        Assert.True(await service.IsAuthorizedAsync(context.Request));
+    }
+
+    [Fact]
+    public void TheDefaultToken_IsOff()
+        => Assert.False(new OpsOptions().TokenUsable);
+
+    private const string Token = "0123456789abcdef0123456789abcdef-ops";
+
     private static OpsAuthService BuildService(AuthUser? bearerUser = null)
-        => new(Microsoft.Extensions.Options.Options.Create(new OpsOptions { ApiToken = "secret-token" }), new StubAuthService(bearerUser));
+        => new(Microsoft.Extensions.Options.Options.Create(new OpsOptions { ApiToken = Token }), new StubAuthService(bearerUser));
 
     private sealed class StubAuthService(AuthUser? user) : IAuthService
     {

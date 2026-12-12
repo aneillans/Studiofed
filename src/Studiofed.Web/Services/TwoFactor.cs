@@ -18,10 +18,19 @@ public sealed record TwoFactorStatus(bool Enabled, bool TotpEnabled, int Recover
 public sealed record ChallengeStart(string Challenge, IReadOnlyList<string> Methods, JsonElement? PasskeyOptions);
 
 /// <summary>
+/// A signed-in account's answer to a step-up challenge (<see cref="TwoFactor.BeginStepUpAsync"/>): a code from the
+/// authenticator app, a recovery code, or a passkey's answer.
+/// </summary>
+public sealed record StepUp(string? Challenge, string? Code, JsonElement? Credential);
+
+/// <summary>
 /// Two-factor sign-in: an authenticator app (TOTP), passkeys, and one-time recovery codes. With either an app or a
 /// passkey set up, a password alone no longer signs in: <see cref="BeginSecondFactorAsync"/> opens a challenge, which
 /// a code or a passkey answers. A passkey can also sign in on its own (it's already two factors: the device and its
 /// PIN or biometric). Admins must have two-factor sign-in, and until they do their sessions can only set it up.
+/// Changing what signs in (turning a factor off, new recovery codes, adding a passkey) needs the password and, with
+/// two-factor on, a second factor again, so a stolen session alone can't take the account over. Wrong answers are
+/// counted per account across challenges, so a known password can't be paired with endless code guesses.
 /// </summary>
 public sealed class TwoFactor(
     AppDbContext db,
@@ -36,6 +45,10 @@ public sealed class TwoFactor(
     private const int RecoveryCodeCount = 10;
     private const int MaxFailedAttempts = 5;
     private static readonly TimeSpan ChallengeLifetime = TimeSpan.FromMinutes(5);
+
+    /// <summary>Wrong second-factor answers an account takes in <see cref="FailureWindow"/>, whatever the challenge.</summary>
+    public const int MaxFailuresPerWindow = 10;
+    public static readonly TimeSpan FailureWindow = TimeSpan.FromMinutes(15);
 
     public async Task<TwoFactorStatus> StatusAsync(Guid userId, CancellationToken cancellationToken = default)
     {
@@ -68,7 +81,8 @@ public sealed class TwoFactor(
     /// Turns the app on once it shows a right code. Answers the new recovery codes, which are shown once (empty when
     /// the account already had some), or null when the code is wrong or no setup was started.
     /// </summary>
-    public async Task<IReadOnlyList<string>?> ConfirmTotpAsync(Guid userId, string? code, CancellationToken cancellationToken = default)
+    /// <param name="keepAuthorizationHeader">The session making the change, which stays signed in when this turns two-factor on.</param>
+    public async Task<IReadOnlyList<string>?> ConfirmTotpAsync(Guid userId, string? code, string? keepAuthorizationHeader = null, CancellationToken cancellationToken = default)
     {
         var user = await db.LocalUsers.FirstAsync(x => x.Id == userId, cancellationToken);
         if (user.TotpEnabledUtc is not null || user.TotpSecret is null
@@ -79,16 +93,16 @@ public sealed class TwoFactor(
 
         user.TotpEnabledUtc = DateTimeOffset.UtcNow;
         user.TotpLastStep = step;
-        return await EnabledAsync(user, cancellationToken);
+        return await EnabledAsync(user, keepAuthorizationHeader, cancellationToken);
     }
 
-    /// <summary>Turns the app off after checking the password. Null on success, otherwise the error.</summary>
-    public async Task<string?> DisableTotpAsync(Guid userId, string? password, CancellationToken cancellationToken = default)
+    /// <summary>Turns the app off after checking the password and a second factor. Null on success, otherwise the error.</summary>
+    public async Task<string?> DisableTotpAsync(HttpRequest request, Guid userId, string? password, StepUp? stepUp, CancellationToken cancellationToken = default)
     {
         var user = await db.LocalUsers.FirstAsync(x => x.Id == userId, cancellationToken);
-        if (!PasswordMatches(user, password))
+        if (await ProveAsync(request, user, password, stepUp, cancellationToken) is { } error)
         {
-            return WrongPassword;
+            return error;
         }
 
         user.TotpSecret = null;
@@ -100,18 +114,23 @@ public sealed class TwoFactor(
 
     // ---- recovery codes ----
 
-    /// <summary>Replaces the recovery codes after checking the password. Null when the password is wrong or two-factor is off.</summary>
-    public async Task<IReadOnlyList<string>?> NewRecoveryCodesAsync(Guid userId, string? password, CancellationToken cancellationToken = default)
+    /// <summary>Replaces the recovery codes after checking the password and a second factor: the new codes, or the error.</summary>
+    public async Task<(IReadOnlyList<string>? Codes, string? Error)> NewRecoveryCodesAsync(HttpRequest request, Guid userId, string? password, StepUp? stepUp, CancellationToken cancellationToken = default)
     {
         var user = await db.LocalUsers.FirstAsync(x => x.Id == userId, cancellationToken);
-        if (!user.TwoFactorEnabled || !PasswordMatches(user, password))
+        if (!user.TwoFactorEnabled)
         {
-            return null;
+            return (null, "Two-factor sign-in is off.");
+        }
+
+        if (await ProveAsync(request, user, password, stepUp, cancellationToken) is { } error)
+        {
+            return (null, error);
         }
 
         var codes = ReplaceRecoveryCodes(user.Id);
         await db.SaveChangesAsync(cancellationToken);
-        return codes;
+        return (codes, null);
     }
 
     // ---- passkeys ----
@@ -145,12 +164,21 @@ public sealed class TwoFactor(
     }
 
     /// <summary>
-    /// Checks the browser's answer to a registration challenge and keeps the passkey. Answers the recovery codes when
-    /// this turned two-factor on (otherwise empty), or the error.
+    /// Checks the browser's answer to a registration challenge and keeps the passkey. A passkey signs in on its own, so
+    /// adding one needs the password and, with two-factor on, a second factor. Answers the recovery codes when this
+    /// turned two-factor on (otherwise empty), or the error.
     /// </summary>
+    /// <param name="keepAuthorizationHeader">The session making the change, which stays signed in when this turns two-factor on.</param>
     public async Task<(Passkey? Passkey, IReadOnlyList<string> RecoveryCodes, string? Error)> FinishPasskeyRegistrationAsync(
-        HttpRequest request, Guid userId, string? challenge, string? name, JsonElement credential, CancellationToken cancellationToken = default)
+        HttpRequest request, Guid userId, string? challenge, string? name, JsonElement credential, string? password, StepUp? stepUp,
+        string? keepAuthorizationHeader = null, CancellationToken cancellationToken = default)
     {
+        var owner = await db.LocalUsers.FirstAsync(x => x.Id == userId, cancellationToken);
+        if (await ProveAsync(request, owner, password, stepUp, cancellationToken) is { } proofError)
+        {
+            return (null, [], proofError);
+        }
+
         var stored = await TakeChallengeAsync(challenge, AuthChallengeKind.PasskeyRegistration, cancellationToken);
         if (stored is null || stored.LocalUserId != userId)
         {
@@ -184,18 +212,17 @@ public sealed class TwoFactor(
             Name = string.IsNullOrWhiteSpace(name) ? "Passkey" : name.Trim()[..Math.Min(name.Trim().Length, 64)]
         };
         db.Passkeys.Add(passkey);
-        var user = await db.LocalUsers.FirstAsync(x => x.Id == userId, cancellationToken);
-        var codes = await EnabledAsync(user, cancellationToken);
+        var codes = await EnabledAsync(owner, keepAuthorizationHeader, cancellationToken);
         return (passkey, codes, null);
     }
 
-    /// <summary>Removes one of the account's passkeys after checking the password. Null on success, otherwise the error.</summary>
-    public async Task<string?> RemovePasskeyAsync(Guid userId, Guid passkeyId, string? password, CancellationToken cancellationToken = default)
+    /// <summary>Removes one of the account's passkeys after checking the password and a second factor. Null on success, otherwise the error.</summary>
+    public async Task<string?> RemovePasskeyAsync(HttpRequest request, Guid userId, Guid passkeyId, string? password, StepUp? stepUp, CancellationToken cancellationToken = default)
     {
         var user = await db.LocalUsers.FirstAsync(x => x.Id == userId, cancellationToken);
-        if (!PasswordMatches(user, password))
+        if (await ProveAsync(request, user, password, stepUp, cancellationToken) is { } error)
         {
-            return WrongPassword;
+            return error;
         }
 
         var passkey = await db.Passkeys.FirstOrDefaultAsync(x => x.Id == passkeyId && x.LocalUserId == userId, cancellationToken);
@@ -215,7 +242,17 @@ public sealed class TwoFactor(
     /// After the right password for an account with two-factor on: a challenge the second factor answers, with the
     /// methods the account can use.
     /// </summary>
-    public async Task<ChallengeStart> BeginSecondFactorAsync(HttpRequest request, Guid userId, CancellationToken cancellationToken = default)
+    public Task<ChallengeStart> BeginSecondFactorAsync(HttpRequest request, Guid userId, CancellationToken cancellationToken = default)
+        => BeginFactorChallengeAsync(request, userId, AuthChallengeKind.SecondFactor, cancellationToken);
+
+    /// <summary>
+    /// For a signed-in account about to change its two-factor settings: a challenge its second factor answers, with the
+    /// methods it can use (none when two-factor is off, when the password alone is asked for).
+    /// </summary>
+    public Task<ChallengeStart> BeginStepUpAsync(HttpRequest request, Guid userId, CancellationToken cancellationToken = default)
+        => BeginFactorChallengeAsync(request, userId, AuthChallengeKind.StepUp, cancellationToken);
+
+    private async Task<ChallengeStart> BeginFactorChallengeAsync(HttpRequest request, Guid userId, AuthChallengeKind kind, CancellationToken cancellationToken)
     {
         var user = await db.LocalUsers.AsNoTracking().FirstAsync(x => x.Id == userId, cancellationToken);
         var passkeys = await db.Passkeys.AsNoTracking().Where(x => x.LocalUserId == userId).Select(x => x.CredentialId).ToListAsync(cancellationToken);
@@ -238,8 +275,12 @@ public sealed class TwoFactor(
             }).ToJson();
         }
 
-        methods.Add(RecoveryCodeMethod);
-        var token = await NewChallengeAsync(AuthChallengeKind.SecondFactor, userId, optionsJson, cancellationToken);
+        if (user.TwoFactorEnabled)
+        {
+            methods.Add(RecoveryCodeMethod);
+        }
+
+        var token = await NewChallengeAsync(kind, userId, optionsJson, cancellationToken);
         return new(token, methods, optionsJson is null ? null : Parse(optionsJson));
     }
 
@@ -255,17 +296,19 @@ public sealed class TwoFactor(
             return Failed(ExpiredChallenge);
         }
 
+        if (await TooManyFailuresAsync(userId, cancellationToken))
+        {
+            return Failed(TooManyFailures);
+        }
+
         var user = await db.LocalUsers.FirstOrDefaultAsync(x => x.Id == userId, cancellationToken);
-        var passed = user is not null && (credential is { } answer
-            ? await PasskeyAnswerAsync(request, stored, answer, userId, cancellationToken) is not null
-            : await CodeMatchesAsync(user, code, cancellationToken));
-        if (!passed)
+        if (user is null || !await AnswerMatchesAsync(request, stored, user, code, credential, cancellationToken))
         {
             return await FailAttemptAsync(stored, "That didn't match. Try again.", cancellationToken);
         }
 
         db.AuthChallenges.Remove(stored);
-        return await SignInAsync(user!, cancellationToken);
+        return await SignInAsync(user, cancellationToken);
     }
 
     /// <summary>WebAuthn options for signing in with a passkey alone: no username, the passkey says whose it is.</summary>
@@ -322,8 +365,71 @@ public sealed class TwoFactor(
 
     private const string WrongPassword = "The password is wrong.";
     private const string ExpiredChallenge = "This sign-in has expired. Start again.";
+    private const string TooManyFailures = "Too many wrong codes. Wait 15 minutes, then try again.";
+    private const string StepUpNeeded = "Confirm with a code from your authenticator app, a recovery code or a passkey.";
+    private const string CodeAlreadyUsed = "That code has just been used. Wait for the next one.";
 
     private static AuthResult Failed(string error) => new(false, error, null, null);
+
+    // The password, then (with two-factor on) an answer to a step-up challenge for this account. Null when both pass.
+    private async Task<string?> ProveAsync(HttpRequest request, LocalUser user, string? password, StepUp? stepUp, CancellationToken cancellationToken)
+    {
+        if (!PasswordMatches(user, password))
+        {
+            return WrongPassword;
+        }
+
+        if (!user.TwoFactorEnabled)
+        {
+            return null;
+        }
+
+        var stored = await FindChallengeAsync(stepUp?.Challenge, AuthChallengeKind.StepUp, cancellationToken);
+        if (stored is null || stored.LocalUserId != user.Id)
+        {
+            return StepUpNeeded;
+        }
+
+        if (await TooManyFailuresAsync(user.Id, cancellationToken))
+        {
+            return TooManyFailures;
+        }
+
+        if (!await AnswerMatchesAsync(request, stored, user, stepUp!.Code, stepUp.Credential, cancellationToken))
+        {
+            return (await FailAttemptAsync(stored, "That didn't match. Try again.", cancellationToken)).Error;
+        }
+
+        db.AuthChallenges.Remove(stored);
+        try
+        {
+            // Saves the code or passkey's use now, so a racing request with the same code fails here.
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            return CodeAlreadyUsed;
+        }
+
+        return null;
+    }
+
+    // A passkey answering the challenge's options, or an app or recovery code.
+    private async Task<bool> AnswerMatchesAsync(HttpRequest request, AuthChallenge stored, LocalUser user, string? code, JsonElement? credential, CancellationToken cancellationToken)
+        => credential is { } answer
+            ? await PasskeyAnswerAsync(request, stored, answer, user.Id, cancellationToken) is not null
+            : await CodeMatchesAsync(user, code, cancellationToken);
+
+    // Wrong answers to this account's challenges, sign-in and step-up, in the last FailureWindow.
+    private async Task<bool> TooManyFailuresAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        var since = DateTimeOffset.UtcNow - FailureWindow;
+        var failures = await db.AuthChallenges
+            .Where(x => x.LocalUserId == userId && x.CreatedUtc > since && (x.Kind == AuthChallengeKind.SecondFactor || x.Kind == AuthChallengeKind.StepUp))
+            .SumAsync(x => x.FailedAttempts, cancellationToken);
+        return failures >= MaxFailuresPerWindow;
+    }
 
     // Checks an app code first, then a recovery code, which is used up.
     private async Task<bool> CodeMatchesAsync(LocalUser user, string? code, CancellationToken cancellationToken)
@@ -392,8 +498,19 @@ public sealed class TwoFactor(
             return Failed("This account can't sign in.");
         }
 
-        // Saves the challenge's removal and the code or passkey's use along with the session.
-        var token = await Passwords.CreateSessionAsync(db, user.Id, authOptions.Value.SessionDays, cancellationToken);
+        // Saves the challenge's removal and the code or passkey's use along with the session. A request racing this one
+        // with the same code loses here: the code's use is a concurrency token.
+        string token;
+        try
+        {
+            token = await Passwords.CreateSessionAsync(db, user.Id, authOptions.Value.SessionDays, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            return Failed(CodeAlreadyUsed);
+        }
+
         return new(true, null, token, AuthService.BuildAuthUser(user));
     }
 
@@ -402,17 +519,31 @@ public sealed class TwoFactor(
         stored.FailedAttempts++;
         if (stored.FailedAttempts >= MaxFailedAttempts)
         {
-            db.AuthChallenges.Remove(stored);
-            error = "Too many tries. Sign in again.";
+            // Ended, but kept until the failure window passes: its wrong answers still count against the account.
+            stored.ExpiresUtc = DateTimeOffset.UtcNow;
+            error = "Too many tries. Start again.";
         }
 
         await db.SaveChangesAsync(cancellationToken);
         return Failed(error);
     }
 
-    // Two-factor was just turned on, or stays on: recovery codes are made when the account has none left.
-    private async Task<IReadOnlyList<string>> EnabledAsync(LocalUser user, CancellationToken cancellationToken)
+    // Two-factor was just turned on, or stays on: recovery codes are made when the account has none left. Turning it on
+    // signs out every other session, which may have been opened with the password alone.
+    private async Task<IReadOnlyList<string>> EnabledAsync(LocalUser user, string? keepAuthorizationHeader, CancellationToken cancellationToken)
     {
+        if (!user.TwoFactorEnabled)
+        {
+            var keep = keepAuthorizationHeader is { } header && header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+                ? Passwords.HashToken(header["Bearer ".Length..].Trim())
+                : null;
+            var now = DateTimeOffset.UtcNow;
+            foreach (var session in await db.UserSessions.Where(x => x.LocalUserId == user.Id && x.RevokedUtc == null && x.TokenHash != keep).ToListAsync(cancellationToken))
+            {
+                session.RevokedUtc = now;
+            }
+        }
+
         user.TwoFactorEnabled = true;
         IReadOnlyList<string> codes = await db.RecoveryCodes.AnyAsync(x => x.LocalUserId == user.Id && x.UsedUtc == null, cancellationToken)
             ? []
@@ -463,7 +594,9 @@ public sealed class TwoFactor(
     private async Task<string> NewChallengeAsync(AuthChallengeKind kind, Guid? userId, string? optionsJson, CancellationToken cancellationToken)
     {
         var now = DateTimeOffset.UtcNow;
-        db.AuthChallenges.RemoveRange(await db.AuthChallenges.Where(x => x.ExpiresUtc < now).ToListAsync(cancellationToken));
+        // Ended challenges stay for the failure window, so their wrong answers keep counting.
+        var stale = now - FailureWindow;
+        db.AuthChallenges.RemoveRange(await db.AuthChallenges.Where(x => x.ExpiresUtc < stale).ToListAsync(cancellationToken));
         var token = Passwords.NewToken();
         db.AuthChallenges.Add(new AuthChallenge
         {
@@ -471,6 +604,7 @@ public sealed class TwoFactor(
             Kind = kind,
             LocalUserId = userId,
             OptionsJson = optionsJson,
+            CreatedUtc = now,
             ExpiresUtc = now + ChallengeLifetime
         });
         await db.SaveChangesAsync(cancellationToken);

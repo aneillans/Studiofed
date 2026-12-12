@@ -159,12 +159,30 @@ public sealed class ImagePostingService : IImagePostingService
             blurHash = _imageProcessor.ComputeBlurHash(pixels);
         }
 
+        // Stored as what the bytes are (when the caller checked), with a matching extension, not as the upload claimed.
+        string objectKey;
+        var contentType = upload.ContentType ?? upload.File.ContentType;
+        if (upload.ContentType is null)
+        {
+            objectKey = await _mediaStorage.SaveAsync(upload.File, cancellationToken);
+        }
+        else
+        {
+            await using var source = upload.File.OpenReadStream();
+            var checkedFile = new FormFile(source, 0, upload.File.Length, upload.File.Name, $"upload{ImageFormats.Extension(contentType)}")
+            {
+                Headers = new HeaderDictionary(),
+                ContentType = contentType
+            };
+            objectKey = await _mediaStorage.SaveAsync(checkedFile, cancellationToken);
+        }
+
         return new PostMedia
         {
             PostId = postId,
             Position = position,
-            ObjectKey = await _mediaStorage.SaveAsync(upload.File, cancellationToken),
-            ContentType = upload.File.ContentType,
+            ObjectKey = objectKey,
+            ContentType = contentType,
             Width = width,
             Height = height,
             BlurHash = blurHash ?? (string.IsNullOrWhiteSpace(upload.BlurHash) ? null : upload.BlurHash.Trim()),
