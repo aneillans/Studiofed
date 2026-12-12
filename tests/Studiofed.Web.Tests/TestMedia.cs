@@ -54,6 +54,11 @@ internal sealed class FakeImageProcessor : IImageProcessor
 
     public string? ComputeBlurHash(Stream image) => Undecodable ? null : BlurHash;
 
+    /// <summary>What DetectContentType answers for a decodable image.</summary>
+    public string ContentType { get; init; } = "image/png";
+
+    public string? DetectContentType(Stream image) => Undecodable ? null : ContentType;
+
     public List<int> SquareSizes { get; } = [];
 
     /// <summary>What IsAnimated answers, and whether CreateAnimatedRendition makes anything.</summary>

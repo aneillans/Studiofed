@@ -30,7 +30,8 @@ public interface IImagePostingService
 /// One image for a new post. Width, height and blurhash from the client are used only when the file can't
 /// be decoded; the file is the authority on its own size.
 /// </summary>
-public sealed record NewMedia(IFormFile File, string? AltText = null, int? Width = null, int? Height = null, string? BlurHash = null);
+/// <param name="ContentType">The format the file's bytes decode as, checked by the caller; stored in place of what the upload claimed.</param>
+public sealed record NewMedia(IFormFile File, string? AltText = null, int? Width = null, int? Height = null, string? BlurHash = null, string? ContentType = null);
 
 /// <summary>
 /// Owner edits to a post. Null leaves a field unchanged; an empty alt text clears it. <paramref name="AltText"/>

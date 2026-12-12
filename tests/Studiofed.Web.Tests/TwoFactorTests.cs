@@ -79,14 +79,19 @@ public sealed class TwoFactorTests
     }
 
     [Fact]
-    public async Task TurningTheAppOff_NeedsThePassword_AndWithNothingLeftTheRecoveryCodesGo()
+    public async Task TurningTheAppOff_NeedsThePasswordAndASecondFactor_AndWithNothingLeftTheRecoveryCodesGo()
     {
         var kit = new Kit();
         var alice = kit.User("alice");
         await kit.EnableTotpAsync(alice);
 
-        Assert.NotNull(await kit.TwoFactor.DisableTotpAsync(alice.Id, "wrong"));
-        Assert.Null(await kit.TwoFactor.DisableTotpAsync(alice.Id, Password));
+        Assert.NotNull(await kit.TwoFactor.DisableTotpAsync(Request(), alice.Id, "wrong", await kit.StepUpAsync(alice, kit.RecoveryCodes[0])));
+        // A stolen session that knows the password still can't: it needs the app or a recovery code too.
+        Assert.NotNull(await kit.TwoFactor.DisableTotpAsync(Request(), alice.Id, Password, null));
+        Assert.NotNull(await kit.TwoFactor.DisableTotpAsync(Request(), alice.Id, Password, await kit.StepUpAsync(alice, "000000")));
+        Assert.True((await kit.TwoFactor.StatusAsync(alice.Id)).TotpEnabled);
+
+        Assert.Null(await kit.TwoFactor.DisableTotpAsync(Request(), alice.Id, Password, await kit.StepUpAsync(alice, kit.RecoveryCodes[1])));
 
         var status = await kit.TwoFactor.StatusAsync(alice.Id);
         Assert.False(status.Enabled);
@@ -162,22 +167,23 @@ public sealed class TwoFactorTests
             Assert.False((await kit.TwoFactor.FinishSecondFactorAsync(Request(), challenge, "000000", null)).Success);
         }
 
-        Assert.Empty(kit.Db.AuthChallenges);
         Assert.False((await kit.TwoFactor.FinishSecondFactorAsync(Request(), challenge, Now(secret), null)).Success);
         Assert.False((await kit.TwoFactor.FinishSecondFactorAsync(Request(), "made-up", Now(secret), null)).Success);
     }
 
     [Fact]
-    public async Task NewRecoveryCodes_NeedThePassword_AndReplaceTheOldOnes()
+    public async Task NewRecoveryCodes_NeedThePasswordAndASecondFactor_AndReplaceTheOldOnes()
     {
         var kit = new Kit();
         var alice = kit.User("alice");
         await kit.EnableTotpAsync(alice);
         var old = kit.RecoveryCodes[0];
 
-        Assert.Null(await kit.TwoFactor.NewRecoveryCodesAsync(alice.Id, "wrong"));
-        var fresh = await kit.TwoFactor.NewRecoveryCodesAsync(alice.Id, Password);
+        Assert.NotNull((await kit.TwoFactor.NewRecoveryCodesAsync(Request(), alice.Id, "wrong", await kit.StepUpAsync(alice, kit.RecoveryCodes[1]))).Error);
+        Assert.NotNull((await kit.TwoFactor.NewRecoveryCodesAsync(Request(), alice.Id, Password, null)).Error);
+        var (fresh, error) = await kit.TwoFactor.NewRecoveryCodesAsync(Request(), alice.Id, Password, await kit.StepUpAsync(alice, kit.RecoveryCodes[2]));
 
+        Assert.Null(error);
         Assert.Equal(10, fresh!.Count);
         Assert.False((await kit.TwoFactor.FinishSecondFactorAsync(Request(), await kit.ChallengeAsync(alice), old, null)).Success);
         Assert.True((await kit.TwoFactor.FinishSecondFactorAsync(Request(), await kit.ChallengeAsync(alice), fresh[0], null)).Success);
@@ -193,7 +199,7 @@ public sealed class TwoFactorTests
         var device = new SoftwareAuthenticator();
 
         var registration = await kit.TwoFactor.BeginPasskeyRegistrationAsync(Request(), alice.Id);
-        var (passkey, codes, error) = await kit.TwoFactor.FinishPasskeyRegistrationAsync(Request(), alice.Id, registration.Challenge, "Laptop", device.Create(registration.PasskeyOptions!.Value));
+        var (passkey, codes, error) = await kit.TwoFactor.FinishPasskeyRegistrationAsync(Request(), alice.Id, registration.Challenge, "Laptop", device.Create(registration.PasskeyOptions!.Value), Password, null);
         Assert.Null(error);
         Assert.Equal("Laptop", passkey!.Name);
         Assert.Equal(10, codes.Count);
@@ -223,7 +229,7 @@ public sealed class TwoFactorTests
         var alice = kit.User("alice");
         var device = new SoftwareAuthenticator();
         var registration = await kit.TwoFactor.BeginPasskeyRegistrationAsync(Request(), alice.Id);
-        await kit.TwoFactor.FinishPasskeyRegistrationAsync(Request(), alice.Id, registration.Challenge, "Laptop", device.Create(registration.PasskeyOptions!.Value));
+        await kit.TwoFactor.FinishPasskeyRegistrationAsync(Request(), alice.Id, registration.Challenge, "Laptop", device.Create(registration.PasskeyOptions!.Value), Password, null);
 
         var start = await kit.TwoFactor.BeginPasskeySignInAsync(Request());
         var phished = await kit.TwoFactor.FinishPasskeySignInAsync(Request(), start.Challenge, device.Get(start.PasskeyOptions!.Value, origin: "https://studiofed.evil"));
@@ -243,7 +249,7 @@ public sealed class TwoFactorTests
         await kit.EnableTotpAsync(alice);
         var bobsDevice = new SoftwareAuthenticator();
         var registration = await kit.TwoFactor.BeginPasskeyRegistrationAsync(Request(), bob.Id);
-        await kit.TwoFactor.FinishPasskeyRegistrationAsync(Request(), bob.Id, registration.Challenge, "Bob's", bobsDevice.Create(registration.PasskeyOptions!.Value));
+        await kit.TwoFactor.FinishPasskeyRegistrationAsync(Request(), bob.Id, registration.Challenge, "Bob's", bobsDevice.Create(registration.PasskeyOptions!.Value), Password, null);
 
         // A challenge for alice carries no passkey options, so borrow a sign-in one for the signature.
         var options = (await kit.TwoFactor.BeginPasskeySignInAsync(Request())).PasskeyOptions!.Value;
@@ -253,20 +259,148 @@ public sealed class TwoFactorTests
     }
 
     [Fact]
-    public async Task RemovingTheLastPasskey_NeedsThePassword_AndTurnsTwoFactorOff()
+    public async Task RemovingTheLastPasskey_NeedsThePasswordAndThePasskey_AndTurnsTwoFactorOff()
     {
         var kit = new Kit();
         var alice = kit.User("alice");
         var device = new SoftwareAuthenticator();
         var registration = await kit.TwoFactor.BeginPasskeyRegistrationAsync(Request(), alice.Id);
-        var (passkey, _, _) = await kit.TwoFactor.FinishPasskeyRegistrationAsync(Request(), alice.Id, registration.Challenge, "Laptop", device.Create(registration.PasskeyOptions!.Value));
+        var (passkey, _, _) = await kit.TwoFactor.FinishPasskeyRegistrationAsync(Request(), alice.Id, registration.Challenge, "Laptop", device.Create(registration.PasskeyOptions!.Value), Password, null);
 
-        Assert.NotNull(await kit.TwoFactor.RemovePasskeyAsync(alice.Id, passkey!.Id, "wrong"));
-        Assert.Null(await kit.TwoFactor.RemovePasskeyAsync(alice.Id, passkey.Id, Password));
+        Assert.NotNull(await kit.TwoFactor.RemovePasskeyAsync(Request(), alice.Id, passkey!.Id, "wrong", null));
+        Assert.NotNull(await kit.TwoFactor.RemovePasskeyAsync(Request(), alice.Id, passkey.Id, Password, null));
+
+        var stepUp = await kit.TwoFactor.BeginStepUpAsync(Request(), alice.Id);
+        Assert.Equal(["passkey", "recovery_code"], stepUp.Methods);
+        var answer = new StepUp(stepUp.Challenge, null, device.Get(stepUp.PasskeyOptions!.Value));
+        Assert.Null(await kit.TwoFactor.RemovePasskeyAsync(Request(), alice.Id, passkey.Id, Password, answer));
 
         Assert.False((await kit.TwoFactor.StatusAsync(alice.Id)).Enabled);
         Assert.Empty(kit.Db.Passkeys);
         Assert.Empty(kit.Db.RecoveryCodes);
+    }
+
+    [Fact]
+    public async Task AddingAPasskey_NeedsThePassword()
+    {
+        var kit = new Kit();
+        var alice = kit.User("alice");
+        var device = new SoftwareAuthenticator();
+        var registration = await kit.TwoFactor.BeginPasskeyRegistrationAsync(Request(), alice.Id);
+
+        var (passkey, _, error) = await kit.TwoFactor.FinishPasskeyRegistrationAsync(Request(), alice.Id, registration.Challenge, "Laptop", device.Create(registration.PasskeyOptions!.Value), "wrong", null);
+
+        Assert.Null(passkey);
+        Assert.NotNull(error);
+        Assert.Empty(kit.Db.Passkeys);
+    }
+
+    [Fact]
+    public async Task AddingAPasskey_WithTwoFactorOn_NeedsASecondFactor()
+    {
+        // A passkey signs in by itself: a stolen session adding one would keep the account even after a password change.
+        var kit = new Kit();
+        var alice = kit.User("alice");
+        await kit.EnableTotpAsync(alice);
+        var device = new SoftwareAuthenticator();
+
+        var first = await kit.TwoFactor.BeginPasskeyRegistrationAsync(Request(), alice.Id);
+        var (refused, _, error) = await kit.TwoFactor.FinishPasskeyRegistrationAsync(Request(), alice.Id, first.Challenge, "Thief", device.Create(first.PasskeyOptions!.Value), Password, null);
+        Assert.Null(refused);
+        Assert.NotNull(error);
+
+        var second = await kit.TwoFactor.BeginPasskeyRegistrationAsync(Request(), alice.Id);
+        var (added, _, _) = await kit.TwoFactor.FinishPasskeyRegistrationAsync(
+            Request(), alice.Id, second.Challenge, "Laptop", device.Create(second.PasskeyOptions!.Value), Password, await kit.StepUpAsync(alice, kit.RecoveryCodes[0]));
+        Assert.NotNull(added);
+    }
+
+    [Fact]
+    public async Task AStepUpChallenge_IsOnlyForItsOwnAccount()
+    {
+        var kit = new Kit();
+        var alice = kit.User("alice");
+        var bob = kit.User("bob");
+        await kit.EnableTotpAsync(alice);
+        var aliceCodes = kit.RecoveryCodes;
+        await kit.EnableTotpAsync(bob);
+
+        // Bob's challenge, answered with alice's code, doesn't change alice's settings.
+        var bobs = await kit.TwoFactor.BeginStepUpAsync(Request(), bob.Id);
+        Assert.NotNull(await kit.TwoFactor.DisableTotpAsync(Request(), alice.Id, Password, new StepUp(bobs.Challenge, aliceCodes[0], null)));
+        // Nor does a sign-in challenge stand in for a step-up one.
+        Assert.NotNull(await kit.TwoFactor.DisableTotpAsync(Request(), alice.Id, Password, new StepUp(await kit.ChallengeAsync(alice), aliceCodes[0], null)));
+        Assert.True((await kit.TwoFactor.StatusAsync(alice.Id)).TotpEnabled);
+    }
+
+    [Fact]
+    public async Task WrongCodes_AreCountedPerAccount_AcrossChallenges()
+    {
+        var kit = new Kit();
+        var alice = kit.User("alice");
+        var secret = await kit.EnableTotpAsync(alice, skipCurrentStep: true);
+
+        // Two challenges' worth of wrong codes, as from signing in again with the password each time.
+        for (var i = 0; i < TwoFactor.MaxFailuresPerWindow; i++)
+        {
+            var challenge = await kit.ChallengeAsync(alice);
+            Assert.False((await kit.TwoFactor.FinishSecondFactorAsync(Request(), challenge, "000000", null)).Success);
+        }
+
+        var locked = await kit.TwoFactor.FinishSecondFactorAsync(Request(), await kit.ChallengeAsync(alice), Now(secret), null);
+        Assert.False(locked.Success);
+        Assert.Contains("15 minutes", locked.Error);
+        Assert.NotNull(await kit.TwoFactor.DisableTotpAsync(Request(), alice.Id, Password, await kit.StepUpAsync(alice, Now(secret))));
+
+        // Once the window has passed, the right code works again.
+        foreach (var challenge in kit.Db.AuthChallenges)
+        {
+            challenge.CreatedUtc -= TwoFactor.FailureWindow;
+        }
+
+        await kit.Db.SaveChangesAsync();
+        Assert.True((await kit.TwoFactor.FinishSecondFactorAsync(Request(), await kit.ChallengeAsync(alice), Now(secret), null)).Success);
+    }
+
+    [Fact]
+    public async Task TurningTwoFactorOn_SignsOutOtherSessions()
+    {
+        var kit = new Kit();
+        var alice = kit.User("alice");
+        var current = await Passwords.CreateSessionAsync(kit.Db, alice.Id, 7, CancellationToken.None);
+        var other = await Passwords.CreateSessionAsync(kit.Db, alice.Id, 7, CancellationToken.None);
+
+        var (secret, _) = (await kit.TwoFactor.BeginTotpAsync(Request(), alice.Id))!.Value;
+        Assert.NotNull(await kit.TwoFactor.ConfirmTotpAsync(alice.Id, Now(secret), $"Bearer {current}"));
+
+        Assert.NotNull(await kit.Auth.GetUserFromBearerTokenAsync($"Bearer {current}"));
+        Assert.Null(await kit.Auth.GetUserFromBearerTokenAsync($"Bearer {other}"));
+    }
+
+    [Fact]
+    public async Task OneCode_RacedFromTwoRequests_SignsInOnce()
+    {
+        var name = Guid.NewGuid().ToString();
+        var setup = new Kit(name);
+        var alice = setup.User("alice");
+        var secret = await setup.EnableTotpAsync(alice, skipCurrentStep: true);
+        var first = await setup.ChallengeAsync(alice);
+        var second = await setup.ChallengeAsync(alice);
+
+        // Two requests, each with its own context, both reading the account before either saves.
+        var a = new Kit(name);
+        var b = new Kit(name);
+        _ = await a.Db.LocalUsers.FirstAsync(x => x.Id == alice.Id);
+        _ = await b.Db.LocalUsers.FirstAsync(x => x.Id == alice.Id);
+
+        var code = Now(secret);
+        var results = new[]
+        {
+            await a.TwoFactor.FinishSecondFactorAsync(Request(), first, code, null),
+            await b.TwoFactor.FinishSecondFactorAsync(Request(), second, code, null)
+        };
+
+        Assert.Single(results, r => r.Success);
     }
 
     // ---- admins ----
@@ -330,13 +464,15 @@ public sealed class TwoFactorTests
 
     private sealed class Kit
     {
-        public AppDbContext Db { get; } = new(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        public AppDbContext Db { get; }
         public TwoFactor TwoFactor { get; }
         public AuthService Auth { get; }
         public IReadOnlyList<string> RecoveryCodes { get; private set; } = [];
 
-        public Kit()
+        /// <param name="database">An in-memory database to share with another kit, as two requests share Postgres.</param>
+        public Kit(string? database = null)
         {
+            Db = new(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(database ?? Guid.NewGuid().ToString()).Options);
             var auth = Microsoft.Extensions.Options.Options.Create(new AuthOptions());
             TwoFactor = new TwoFactor(Db, new PublicUrls(InteractionKit.Options()), auth);
             Auth = new AuthService(Db, new PostgresUserRepository(Db), auth, new SignUpEmail(), NullLogger<AuthService>.Instance);
@@ -363,6 +499,9 @@ public sealed class TwoFactorTests
         }
 
         public async Task<string> ChallengeAsync(LocalUser user) => (await TwoFactor.BeginSecondFactorAsync(Request(), user.Id)).Challenge;
+
+        /// <summary>A step-up challenge for <paramref name="user"/>, answered with <paramref name="code"/>.</summary>
+        public async Task<StepUp> StepUpAsync(LocalUser user, string code) => new((await TwoFactor.BeginStepUpAsync(Request(), user.Id)).Challenge, code, null);
 
         public ApiAuthController AuthApi() => new(Auth, null!, Microsoft.Extensions.Options.Options.Create(new AuthOptions()), TwoFactor)
         {

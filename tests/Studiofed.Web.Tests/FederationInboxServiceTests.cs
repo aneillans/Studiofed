@@ -269,6 +269,12 @@ public sealed class FederationInboxServiceTests
 
     private sealed class FakeFollowRequestRepository : IFollowRequestRepository
     {
+        public Task<IReadOnlyList<FollowRequest>> ListApprovedPageAsync(Guid localUserId, int skip, int take, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<FollowRequest>>([]);
+
+        public Task<int> CountApprovedForUserAsync(Guid localUserId, CancellationToken cancellationToken = default)
+            => Task.FromResult(0);
+
         public List<FollowRequest> Items { get; } = [];
         public int RemoveCalls { get; private set; }
 

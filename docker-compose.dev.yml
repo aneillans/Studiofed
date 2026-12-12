@@ -14,6 +14,8 @@ services:
       S3__UseSsl: "false"
       S3__ForcePathStyle: "true"
       Ops__ApiToken: ${ADMIN_API_TOKEN:-change-me}
+      # The dev placeholder token is short; production refuses tokens under 32 characters.
+      Ops__AllowWeakToken: "true"
       Registration__Mode: ${REGISTRATION_MODE:-Open}
       Registration__Invites: ${REGISTRATION_INVITES:-Everyone}
       Auth__MinPasswordLength: ${AUTH_MIN_PASSWORD_LENGTH:-12}

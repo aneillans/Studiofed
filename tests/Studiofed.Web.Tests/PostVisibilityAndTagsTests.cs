@@ -984,6 +984,12 @@ public sealed class PostVisibilityAndTagsTests
 
     private sealed class FakeFollows : IFollowRequestRepository
     {
+        public Task<IReadOnlyList<FollowRequest>> ListApprovedPageAsync(Guid localUserId, int skip, int take, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<FollowRequest>>([]);
+
+        public Task<int> CountApprovedForUserAsync(Guid localUserId, CancellationToken cancellationToken = default)
+            => Task.FromResult(0);
+
         public Task<IReadOnlyList<FollowRequest>> ListApprovedForUserAsync(string username, int limit, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<FollowRequest>>(
             [

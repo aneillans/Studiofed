@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261212152702_TwoFactor";
+    public override string LastMigrationId => "20261212162928_SecondFactorHardening";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -215,6 +215,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .ValueGeneratedOnAdd()
                     .HasColumnType("uuid");
 
+                b.Property<DateTimeOffset>("CreatedUtc")
+                    .HasColumnType("timestamp with time zone");
+
                 b.Property<DateTimeOffset>("ExpiresUtc")
                     .HasColumnType("timestamp with time zone");
 
@@ -240,6 +243,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("TokenHash")
                     .IsUnique();
+
+                b.HasIndex("LocalUserId", "CreatedUtc");
 
                 b.ToTable("AuthChallenges");
             });
@@ -843,6 +848,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("timestamp with time zone");
 
                 b.Property<long?>("TotpLastStep")
+                    .IsConcurrencyToken()
                     .HasColumnType("bigint");
 
                 b.Property<string>("TotpSecret")
@@ -1188,6 +1194,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("uuid");
 
                 b.Property<DateTimeOffset?>("UsedUtc")
+                    .IsConcurrencyToken()
                     .HasColumnType("timestamp with time zone");
 
                 b.HasKey("Id");

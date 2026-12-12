@@ -32,4 +32,10 @@ public interface IImageProcessor
 
     /// <summary>The image's BlurHash (4×4 components, upright). Null when the data isn't a decodable image.</summary>
     string? ComputeBlurHash(Stream image);
+
+    /// <summary>
+    /// The media type of the format the data decodes as (image/jpeg, image/png, image/gif, image/webp, image/avif …),
+    /// from its header, whatever the upload claimed. Null when it isn't a decodable image.
+    /// </summary>
+    string? DetectContentType(Stream image);
 }

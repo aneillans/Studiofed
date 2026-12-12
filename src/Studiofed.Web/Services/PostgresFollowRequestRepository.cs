@@ -171,5 +171,19 @@ public sealed class PostgresFollowRequestRepository(AppDbContext dbContext) : IF
             .Take(limit)
             .ToListAsync(cancellationToken);
     }
+
+    public async Task<IReadOnlyList<FollowRequest>> ListApprovedPageAsync(Guid localUserId, int skip, int take, CancellationToken cancellationToken = default)
+    {
+        return await dbContext.FollowRequests
+            .AsNoTracking()
+            .Where(x => x.Approved && x.LocalUserId == localUserId)
+            .OrderByDescending(x => x.ApprovedUtc).ThenBy(x => x.Id)
+            .Skip(skip)
+            .Take(take)
+            .ToListAsync(cancellationToken);
+    }
+
+    public Task<int> CountApprovedForUserAsync(Guid localUserId, CancellationToken cancellationToken = default)
+        => dbContext.FollowRequests.CountAsync(x => x.Approved && x.LocalUserId == localUserId, cancellationToken);
 }
 

@@ -38,7 +38,10 @@ public enum AuthChallengeKind
     PasskeySignIn,
 
     /// <summary>Registering a new passkey.</summary>
-    PasskeyRegistration
+    PasskeyRegistration,
+
+    /// <summary>A signed-in account proving a second factor again before changing its two-factor settings.</summary>
+    StepUp
 }
 
 /// <summary>
@@ -57,5 +60,6 @@ public sealed class AuthChallenge
     /// <summary>The WebAuthn options sent to the browser, which the answer is checked against.</summary>
     public string? OptionsJson { get; set; }
     public int FailedAttempts { get; set; }
+    public DateTimeOffset CreatedUtc { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset ExpiresUtc { get; set; }
 }

@@ -20,6 +20,7 @@ public sealed class ApiImagesController : ControllerBase
     private readonly IAuthService _authService;
     private readonly IFollows _follows;
     private readonly PostOptions _postOptions;
+    private readonly IImageProcessor? _imageProcessor;
 
     public ApiImagesController(
         IImageRepository imageRepository,
@@ -29,8 +30,10 @@ public sealed class ApiImagesController : ControllerBase
         IAuthService authService,
         IFollows follows,
         IOptions<PostOptions> postOptions,
-        ILocalBoosts boosts)
+        ILocalBoosts boosts,
+        IImageProcessor? imageProcessor = null)
     {
+        _imageProcessor = imageProcessor;
         _boosts = boosts;
         _follows = follows;
         _postOptions = postOptions.Value;
@@ -131,6 +134,25 @@ public sealed class ApiImagesController : ControllerBase
             return ValidationProblem($"{tooLarge.FileName} is larger than {_postOptions.MaxFileBytes / 1_000_000} MB.");
         }
 
+        // What each file is, from its bytes: anything that isn't a web image is refused, whatever it claimed to be.
+        var contentTypes = new List<string?>(uploads.Count);
+        foreach (var upload in uploads)
+        {
+            if (_imageProcessor is null)
+            {
+                contentTypes.Add(null);
+                continue;
+            }
+
+            await using var header = upload.OpenReadStream();
+            if (_imageProcessor.DetectContentType(header) is not { } detected || !ImageFormats.Web.Contains(detected))
+            {
+                return ValidationProblem($"{upload.FileName} isn't a JPEG, PNG, GIF, WebP or AVIF image.");
+            }
+
+            contentTypes.Add(detected);
+        }
+
         // altTexts line up with the files; a lone altText is the first image's.
         string?[] alts = altTexts is { Length: > 0 } ? [.. altTexts] : [altText];
         if (alts.Length > uploads.Count)
@@ -170,7 +192,8 @@ public sealed class ApiImagesController : ControllerBase
                 i < alts.Length ? alts[i] : null,
                 single ? width : null,
                 single ? height : null,
-                single ? blurHash : null))
+                single ? blurHash : null,
+                contentTypes[i]))
             .ToList();
 
         var post = await _imagePostingService.CreatePostAsync(

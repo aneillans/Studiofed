@@ -16,7 +16,7 @@ internal sealed class NoFollows : IFollows
     public Task<FollowState> FollowAsync(HttpRequest request, LocalUser viewer, FollowTarget target, CancellationToken cancellationToken = default) => Task.FromResult(FollowState.None);
     public Task UnfollowAsync(HttpRequest request, LocalUser viewer, FollowTarget target, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task<IReadOnlyList<FollowedAccount>> ListFollowingAsync(Guid viewerId, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<FollowedAccount>>([]);
-    public Task<IReadOnlyList<string>> ListFollowingActorIdsAsync(HttpRequest request, Guid userId, int limit, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<string>>([]);
+    public Task<IReadOnlyList<string>> ListFollowingActorIdsAsync(HttpRequest request, Guid userId, int limit, int skip = 0, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<string>>([]);
     public Task<int> CountFollowingAsync(Guid userId, CancellationToken cancellationToken = default) => Task.FromResult(0);
     public Task<bool> IsApprovedFollowerAsync(Guid ownerId, Guid viewerId, CancellationToken cancellationToken = default) => Task.FromResult(false);
     public Task<bool> IsApprovedFollowerAsync(string ownerUsername, Guid viewerId, CancellationToken cancellationToken = default) => Task.FromResult(false);

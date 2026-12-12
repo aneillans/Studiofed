@@ -98,6 +98,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.HasIndex(x => x.Email).IsUnique();
             entity.Property(x => x.Username).HasMaxLength(64);
             entity.Ignore(x => x.IsActive);
+            // Two requests racing with one authenticator code: only the first to move the last used step on saves.
+            entity.Property(x => x.TotpLastStep).IsConcurrencyToken();
             entity.Property(x => x.LifecycleBaseUrl).HasMaxLength(2048);
             entity.Property(x => x.MovedToUri).HasMaxLength(2048);
             entity.HasIndex(x => x.SuspendedUtc);
@@ -190,6 +192,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
 
         modelBuilder.Entity<RecoveryCode>(entity =>
         {
+            // Two requests racing with one code: only the first to mark it used saves.
+            entity.Property(x => x.UsedUtc).IsConcurrencyToken();
             entity.HasQueryFilter(x => x.LocalUser != null);
             entity.HasIndex(x => x.LocalUserId);
             entity.HasOne(x => x.LocalUser).WithMany().HasForeignKey(x => x.LocalUserId).OnDelete(DeleteBehavior.Cascade);
@@ -208,6 +212,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         {
             entity.HasIndex(x => x.TokenHash).IsUnique();
             entity.HasIndex(x => x.ExpiresUtc);
+            entity.HasIndex(x => new { x.LocalUserId, x.CreatedUtc });
         });
 
         modelBuilder.Entity<UserSession>(entity =>

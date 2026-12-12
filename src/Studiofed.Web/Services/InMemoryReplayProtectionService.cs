@@ -6,20 +6,17 @@ public sealed class InMemoryReplayProtectionService : IReplayProtectionService
 {
     private readonly ConcurrentDictionary<string, DateTimeOffset> _seen = new(StringComparer.Ordinal);
 
-    public bool TryRegister(string key, DateTimeOffset expiresAtUtc)
+    public Task<bool> TryRegisterAsync(string key, DateTimeOffset expiresAtUtc, CancellationToken cancellationToken = default)
     {
-        return _seen.TryAdd(key, expiresAtUtc);
-    }
-
-    public void Cleanup(DateTimeOffset nowUtc)
-    {
+        var now = DateTimeOffset.UtcNow;
         foreach (var kvp in _seen)
         {
-            if (kvp.Value <= nowUtc)
+            if (kvp.Value <= now)
             {
                 _seen.TryRemove(kvp.Key, out _);
             }
         }
+
+        return Task.FromResult(expiresAtUtc > now && _seen.TryAdd(key, expiresAtUtc));
     }
 }
-
