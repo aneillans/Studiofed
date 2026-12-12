@@ -6,14 +6,13 @@ namespace Studiofed.Web.Controllers;
 /// <summary>
 /// Remote posts in the same shape as local ones (see <see cref="ApiImagesController.ToResponse"/>), plus
 /// <c>remote</c>, <c>url</c>, <c>sensitive</c> and <c>contentWarning</c>. Image URLs point at the author's server.
-/// likeCount only counts likes from people here: other servers' likes aren't known. In the feed, a post there because
-/// someone boosted it has <c>boostedBy</c> (the booster) and <c>boostedUtc</c>.
+/// likeCount and boostCount only count likes and boosts from people here: other servers' aren't known. In the feed,
+/// a post there because someone boosted it has <c>boostedBy</c> (the booster) and <c>boostedUtc</c>.
 /// </summary>
 internal static class RemotePostResponses
 {
-    public static object ToResponse(RemotePost post, LikeStats likes, RemoteBoost? boost = null)
+    public static object ToResponse(RemotePost post, LikeStats likes, BoostStats boosts = default, BoostedBy? boost = null)
     {
-        var booster = boost?.Booster;
         var actor = post.RemoteActor!;
         var cover = post.Cover;
         return new
@@ -42,16 +41,12 @@ internal static class RemotePostResponses
             mediaCount = post.Media.Count,
             likeCount = likes.Count,
             likedByMe = likes.LikedByMe,
+            boostCount = boosts.Count,
+            boostedByMe = boosts.BoostedByMe,
             post.Sensitive,
             post.ContentWarning,
             license = post.License?.Info() is { } license ? new { license.Code, license.Name, license.Label, license.Url } : null,
-            boostedBy = booster is null ? null : new
-            {
-                handle = $"{booster.Username}@{booster.Domain}",
-                displayName = string.IsNullOrWhiteSpace(booster.DisplayName) ? booster.Username : booster.DisplayName,
-                avatarUrl = booster.AvatarUrl,
-                profileUrl = booster.ProfileUrl ?? booster.Uri
-            },
+            boostedBy = boost?.Account(),
             boostedUtc = boost?.BoostedUtc,
             media = post.Ordered.Select(m => new
             {
@@ -67,4 +62,37 @@ internal static class RemotePostResponses
             }).ToList()
         };
     }
+}
+
+/// <summary>
+/// Who boosted a post into a list, and when. <c>handle</c> is user@server for someone elsewhere and the bare username
+/// for someone here, so <c>/@handle</c> opens their page either way.
+/// </summary>
+internal sealed record BoostedBy(string Handle, string DisplayName, string? AvatarUrl, string ProfileUrl, DateTimeOffset BoostedUtc)
+{
+    public static BoostedBy Remote(RemoteBoost boost)
+    {
+        var booster = boost.Booster!;
+        return new(
+            $"{booster.Username}@{booster.Domain}",
+            string.IsNullOrWhiteSpace(booster.DisplayName) ? booster.Username : booster.DisplayName,
+            booster.AvatarUrl,
+            booster.ProfileUrl ?? booster.Uri,
+            boost.BoostedUtc);
+    }
+
+    public static BoostedBy Local(LocalBoost boost) => new(
+        boost.Booster.Username,
+        string.IsNullOrWhiteSpace(boost.Booster.DisplayName) ? boost.Booster.Username : boost.Booster.DisplayName,
+        MediaUrls.ResolveAvatarUrl(boost.Booster.Username, boost.Booster.IconUrl),
+        $"/@{boost.Booster.Username}",
+        boost.BoostedUtc);
+
+    public object Account() => new { handle = Handle, displayName = DisplayName, avatarUrl = AvatarUrl, profileUrl = ProfileUrl };
+
+    /// <summary>The response for a boost by someone here, local or remote post alike.</summary>
+    public static object ToResponse(LocalBoost boost, LikeStats likes, BoostStats boosts, string handleDomain)
+        => boost.Post is { } post
+            ? ApiImagesController.ToResponse(post, likes, handleDomain, boosts, Local(boost))
+            : RemotePostResponses.ToResponse(boost.RemotePost!, likes, boosts, Local(boost));
 }

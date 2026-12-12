@@ -721,7 +721,7 @@ public sealed class RemotePostsTests
 
     private static async Task<List<JsonElement>> FeedFor(AppDbContext db, LocalUser viewer, int limit = 30, DateTimeOffset? before = null)
     {
-        var controller = new ApiFeedController(db, new FixedViewer(viewer), TestLikes.For(db))
+        var controller = new ApiFeedController(db, new FixedViewer(viewer), TestLikes.For(db), TestBoosts.For(db))
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -732,7 +732,7 @@ public sealed class RemotePostsTests
     private static string? Caption(JsonElement post) => post.GetProperty("caption").GetString() is { } c && c.StartsWith("Golden") ? post.GetProperty("url").GetString()!.Split('/').Last() : post.GetProperty("caption").GetString();
 
     private static ApiRemotePostsController RemoteApi(AppDbContext db, LocalUser? viewer, RemoteContentAccess access = RemoteContentAccess.Public)
-        => new(db, new FixedViewer(viewer), TestLikes.For(db), Microsoft.Extensions.Options.Options.Create(new FederationOptions { RemoteContentAccess = access }))
+        => new(db, new FixedViewer(viewer), TestLikes.For(db), TestBoosts.For(db), Microsoft.Extensions.Options.Options.Create(new FederationOptions { RemoteContentAccess = access }))
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };

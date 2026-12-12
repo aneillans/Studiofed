@@ -25,6 +25,7 @@ public sealed class FederationController : ControllerBase
     private readonly IRemotePosts? _remotePosts;
     private readonly IComments? _comments;
     private readonly IBoosts? _boosts;
+    private readonly ILocalBoosts? _localBoosts;
     private readonly AccountMoves? _moves;
     private readonly IRelayFollows? _relayFollows;
     private readonly IRelayParticipationStore? _relayParticipation;
@@ -46,8 +47,10 @@ public sealed class FederationController : ControllerBase
         IBoosts? boosts = null,
         AccountMoves? moves = null,
         IRelayFollows? relayFollows = null,
-        IRelayParticipationStore? relayParticipation = null)
+        IRelayParticipationStore? relayParticipation = null,
+        ILocalBoosts? localBoosts = null)
     {
+        _localBoosts = localBoosts;
         _moves = moves;
         _relayFollows = relayFollows;
         _relayParticipation = relayParticipation;
@@ -235,7 +238,7 @@ public sealed class FederationController : ControllerBase
             id = $"{_urls.Base(Request)}/posts/{id}/shares",
             type = "OrderedCollection",
             totalItems = await _announceActivityRepository.CountByPostAsync(id, cancellationToken),
-            orderedItems = shares.Select(x => x.RemoteActorId)
+            orderedItems = shares.Select(x => x.RemoteActorId ?? _urls.Absolute(Request, $"/users/{x.LocalUser?.Username}"))
         });
 
         return new JsonResult(payload)
@@ -301,12 +304,22 @@ public sealed class FederationController : ControllerBase
         limit = Math.Clamp(limit, 1, 100);
         var activities = await _activityRepository.ListOutboxAsync(username, limit, cancellationToken);
 
+        // Posts' Creates are stored; boosts are listed from the boosts themselves, so one undone or of a post since
+        // deleted or hidden drops out. Boosts of public and unlisted posts are listed, as those posts' Creates are.
+        var boosts = _localBoosts is null ? [] : await _localBoosts.ListForUserAsync(username, null, limit, cancellationToken);
+        var items = activities.Select(x => (At: x.CreatedUtc, Item: WithoutContext(x.PayloadJson)))
+            .Concat(boosts.Select(b => (At: b.BoostedUtc, Item: WithoutContext(JsonSerializer.Serialize(_localBoosts!.AnnounceFor(Request, b))))))
+            .OrderByDescending(x => x.At)
+            .Take(limit)
+            .Select(x => x.Item)
+            .ToList();
+
         var collection = ActivityPubJson.Document(new
         {
             id = $"{_urls.Base(Request)}/users/{username}/outbox",
             type = "OrderedCollection",
-            totalItems = activities.Count,
-            orderedItems = activities.Select(x => WithoutContext(x.PayloadJson))
+            totalItems = items.Count,
+            orderedItems = items
         });
 
         return new JsonResult(collection)

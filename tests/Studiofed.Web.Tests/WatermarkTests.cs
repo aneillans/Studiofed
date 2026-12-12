@@ -389,7 +389,7 @@ public sealed class WatermarkTests
         var owner = Save(db, new LocalUser { Username = "alice", DefaultLicense = PhotoLicense.CcByNc });
         var (posting, _, _) = Posting(db);
         var controller = new ApiImagesController(new PostgresImageRepository(db), posting, TestLikes.For(db), new PostgresAnnounceActivityRepository(db),
-            new InteractionKit.Viewers(owner), new NoFollows(), Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.PostOptions()))
+            new InteractionKit.Viewers(owner), new NoFollows(), Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.PostOptions()), TestBoosts.For(db))
         {
             ControllerContext = InteractionKit.Context()
         };
@@ -558,11 +558,12 @@ public sealed class WatermarkTests
             new FakeImageProcessor(),
             new FixedMetadataReader(PhotoExif.Empty),
             queue,
-            NullLogger<ImagePostingService>.Instance);
+            NullLogger<ImagePostingService>.Instance,
+            new PostgresAnnounceActivityRepository(db));
         return (service, queue, storage);
     }
 
-    private sealed class NoRelays : IRelayService
+    internal sealed class NoRelays : IRelayService
     {
         public Task<IReadOnlyList<string>> ListRelayInboxesAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<string>>([]);
         public object BuildRelayActor(HttpRequest request, string? publicKeyPem) => throw new NotSupportedException();
@@ -570,7 +571,7 @@ public sealed class WatermarkTests
         public Task<IReadOnlyList<RelaySubscription>> ListSubscriptionsAsync(int limit, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
-    private sealed class MemoryStorage : IMediaStorage
+    internal sealed class MemoryStorage : IMediaStorage
     {
         public Dictionary<string, (byte[] Content, string ContentType)> Objects { get; } = [];
 

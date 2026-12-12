@@ -2,7 +2,7 @@ import { errorFrom, StudiofedError } from './errors.js';
 import { LICENSES } from './licenses.js';
 import { normalise, refreshTokens } from './oauth.js';
 import type {
-  Account, Album, AlbumChanges, AlbumChoice, LikeState, Comment, FileData, ImageInput, License, NewAlbum, NewPost, Page, Post, PostChanges,
+  Account, Album, AlbumChanges, AlbumChoice, BoostState, LikeState, Comment, FileData, ImageInput, License, NewAlbum, NewPost, Page, Post, PostChanges,
   PostLimits, ProfileChanges, Tokens,
 } from './types.js';
 
@@ -160,7 +160,10 @@ export class Studiofed {
   }
 }
 
-/** Posts: one to ten images or short videos with a caption. Writing needs `write:posts`; likes need `write:likes`. */
+/**
+ * Posts: one to ten images or short videos with a caption. Writing needs `write:posts`; likes need `write:likes`;
+ * boosts need `write:boosts`.
+ */
 export class Posts {
   constructor(private readonly client: Studiofed) {}
 
@@ -201,9 +204,14 @@ export class Posts {
     return this.client.request('/api/images', { query: { ...page(options), tag: options.tag } });
   }
 
-  /** An account's posts that the token's account may see. */
-  byUser(username: string, options: Page = {}): Promise<Post[]> {
-    return this.client.request(`/api/images/user/${encodeURIComponent(username)}`, { query: page(options) });
+  /**
+   * An account's posts that the token's account may see. With `boosts`, the posts they boosted are mixed in, each
+   * with `boostedBy`; page on from the last post's `boostedUtc ?? createdUtc`.
+   */
+  byUser(username: string, options: Page & { boosts?: boolean } = {}): Promise<Post[]> {
+    return this.client.request(`/api/images/user/${encodeURIComponent(username)}`, {
+      query: { ...page(options), boosts: options.boosts ? 'true' : undefined },
+    });
   }
 
   /** Likes a post. `remote` for a post from another server, whose author's server is told. */
@@ -213,6 +221,18 @@ export class Posts {
 
   unlike(id: string, options: { remote?: boolean } = {}): Promise<LikeState> {
     return this.client.request(`${postPath(id, options.remote)}/like`, { method: 'DELETE' });
+  }
+
+  /**
+   * Boosts a public or unlisted post, your own included, to your followers. `remote` for a post from another server,
+   * whose author's server is told. Boosting twice keeps one boost; unboost and boost again to put it back at the top.
+   */
+  boost(id: string, options: { remote?: boolean } = {}): Promise<BoostState> {
+    return this.client.request(`${postPath(id, options.remote)}/boost`, { method: 'POST' });
+  }
+
+  unboost(id: string, options: { remote?: boolean } = {}): Promise<BoostState> {
+    return this.client.request(`${postPath(id, options.remote)}/boost`, { method: 'DELETE' });
   }
 }
 

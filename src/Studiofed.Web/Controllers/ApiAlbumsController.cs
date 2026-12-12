@@ -9,7 +9,7 @@ namespace Studiofed.Web.Controllers;
 [AppScopes(Read = AppScopes.Read, Write = AppScopes.WriteAlbums)]
 [ApiController]
 [Route("api/albums")]
-public sealed class ApiAlbumsController(Albums albums, IUserRepository users, IFollows follows, ILikes likes, IAuthService authService) : ControllerBase
+public sealed class ApiAlbumsController(Albums albums, IUserRepository users, IFollows follows, ILikes likes, IAuthService authService, ILocalBoosts boosts) : ControllerBase
 {
     /// <summary>
     /// An account's albums, newest first. Others only see albums holding something they may see; the owner sees all.
@@ -71,10 +71,11 @@ public sealed class ApiAlbumsController(Albums albums, IUserRepository users, IF
 
         var (posts, positions) = await albums.PostsAsync(album, audience, Math.Clamp(limit, 1, 100), before, after, cancellationToken);
         var stats = await likes.ForPostsAsync([.. posts.Select(p => p.Id)], viewer?.Id, cancellationToken);
+        var boostStats = await boosts.ForPostsAsync([.. posts.Select(p => p.Id)], viewer?.Id, cancellationToken);
         var domain = Watermarks.HandleDomain(Request);
         return Ok(posts.Select(p => new
         {
-            post = ApiImagesController.ToResponse(p, stats.GetValueOrDefault(p.Id), domain),
+            post = ApiImagesController.ToResponse(p, stats.GetValueOrDefault(p.Id), domain, boostStats.GetValueOrDefault(p.Id)),
             albumPosition = positions.TryGetValue(p.Id, out var position) ? position : (int?)null
         }).Select(x => Flatten(x.post, x.albumPosition)));
     }
@@ -170,6 +171,7 @@ public sealed class ApiAlbumsController(Albums albums, IUserRepository users, IF
     {
         var covers = views.Where(x => x.Cover is not null).Select(x => x.Cover!.Id).ToList();
         var stats = await likes.ForPostsAsync(covers, viewer?.Id, cancellationToken);
+        var boostStats = await boosts.ForPostsAsync(covers, viewer?.Id, cancellationToken);
         var domain = Watermarks.HandleDomain(Request);
         return [.. views.Select(x => (object)new
         {
@@ -180,7 +182,7 @@ public sealed class ApiAlbumsController(Albums albums, IUserRepository users, IF
             kind = x.Album.Kind == AlbumKind.Tags ? "tags" : "manual",
             x.Album.Tags,
             x.PostCount,
-            cover = x.Cover is null ? null : ApiImagesController.ToResponse(x.Cover, stats.GetValueOrDefault(x.Cover.Id), domain),
+            cover = x.Cover is null ? null : ApiImagesController.ToResponse(x.Cover, stats.GetValueOrDefault(x.Cover.Id), domain, boostStats.GetValueOrDefault(x.Cover.Id)),
             isOwner = viewer?.Id == x.Album.OwnerId,
             x.Album.CreatedUtc,
             x.Album.UpdatedUtc

@@ -54,6 +54,8 @@ test('posts.update, delete, list, byUser and likes use the right calls', async (
     route('GET', '/api/images/user/alice', () => json([])),
     route('POST', '/api/images/p1/like', () => json({ likeCount: 1, likedByMe: true })),
     route('DELETE', '/api/remote-posts/r1/like', () => json({ likeCount: 0, likedByMe: false })),
+    route('POST', '/api/remote-posts/r1/boost', () => json({ boostCount: 1, boostedByMe: true })),
+    route('DELETE', '/api/images/p1/boost', () => json({ boostCount: 0, boostedByMe: false })),
   ]);
   const api = client(server);
 
@@ -61,16 +63,20 @@ test('posts.update, delete, list, byUser and likes use the right calls', async (
   assert.equal(updated.license, 'cc0');
   assert.equal(await api.posts.delete('p1'), undefined);
   await api.posts.list({ limit: 5, tag: 'sky', before: new Date('2026-01-02T03:04:05Z') });
-  await api.posts.byUser('alice');
+  await api.posts.byUser('alice', { boosts: true });
   assert.deepEqual(await api.posts.like('p1'), { likeCount: 1, likedByMe: true });
   assert.equal((await api.posts.unlike('r1', { remote: true })).likedByMe, false);
+  assert.deepEqual(await api.posts.boost('r1', { remote: true }), { boostCount: 1, boostedByMe: true });
+  assert.equal((await api.posts.unboost('p1')).boostedByMe, false);
 
   const list = server.requests[2].url;
   assert.equal(list.searchParams.get('limit'), '5');
   assert.equal(list.searchParams.get('tag'), 'sky');
   assert.equal(list.searchParams.get('before'), '2026-01-02T03:04:05.000Z');
+  assert.equal(server.requests[3].url.searchParams.get('boosts'), 'true');
   assert.deepEqual(server.requests.map(r => `${r.method} ${r.path}`), [
     'PATCH /api/images/p1', 'DELETE /api/images/p1', 'GET /api/images', 'GET /api/images/user/alice', 'POST /api/images/p1/like', 'DELETE /api/remote-posts/r1/like',
+    'POST /api/remote-posts/r1/boost', 'DELETE /api/images/p1/boost',
   ]);
 });
 

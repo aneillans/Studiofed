@@ -55,6 +55,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<Comment> Comments => Set<Comment>();
     public DbSet<AnnounceActivity> AnnounceActivities => Set<AnnounceActivity>();
     public DbSet<RemoteBoost> RemoteBoosts => Set<RemoteBoost>();
+    public DbSet<RemotePostBoost> RemotePostBoosts => Set<RemotePostBoost>();
     public DbSet<LegacyRedirect> LegacyRedirects => Set<LegacyRedirect>();
     public DbSet<DeleteActivity> DeleteActivities => Set<DeleteActivity>();
     public DbSet<UpdateActivity> UpdateActivities => Set<UpdateActivity>();
@@ -455,12 +456,37 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
 
         modelBuilder.Entity<AnnounceActivity>(entity =>
         {
+            // As with likes, a suspended or deleted local booster's boosts drop out of every query.
+            entity.HasQueryFilter(x => x.LocalUserId == null || x.LocalUser != null);
             entity.HasIndex(x => x.ActivityId).IsUnique();
+            // Nulls are distinct in Postgres, so each index only constrains the boosts that set its column.
             entity.HasIndex(x => new { x.PostId, x.RemoteActorId }).IsUnique();
+            entity.HasIndex(x => new { x.PostId, x.LocalUserId }).IsUnique();
+            entity.HasIndex(x => new { x.LocalUserId, x.CreatedUtc });
             entity.HasIndex(x => x.RemoteActorId);
             entity.HasOne(x => x.Post)
                 .WithMany()
                 .HasForeignKey(x => x.PostId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(x => x.LocalUser)
+                .WithMany()
+                .HasForeignKey(x => x.LocalUserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<RemotePostBoost>(entity =>
+        {
+            entity.HasQueryFilter(x => x.LocalUser != null);
+            entity.HasIndex(x => x.ActivityId).IsUnique();
+            entity.HasIndex(x => new { x.RemotePostId, x.LocalUserId }).IsUnique();
+            entity.HasIndex(x => new { x.LocalUserId, x.CreatedUtc });
+            entity.HasOne(x => x.RemotePost)
+                .WithMany()
+                .HasForeignKey(x => x.RemotePostId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(x => x.LocalUser)
+                .WithMany()
+                .HasForeignKey(x => x.LocalUserId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

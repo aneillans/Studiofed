@@ -24,6 +24,13 @@ public interface IActivityPubService
     object BuildLikeActivity(HttpRequest request, string actorUsername, string objectUri, string likeActivityId);
     object BuildUndoActivity(HttpRequest request, string actorUsername, object targetObject);
 
+    /// <summary>
+    /// An Announce (boost) of <paramref name="objectUri"/> by the local user <paramref name="actorUsername"/>, addressed
+    /// as Mastodon addresses a reblog: public, or to followers with the public in cc when the boosted post is unlisted.
+    /// The author is in cc either way, so their server counts the boost.
+    /// </summary>
+    object BuildAnnounceActivity(HttpRequest request, string actorUsername, string announceActivityId, string objectUri, string authorUri, bool unlisted, DateTimeOffset published);
+
     /// <summary>A local comment as a Note replying to <paramref name="parent"/>, without a context (for embedding).</summary>
     object BuildCommentObject(HttpRequest request, string authorUsername, Comment comment, CommentParent parent);
 

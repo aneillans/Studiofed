@@ -78,6 +78,7 @@ public static class AppScopes
     public const string WriteAlbums = "write:albums";
     public const string WriteComments = "write:comments";
     public const string WriteLikes = "write:likes";
+    public const string WriteBoosts = "write:boosts";
     public const string WriteFollows = "write:follows";
     public const string WriteProfile = "write:profile";
 
@@ -90,6 +91,7 @@ public static class AppScopes
         (WriteAlbums, "Create, edit and delete your albums"),
         (WriteComments, "Comment, and delete your comments"),
         (WriteLikes, "Like and unlike posts"),
+        (WriteBoosts, "Boost posts to your followers, and undo boosts"),
         (WriteFollows, "Follow and unfollow, and approve or refuse follow requests"),
         (WriteProfile, "Change your profile and posting preferences (not your email or password)")
     ];

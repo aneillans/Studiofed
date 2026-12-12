@@ -1436,6 +1436,8 @@ img.avatar { object-fit: cover; }
 }
 .is-pop { animation: studiofedPop 0.34s cubic-bezier(0.34, 1.56, 0.64, 1); }
 .icon-btn[data-toggle="like"].is-on { color: var(--accent); }
+/* The boost arrows are strokes: colour them, don't fill them. */
+.icon-btn[data-toggle="boost"].is-on svg { fill: none; stroke: currentColor; }
 .icon-btn[data-toggle="like"].is-on svg { fill: currentColor; }
 .icon-btn.is-on[data-toggle="save"] { color: var(--fg); }
 .icon-btn.is-on[data-toggle="save"] svg { fill: currentColor; }

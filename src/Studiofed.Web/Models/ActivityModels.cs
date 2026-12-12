@@ -37,15 +37,38 @@ public sealed class RemotePostLike
 }
 
 /// <summary>
-/// Represents an Announce (share/boost) activity in the Fediverse.
-/// Used to track when remote users share posts with optional commentary.
+/// A local user's boost (ActivityPub Announce) of a remote post. The post is kept while the boost lasts.
+/// </summary>
+public sealed class RemotePostBoost
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid RemotePostId { get; set; }
+    public RemotePost? RemotePost { get; set; }
+    public Guid LocalUserId { get; set; }
+    public LocalUser? LocalUser { get; set; }
+
+    /// <summary>The id of the Announce we sent, which an unboost's Undo names.</summary>
+    public string ActivityId { get; set; } = string.Empty;
+    public DateTimeOffset CreatedUtc { get; set; } = DateTimeOffset.UtcNow;
+}
+
+/// <summary>
+/// A boost (ActivityPub Announce) of a local post, by a remote actor or a local user.
 /// </summary>
 public sealed class AnnounceActivity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid PostId { get; set; }
     public ImagePost? Post { get; set; }
-    public string RemoteActorId { get; set; } = string.Empty;
+
+    /// <summary>The remote booster's actor URI; null for a local user's boost.</summary>
+    public string? RemoteActorId { get; set; }
+
+    /// <summary>The local booster; null for a remote actor's boost.</summary>
+    public Guid? LocalUserId { get; set; }
+    public LocalUser? LocalUser { get; set; }
+
+    /// <summary>The Announce's id, which an Undo names: the remote one received, or the one we sent.</summary>
     public string ActivityId { get; set; } = string.Empty;
     public string? Content { get; set; }  // Optional caption/commentary
     public DateTimeOffset CreatedUtc { get; set; } = DateTimeOffset.UtcNow;

@@ -48,7 +48,12 @@ function GalleryTile({ post, index, columnWidth, token, showAuthor, showVisibili
         </SensitiveCover>
         {post.mediaCount > 1 && <ImageCount count={post.mediaCount} />}
         {post.animated && <AnimatedBadge />}
-        {showVisibility && post.visibility && post.visibility !== 'Public' && (
+        {post.boostedBy && (
+          <span className="gallery-badge" title={`Boosted by @${post.boostedBy.handle}, by @${post.username}`}>
+            <svg width="12" height="12" aria-hidden="true"><use href="#i-boost" /></svg> @{post.username}
+          </span>
+        )}
+        {!post.boostedBy && showVisibility && post.visibility && post.visibility !== 'Public' && (
           <span className="gallery-badge">{formatVisibility(post.visibility)}</span>
         )}
         {showAuthor && (

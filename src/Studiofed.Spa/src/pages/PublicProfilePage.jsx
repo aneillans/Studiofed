@@ -179,8 +179,9 @@ export function PublicProfilePage() {
   const profile = result.profile;
   const followState = profile?.viewerFollowState;
 
-  // Reloaded when the viewer's follow changes: approved followers also see followers-only works.
-  const paged = usePagedPosts(remoteHost ? null : `${authBase}/images/user/${encodeURIComponent(username)}`, { token, pageSize: 30, reloadKey: followState });
+  // Reloaded when the viewer's follow changes: approved followers also see followers-only works. Their boosts are
+  // mixed in, placed by when they boosted.
+  const paged = usePagedPosts(remoteHost ? null : `${authBase}/images/user/${encodeURIComponent(username)}?boosts=true`, { token, pageSize: 30, reloadKey: followState });
   const posts = paged.loading ? [] : paged.items;
 
   // One address per person: /devuser and /@DevUser both settle on /@devuser.

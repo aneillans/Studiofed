@@ -347,6 +347,37 @@ public sealed class ActivityPubService : IActivityPubService
         };
     }
 
+    public object BuildAnnounceActivity(HttpRequest request, string actorUsername, string announceActivityId, string objectUri, string authorUri, bool unlisted, DateTimeOffset published)
+    {
+        var actorUrl = BuildAbsoluteUrl(request, $"/users/{actorUsername}");
+        var followers = $"{actorUrl}/followers";
+        var cc = new List<string>();
+        if (unlisted)
+        {
+            cc.Add(PublicAudience);
+        }
+        else
+        {
+            cc.Add(followers);
+        }
+
+        if (authorUri != actorUrl)
+        {
+            cc.Add(authorUri);
+        }
+
+        return ActivityPubJson.Document(new
+        {
+            id = announceActivityId,
+            type = "Announce",
+            actor = actorUrl,
+            published,
+            to = new[] { unlisted ? followers : PublicAudience },
+            cc,
+            @object = objectUri
+        });
+    }
+
     public object BuildUndoActivity(HttpRequest request, string actorUsername, object targetObject)
     {
         var actorUrl = BuildAbsoluteUrl(request, $"/users/{actorUsername}");

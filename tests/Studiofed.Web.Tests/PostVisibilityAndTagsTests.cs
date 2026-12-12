@@ -824,7 +824,8 @@ public sealed class PostVisibilityAndTagsTests
                 processor ?? new FakeImageProcessor(),
                 new FixedMetadataReader(exif ?? PhotoExif.Empty),
                 Renditions,
-                NullLogger<ImagePostingService>.Instance);
+                NullLogger<ImagePostingService>.Instance,
+                new FakeAnnounces());
         }
     }
 
@@ -837,7 +838,7 @@ public sealed class PostVisibilityAndTagsTests
         public ApiHarness(AuthUser? viewer, ImagePost? post = null)
         {
             Images.Post = post;
-            Controller = new ApiImagesController(Images, Posting, new FakeLikes(), new FakeAnnounces(), new FakeAuth(viewer), new NoFollows(), Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.PostOptions()))
+            Controller = new ApiImagesController(Images, Posting, new FakeLikes(), new FakeAnnounces(), new FakeAuth(viewer), new NoFollows(), Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.PostOptions()), new NoBoosts())
             {
                 ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
             };
@@ -1046,7 +1047,7 @@ public sealed class PostVisibilityAndTagsTests
     private sealed class FakeAnnounces : IAnnounceActivityRepository
     {
         public Task<AnnounceActivity> AddAsync(AnnounceActivity announce, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<IReadOnlyList<AnnounceActivity>> GetByPostAsync(Guid postId, int limit, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<AnnounceActivity>> GetByPostAsync(Guid postId, int limit, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<AnnounceActivity>>([]);
         public Task<int> CountByPostAsync(Guid postId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<bool> RemoveAsync(Guid postId, string remoteActorId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }

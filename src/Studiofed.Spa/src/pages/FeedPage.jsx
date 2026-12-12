@@ -9,12 +9,14 @@ import { MediaImage } from '../components/MediaImage';
 import { ImageCount } from '../components/ImageCount';
 import { SensitiveCover, WarningLabel, WarningNotice } from '../components/SensitiveCover';
 import { LikeButton } from '../components/LikeButton';
+import { BoostButton } from '../components/BoostButton';
 import { LinkedText } from '../components/LinkedText';
 import { ShareButton } from '../components/ShareButton';
 import { LoadMore } from '../components/LoadMore';
 import { usePagedPosts } from '../hooks/usePagedPosts';
 import { postPath } from '../api/posts';
 import { useLike } from '../hooks/useLike';
+import { useBoost } from '../hooks/useBoost';
 import { usePlayback } from '../hooks/usePlayback';
 import { AnimatedBadge } from '../components/AnimatedBadge';
 import { useSensitive } from '../hooks/useSensitive';
@@ -26,6 +28,7 @@ function moodForIndex(i) {
 
 function FeedCard({ post, index, token }) {
   const like = useLike(post, token);
+  const boost = useBoost(post, token);
   const sensitivity = useSensitive(post);
   const { playing, hover } = usePlayback(post.animated, { hold: sensitivity.hideMedia });
 
@@ -41,7 +44,7 @@ function FeedCard({ post, index, token }) {
 
   return (
     <article className="feed-card reveal hover-lift" data-card>
-      {/* In the feed because an account you follow boosted it. */}
+      {/* In the feed because you, or an account you follow, boosted it. */}
       {post.boostedBy && (
         <p className="feed-card__boost">
           <svg width="16" height="16" aria-hidden="true"><use href="#i-boost" /></svg>
@@ -81,6 +84,7 @@ function FeedCard({ post, index, token }) {
 
       <div className="feed-card__actions">
         {token && <LikeButton like={like} size="22" />}
+        {token && <BoostButton post={post} boost={boost} size="22" />}
         {token && (
           <Link className="icon-btn" to={postPath(post)} aria-label="Comments">
             <svg width="22" height="22" aria-hidden="true"><use href="#i-comment" /></svg>
