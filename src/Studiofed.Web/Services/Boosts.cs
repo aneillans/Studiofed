@@ -52,9 +52,7 @@ public sealed class Boosts(AppDbContext db, IRemotePosts remotePosts, PublicUrls
             return;
         }
 
-        var boostedUtc = InboundChecks.Text(activity, "published") is { } text && DateTimeOffset.TryParse(text, out var published) && published < DateTimeOffset.UtcNow
-            ? published
-            : DateTimeOffset.UtcNow;
+        var boostedUtc = InboundChecks.TimeOr(activity, "published", DateTimeOffset.UtcNow);
 
         if (await InboundChecks.LocalPostIdAsync(db, urls, objectId, request, cancellationToken) is { } postId)
         {

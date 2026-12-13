@@ -789,7 +789,7 @@ public sealed class RemotePosts(
 
         var content = Text(obj, "content") ?? FirstMapValue(obj, "contentMap") ?? Text(obj, "name") ?? string.Empty;
         var now = DateTimeOffset.UtcNow;
-        var published = DateTimeOffset.TryParse(Text(obj, "published"), out var p) && p < now ? p : now;
+        var published = InboundChecks.TimeOr(obj, "published", now);
         var warning = Text(obj, "summary") is { } summary ? ActivityPubText.FromHtml(summary) : null;
 
         return new RemotePost

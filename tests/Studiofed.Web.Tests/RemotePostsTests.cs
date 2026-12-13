@@ -139,6 +139,19 @@ public sealed class RemotePostsTests
     }
 
     [Fact]
+    public async Task Create_StoresAnOffsetPublishedTimeAsUtc()
+    {
+        var (db, posts) = New();
+        Follow(db, true);
+
+        await posts.HandleAsync(Activity("Create", Carol, Note("1", published: "2026-12-13T01:53:00+01:00")), false);
+
+        var post = await db.RemotePosts.SingleAsync();
+        Assert.Equal(TimeSpan.Zero, post.PublishedUtc.Offset);
+        Assert.Equal(new DateTimeOffset(2026, 12, 13, 0, 53, 0, TimeSpan.Zero), post.PublishedUtc);
+    }
+
+    [Fact]
     public async Task Create_IsIgnored_FromABlockedServerOrAccount()
     {
         var (db, posts) = New();

@@ -85,6 +85,21 @@ public sealed class BoostsTests
     // ---- boosts of remote posts ----
 
     [Fact]
+    public async Task Boost_StoresAnOffsetPublishedTimeAsUtc()
+    {
+        var (db, boosts, remote) = New();
+        FollowCarol(db);
+        remote.Objects[DaveNote] = PhotoNote(Dave, DaveNote).ToJsonString();
+        var published = DateTimeOffset.UtcNow.AddMinutes(-2).ToOffset(TimeSpan.FromHours(1));
+
+        await boosts.HandleAsync(Request(), Announce(Carol, DaveNote, published: published));
+
+        var boost = await db.RemoteBoosts.SingleAsync();
+        Assert.Equal(TimeSpan.Zero, boost.BoostedUtc.Offset);
+        Assert.Equal(published, boost.BoostedUtc);
+    }
+
+    [Fact]
     public async Task BoostByAFollowedAccount_FetchesThePostFromItsServer_AndPutsItInTheirFollowersFeeds()
     {
         var (db, boosts, remote) = New();
