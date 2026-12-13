@@ -4,6 +4,7 @@ import { getImagesEndpoint, isRestrictedVisibility, useAuth } from '../contexts/
 import { MediaImage } from '../components/MediaImage';
 import { SensitiveCover } from '../components/SensitiveCover';
 import { AnimatedBadge } from '../components/AnimatedBadge';
+import { SiteCredits } from '../components/SiteCredits';
 import { postPath } from '../api/posts';
 import { usePlayback } from '../hooks/usePlayback';
 import { useSensitive } from '../hooks/useSensitive';
@@ -164,6 +165,7 @@ export function HomePage() {
             <Link to="/terms-of-service">Terms</Link>
           </nav>
           <small>Made for the image.</small>
+          <SiteCredits className="index-foot__credits" />
         </footer>
       </div>
     </main>

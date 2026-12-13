@@ -2,6 +2,7 @@ import { NavLink } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { Avatar } from './Avatar';
 import { PolicyLinks } from './PolicyLinks';
+import { SiteCredits } from './SiteCredits';
 import { TwoFactorSettings } from './TwoFactorSettings';
 
 export function AppShell({ children }) {
@@ -60,6 +61,7 @@ export function AppShell({ children }) {
         </nav>
 
         <PolicyLinks className="rail__policies" />
+        <SiteCredits className="rail__credits" />
 
          {user ? (
            <NavLink className="rail__foot" to="/profile">

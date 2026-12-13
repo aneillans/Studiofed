@@ -1,3 +1,5 @@
+using Studiofed.Web.Middleware;
+using Studiofed.Web.Models;
 using Studiofed.Web.Services;
 using Microsoft.AspNetCore.Mvc;
 
@@ -12,6 +14,13 @@ public sealed class InstanceController(
 {
     // Container builds bake the release version into APP_VERSION; local runs fall back to a dev marker.
     private string SoftwareVersion => configuration["APP_VERSION"] is { Length: > 0 } version ? version : "0.0.0-dev";
+
+    /// <summary>The software and version this server runs, for the web app's footer.</summary>
+    [HttpGet("/api/instance/version")]
+    [AppScope(AppScopes.Read)]
+    public IActionResult Version() => Ok(new { software = "studiofed", version = SoftwareVersion, source = SourceUrl });
+
+    public const string SourceUrl = "https://github.com/aneillans/Studiofed";
 
     [HttpGet("/.well-known/nodeinfo")]
     public IActionResult NodeInfoDiscovery()
