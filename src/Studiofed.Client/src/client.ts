@@ -89,7 +89,7 @@ export class Studiofed {
     return this.request('/api/auth/me');
   }
 
-  /** What a new post may hold on this server. */
+  /** What a new post may hold on this server. Needs `read` or `write:posts`. */
   limits(): Promise<PostLimits> {
     return this.request('/api/images/limits');
   }

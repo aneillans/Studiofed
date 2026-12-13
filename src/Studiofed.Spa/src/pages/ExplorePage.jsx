@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
 import { getAuthBase } from '../contexts/AuthContext';
+import { useBranding } from '../contexts/BrandingContext';
 import { GalleryWall } from '../components/GalleryWall';
 import { matchesSearch, searchTarget } from '../utils/search';
 import { LoadMore } from '../components/LoadMore';
 import { usePagedPosts } from '../hooks/usePagedPosts';
 
 export function ExplorePage() {
+  const { name: siteName } = useBranding();
   const [search, setSearch] = useState('');
   const [searchParams, setSearchParams] = useSearchParams();
   const tag = searchParams.get('tag') || '';
@@ -102,7 +104,7 @@ export function ExplorePage() {
           </div>
         ) : (
           <div className="explore-head-block stack reveal">
-            <p className="eyebrow">{federated ? 'From across the fediverse' : 'Studiofed — this week'}</p>
+            <p className="eyebrow">{federated ? 'From across the fediverse' : `${siteName} — this week`}</p>
             <h2 className="explore-heading">Worth slowing down&nbsp;for.</h2>
           </div>
         )}

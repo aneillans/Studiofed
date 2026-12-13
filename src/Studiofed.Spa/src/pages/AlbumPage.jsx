@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { isRestrictedVisibility, useAuth } from '../contexts/AuthContext';
+import { useBranding } from '../contexts/BrandingContext';
 import { albumPostsUrl, deleteAlbum, getAlbum, removeFromAlbum, reorderAlbum, updateAlbum } from '../api/albums';
 import { usePagedPosts } from '../hooks/usePagedPosts';
 import { GalleryWall } from '../components/GalleryWall';
@@ -15,6 +16,7 @@ const byPosition = item => item.albumPosition;
 export function AlbumPage() {
   const { handle, id } = useParams();
   const { token } = useAuth();
+  const { name: siteName } = useBranding();
   const navigate = useNavigate();
   const [result, setResult] = useState({ status: 'loading', album: null, error: '' });
   const [mode, setMode] = useState('view');
@@ -47,9 +49,9 @@ export function AlbumPage() {
   useEffect(() => {
     if (!album) return undefined;
     const previous = document.title;
-    document.title = `${album.title} · @${album.username} · Studiofed`;
+    document.title = `${album.title} · @${album.username} · ${siteName}`;
     return () => { document.title = previous; };
-  }, [album]);
+  }, [album, siteName]);
 
   if (result.status === 'loading') {
     return <main><div className="topbar"><span className="topbar__title">Album</span></div><div className="profile-panel-empty">Loading…</div></main>;

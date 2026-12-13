@@ -1,5 +1,7 @@
 import { NavLink } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { useBranding } from '../contexts/BrandingContext';
+import { BrandMark } from './BrandMark';
 import { Avatar } from './Avatar';
 import { PolicyLinks } from './PolicyLinks';
 import { SiteCredits } from './SiteCredits';
@@ -7,15 +9,13 @@ import { TwoFactorSettings } from './TwoFactorSettings';
 
 export function AppShell({ children }) {
   const { user } = useAuth();
+  const { name } = useBranding();
 
   return (
     <div className="app">
       <aside className="rail" aria-label="Primary">
-        <NavLink className="rail__brand" to="/" aria-label="Studiofed — home">
-          <svg className="rail__brand-mark" width="26" height="26" aria-hidden="true">
-            <use href="#i-aperture" />
-          </svg>
-          <span className="rail__brand-word">Studiofed</span>
+        <NavLink className="rail__brand" to="/" aria-label={`${name} — home`}>
+          <BrandMark wordClassName="rail__brand-word" />
         </NavLink>
 
         <nav className="rail__nav" aria-label="Sections">

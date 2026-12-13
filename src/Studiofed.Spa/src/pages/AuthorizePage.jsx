@@ -3,6 +3,7 @@ import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { decideAuthorization, describeAuthorization } from '../api/apps';
 import '../styles/authorize-page.css';
+import { BrandMark } from '../components/BrandMark';
 
 const PASSED_THROUGH = ['client_id', 'redirect_uri', 'scope', 'response_type', 'code_challenge', 'code_challenge_method', 'state'];
 
@@ -50,8 +51,7 @@ export function AuthorizePage() {
     <div className="auth-wrap">
       <div className="auth-card authorize">
         <div className="auth-card__brand">
-          <svg width="26" height="26" aria-hidden="true"><use href="#i-aperture" /></svg>
-          <span className="auth-card__brand-word">Studiofed</span>
+          <BrandMark wordClassName="auth-card__brand-word" />
         </div>
         {error && <div className="auth-error">{error}</div>}
         {code ? (

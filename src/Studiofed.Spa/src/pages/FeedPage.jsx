@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { matchesSearch, searchTarget } from '../utils/search';
 import { useAuth } from '../contexts/AuthContext';
 import { getAuthBase, isRestrictedVisibility } from '../contexts/AuthContext';
+import { useBranding } from '../contexts/BrandingContext';
 import { getDecoratorClassByIndex } from '../config/photoPresentation';
 import { Avatar } from '../components/Avatar';
 import { MediaImage } from '../components/MediaImage';
@@ -123,6 +124,7 @@ function FeedCard({ post, index, token }) {
 
 export function FeedPage() {
   const { user, token } = useAuth();
+  const { name: siteName } = useBranding();
   const [search, setSearch] = useState('');
   // Signed in: your posts and those of people you follow. Signed out: everyone's public posts.
   const paged = usePagedPosts(token ? `${getAuthBase()}/feed` : `${getAuthBase()}/images`, { token, pageSize: 12 });
@@ -240,7 +242,7 @@ export function FeedPage() {
             )}
           </div>
 
-          <p className="feed-foot">Studiofed — Made for the image</p>
+          <p className="feed-foot">{siteName} — Made for the image</p>
         </aside>
       </div>
 

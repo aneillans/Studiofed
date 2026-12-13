@@ -52,8 +52,12 @@ public sealed class ApiImagesController : ControllerBase
         return Ok(await ToResponsesAsync(posts, await GetViewerAsync(cancellationToken), cancellationToken));
     }
 
-    /// <summary>What a new post may hold, for the upload form.</summary>
+    /// <summary>
+    /// What a new post may hold, for the upload form. An app that may post can read it without the read scope, and
+    /// one that may read still can.
+    /// </summary>
     [HttpGet("limits")]
+    [AppScope(AppScopes.Read, AppScopes.WritePosts)]
     public IActionResult Limits() => Ok(new
     {
         _postOptions.MaxImagesPerPost,

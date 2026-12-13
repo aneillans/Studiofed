@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getImagesEndpoint, isRestrictedVisibility, useAuth } from '../contexts/AuthContext';
+import { useBranding } from '../contexts/BrandingContext';
 import { MediaImage } from '../components/MediaImage';
 import { SensitiveCover } from '../components/SensitiveCover';
 import { AnimatedBadge } from '../components/AnimatedBadge';
@@ -12,6 +13,8 @@ import '../styles/home-page.css';
 
 // Enough to fill both rows on a wide screen; the strip hides what doesn't fit.
 const RECENT_COUNT = 24;
+// The image wall (landing 'wall') shows every row.
+const WALL_COUNT = 60;
 
 // The newest public posts as a two-row strip, each at its own proportions.
 function RecentTile({ post }) {
@@ -43,25 +46,25 @@ function RecentTile({ post }) {
   );
 }
 
-function RecentWork() {
+function RecentWork({ wall = false }) {
   const [posts, setPosts] = useState(null);
 
   useEffect(() => {
     let mounted = true;
-    fetch(getImagesEndpoint(RECENT_COUNT))
+    fetch(getImagesEndpoint(wall ? WALL_COUNT : RECENT_COUNT))
       .then(response => (response.ok ? response.json() : []))
       .then(data => { if (mounted) setPosts(Array.isArray(data) ? data : data.items || []); })
       .catch(() => { if (mounted) setPosts([]); });
     return () => { mounted = false; };
-  }, []);
+  }, [wall]);
 
   if (posts === null) return null;
 
   return (
     <section className="index-section" aria-labelledby="recent-heading">
-      <div className="index-section__head">
+      <div className={`index-section__head${wall ? ' sr-only' : ''}`}>
         <h2 id="recent-heading">Recently shared</h2>
-        {posts.length > 0 && (
+        {posts.length > 0 && !wall && (
           <Link className="index-section__more" to="/explore">
             Explore all <svg aria-hidden="true"><use href="#i-chevron" /></svg>
           </Link>
@@ -72,7 +75,7 @@ function RecentWork() {
           Nothing shared here yet. <Link to="/upload">Publish the first photo</Link>.
         </div>
       ) : (
-        <div className="recent-strip">
+        <div className={`recent-strip${wall ? ' recent-strip--wall' : ''}`}>
           {posts.map(post => <RecentTile key={post.id} post={post} />)}
         </div>
       )}
@@ -80,8 +83,46 @@ function RecentWork() {
   );
 }
 
+// The site's footer: shown on every kind of home page, as it carries the policy links.
+function IndexFoot() {
+  const { user } = useAuth();
+  const { name } = useBranding();
+  return (
+    <footer className="index-foot">
+      <span className="index-foot__word">{name}<span>{window.location.host}</span></span>
+      <nav className="index-foot__links" aria-label="Footer">
+        <Link to="/explore">Explore</Link>
+        {user ? <Link to="/feed">Your feed</Link> : <Link to="/auth">Sign in</Link>}
+        <Link to="/rules">Rules</Link>
+        <Link to="/privacy-policy">Privacy</Link>
+        <Link to="/terms-of-service">Terms</Link>
+      </nav>
+      <small>Made for the image.</small>
+      <SiteCredits className="index-foot__credits" />
+    </footer>
+  );
+}
+
 export function HomePage() {
   const { user } = useAuth();
+  const { name, landing, introHeadline, introText, loaded } = useBranding();
+
+  // Until the branding loads, so the built-in intro doesn't flash up on a server that replaced it.
+  if (!loaded) return <main />;
+
+  if (landing === 'wall') {
+    return (
+      <main>
+        <div className="index-wrap index-wrap--wall">
+          <h1 className="sr-only">{name}</h1>
+          <RecentWork wall />
+          <IndexFoot />
+        </div>
+      </main>
+    );
+  }
+
+  const custom = landing === 'custom';
   return (
     <main>
       {/* Hero */}
@@ -89,13 +130,22 @@ export function HomePage() {
       <div className="index-wrap">
         <header className="index-hero">
           <div>
-            <div className="index-hero__eyebrow">Studiofed — for photographers, artists &amp; art collectors</div>
-            <h1>A quieter home for your&nbsp;best <em>photographs</em> and <em>images</em>.</h1>
-            <p>
-              Studiofed is a gallery-first community for photographers and visual artists — no algorithmic
-              noise, no vanity metrics shouting over the work. Just the image, the way it was made, 
-              and the people who care.
-            </p>
+            <div className="index-hero__eyebrow">{name} — for photographers, artists &amp; art collectors</div>
+            {custom ? (
+              <>
+                {introHeadline && <h1>{introHeadline}</h1>}
+                {introText && <p className="index-hero__text">{introText}</p>}
+              </>
+            ) : (
+              <>
+                <h1>A quieter home for your&nbsp;best <em>photographs</em> and <em>images</em>.</h1>
+                <p>
+                  {name} is a gallery-first community for photographers and visual artists — no algorithmic
+                  noise, no vanity metrics shouting over the work. Just the image, the way it was made,
+                  and the people who care.
+                </p>
+              </>
+            )}
             <div className="index-hero__cta">
               <Link className="btn btn--primary" to="/feed">Open the feed</Link>
               <Link className="btn" to="/explore">Explore images</Link>
@@ -111,7 +161,7 @@ export function HomePage() {
 
         <RecentWork />
 
-        <section className="index-points" aria-label="What Studiofed does differently">
+        <section className="index-points" aria-label={`What ${name} does differently`}>
           <div className="index-point">
             <svg aria-hidden="true"><use href="#i-star" /></svg>
             <h3>Your licence on every frame</h3>
@@ -120,7 +170,7 @@ export function HomePage() {
           <div className="index-point">
             <svg aria-hidden="true"><use href="#i-globe" /></svg>
             <h3>Followed from anywhere</h3>
-            <p>Studiofed speaks ActivityPub. People on Mastodon, Pixelfed and the rest of the fediverse follow you at <code>@you@{window.location.host}</code>, and like and reply from where they are.</p>
+            <p>{name} speaks ActivityPub. People on Mastodon, Pixelfed and the rest of the fediverse follow you at <code>@you@{window.location.host}</code>, and like and reply from where they are.</p>
           </div>
           <div className="index-point">
             <svg aria-hidden="true"><use href="#i-lock" /></svg>
@@ -155,18 +205,7 @@ export function HomePage() {
           )}
         </section>
 
-        <footer className="index-foot">
-          <span className="index-foot__word">Studiofed<span>{window.location.host}</span></span>
-          <nav className="index-foot__links" aria-label="Footer">
-            <Link to="/explore">Explore</Link>
-            {user ? <Link to="/feed">Your feed</Link> : <Link to="/auth">Sign in</Link>}
-            <Link to="/rules">Rules</Link>
-            <Link to="/privacy-policy">Privacy</Link>
-            <Link to="/terms-of-service">Terms</Link>
-          </nav>
-          <small>Made for the image.</small>
-          <SiteCredits className="index-foot__credits" />
-        </footer>
+        <IndexFoot />
       </div>
     </main>
   );

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useAuth, getAuthBase, formatVisibility, isRestrictedVisibility, mediaUrlAt } from '../contexts/AuthContext';
+import { useBranding } from '../contexts/BrandingContext';
 import { isShown, postImages } from '../api/posts';
 import { listLikers } from '../api/likes';
 import { SensitiveCover, WarningLabel, WarningNotice } from '../components/SensitiveCover';
@@ -46,6 +47,7 @@ function photoSizes(image) {
 export function PhotoPage({ remote = false }) {
   const { id } = useParams();
   const { token, user } = useAuth();
+  const { name: siteName } = useBranding();
   const navigate = useNavigate();
   const location = useLocation();
   // Arriving from the next post with ←, start on this post's last image.
@@ -244,7 +246,7 @@ export function PhotoPage({ remote = false }) {
                 <a className="photo-external" href={post.url || image.url} target="_blank" rel="noreferrer noopener">
                   <svg aria-hidden="true"><use href="#i-globe" /></svg>
                   <strong>{image.kind === 'video' ? 'Video' : image.kind === 'audio' ? 'Audio' : 'Attachment'}</strong>
-                  <span>Studiofed shows photos only. Open it on {post.domain}.</span>
+                  <span>{siteName} shows photos only. Open it on {post.domain}.</span>
                 </a>
               )}
               {neighbours.previousId && (
@@ -336,7 +338,7 @@ export function PhotoPage({ remote = false }) {
               <div className="photo-confirm stack stack--sm" role="alertdialog" aria-labelledby="delete-title" aria-describedby="delete-detail">
                 <strong id="delete-title">{several ? `Delete this post and its ${images.length} images?` : 'Delete this image?'}</strong>
                 <p id="delete-detail" className="muted">
-                  It is removed from Studiofed, and servers it was shared with are told to remove it. This can&apos;t be undone.
+                  It is removed from {siteName}, and servers it was shared with are told to remove it. This can&apos;t be undone.
                 </p>
                 {deleteError && <div className="auth-error" role="alert">{deleteError}</div>}
                 <div className="row">

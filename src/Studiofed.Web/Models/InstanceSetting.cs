@@ -15,4 +15,16 @@ public static class InstanceSettingKeys
 {
     /// <summary>"true" or "false": whether public posts go to relays and relays' requests are handled.</summary>
     public const string RelayParticipation = "relay.participation";
+
+    /// <summary>The server's name, shown in place of "Studiofed" (see <see cref="Services.Branding"/>).</summary>
+    public const string BrandingName = "branding.name";
+
+    /// <summary>The object key of the uploaded logo.</summary>
+    public const string BrandingLogo = "branding.logo";
+
+    /// <summary>The home page's intro: one of <see cref="Services.LandingModes"/>.</summary>
+    public const string BrandingLanding = "branding.landing";
+
+    public const string BrandingIntroHeadline = "branding.intro-headline";
+    public const string BrandingIntroText = "branding.intro-text";
 }

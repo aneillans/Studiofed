@@ -140,7 +140,8 @@ public sealed class TwoFactor(
     {
         var user = await db.LocalUsers.AsNoTracking().FirstAsync(x => x.Id == userId, cancellationToken);
         var existing = await db.Passkeys.AsNoTracking().Where(x => x.LocalUserId == userId).Select(x => x.CredentialId).ToListAsync(cancellationToken);
-        var options = Fido2For(request).RequestNewCredential(new RequestNewCredentialParams
+        // The server's name is what the browser and password manager show the passkey under.
+        var options = Fido2For(request, await new Branding(db).NameAsync(cancellationToken)).RequestNewCredential(new RequestNewCredentialParams
         {
             User = new Fido2User
             {
@@ -635,13 +636,13 @@ public sealed class TwoFactor(
         return stored;
     }
 
-    private IFido2 Fido2For(HttpRequest request)
+    private IFido2 Fido2For(HttpRequest request, string rpName = Branding.DefaultName)
     {
         var origin = urls.Base(request);
         var config = new Fido2Configuration
         {
             RPID = new Uri(origin).Host,
-            RPName = "Studiofed",
+            RPName = rpName,
             Origins = new HashSet<string>([origin, .. authOptions.Value.PasskeyOrigins.Select(x => x.TrimEnd('/'))], StringComparer.OrdinalIgnoreCase)
         };
         return fido2Factory?.Invoke(config) ?? new Fido2(config, null!);

@@ -192,6 +192,20 @@ public sealed class TwoFactorTests
     // ---- passkeys ----
 
     [Fact]
+    public async Task APasskey_IsRegisteredUnderTheServersBrandedName()
+    {
+        var kit = new Kit();
+        var alice = kit.User("alice");
+        Assert.Equal("Studiofed", RpName(await kit.TwoFactor.BeginPasskeyRegistrationAsync(Request(), alice.Id)));
+
+        await new Branding(kit.Db).SaveAsync(new BrandingEdit("Fox Photos", LandingModes.Default, null, null));
+
+        Assert.Equal("Fox Photos", RpName(await kit.TwoFactor.BeginPasskeyRegistrationAsync(Request(), alice.Id)));
+
+        static string? RpName(ChallengeStart start) => start.PasskeyOptions!.Value.GetProperty("rp").GetProperty("name").GetString();
+    }
+
+    [Fact]
     public async Task APasskey_CanBeRegistered_ThenAnswersTheSecondStep_AndSignsInAlone()
     {
         var kit = new Kit();

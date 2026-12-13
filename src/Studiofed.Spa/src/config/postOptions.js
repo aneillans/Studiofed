@@ -18,7 +18,7 @@ export function normalizeTag(raw) {
 
 // Keys are what the API accepts; the API reports Followers back as FollowersOnly (see formatVisibility).
 export const VISIBILITY_HINTS = {
-  Public: 'Anyone on Studiofed or federated platforms, and appears in Explore.',
+  Public: 'Anyone on this server or federated platforms, and appears in Explore.',
   Followers: 'Only people who follow you can see this work.',
   Unlisted: 'Only people with the link can view — hidden from Explore.',
 };
