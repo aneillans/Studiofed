@@ -29,6 +29,7 @@ builder.Services.AddControllers(options =>
 builder.Services.AddScoped<Studiofed.Web.Middleware.MovedAccountFilter>();
 builder.Services.AddScoped<Studiofed.Web.Middleware.AppScopeFilter>();
 builder.Services.AddScoped<AppAuthorizations>();
+builder.Services.AddScoped<LinkPreviews>();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddOpenApi();
 
