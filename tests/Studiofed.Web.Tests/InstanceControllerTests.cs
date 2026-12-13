@@ -30,6 +30,19 @@ public sealed class InstanceControllerTests
         Assert.Equal("0.0.0-dev", software.GetProperty("version").GetString());
     }
 
+    [Fact]
+    public void Version_ReportsTheBakedVersion_AndWhereTheSourceIs()
+    {
+        var controller = BuildController(new Dictionary<string, string?> { ["APP_VERSION"] = "0.2.1+c49afc4" });
+
+        var ok = Assert.IsType<OkObjectResult>(controller.Version());
+        var body = JsonSerializer.SerializeToElement(ok.Value);
+
+        Assert.Equal("studiofed", body.GetProperty("software").GetString());
+        Assert.Equal("0.2.1+c49afc4", body.GetProperty("version").GetString());
+        Assert.Equal(InstanceController.SourceUrl, body.GetProperty("source").GetString());
+    }
+
     private static async Task<JsonElement> GetSoftware(InstanceController controller)
     {
         var result = await controller.NodeInfo(CancellationToken.None);

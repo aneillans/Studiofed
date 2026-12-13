@@ -4,6 +4,7 @@ import { useAuth, resolveMediaUrl } from '../contexts/AuthContext';
 import { RegisterForm, ResendConfirmation } from '../components/RegisterForm';
 import { smallAvatarUrl } from '../components/Avatar';
 import { PolicyLinks } from '../components/PolicyLinks';
+import { SiteCredits } from '../components/SiteCredits';
 import { SecondFactorForm } from '../components/SecondFactorForm';
 import { passkeySignIn, passkeysSupported } from '../api/twoFactor';
 
@@ -321,6 +322,7 @@ export function AuthPage() {
           </form>
         )}
         <PolicyLinks className="auth-card__policies" />
+        <SiteCredits className="auth-card__credits" />
       </div>
     </div>
   );
