@@ -53,7 +53,7 @@ public sealed class OpsController(
             Summary = requestBody.Summary.Trim(),
             Email = string.IsNullOrWhiteSpace(requestBody.Email) ? null : requestBody.Email.Trim().ToLowerInvariant(),
             AutoApproveFollows = requestBody.AutoApproveFollows,
-            IsAdmin = requestBody.IsAdmin
+            Role = requestBody.Role ?? (requestBody.IsAdmin ? UserRole.Admin : UserRole.User)
         }, cancellationToken);
 
         if (!string.IsNullOrWhiteSpace(requestBody.Password))
@@ -71,7 +71,7 @@ public sealed class OpsController(
     [HttpGet("users")]
     public async Task<IActionResult> ListUsers([FromQuery] int limit = 100, CancellationToken cancellationToken = default)
     {
-        if (!await adminAuthService.IsAuthorizedAsync(Request, cancellationToken))
+        if (!await adminAuthService.IsStaffAsync(Request, cancellationToken))
         {
             return Unauthorized();
         }
@@ -83,7 +83,8 @@ public sealed class OpsController(
             x.Username,
             x.DisplayName,
             x.AutoApproveFollows,
-            x.IsAdmin,
+            IsAdmin = x.Role == UserRole.Admin,
+            x.Role,
             x.CreatedUtc,
             x.SuspendedUtc,
             x.DeletedUtc,
@@ -247,7 +248,7 @@ public sealed class OpsController(
     [HttpPost("moderation/blocked-users")]
     public async Task<IActionResult> BlockUser([FromBody] BlockUserRequest requestBody, CancellationToken cancellationToken)
     {
-        if (!await adminAuthService.IsAuthorizedAsync(Request, cancellationToken))
+        if (!await adminAuthService.IsStaffAsync(Request, cancellationToken))
         {
             return Unauthorized();
         }
@@ -264,7 +265,7 @@ public sealed class OpsController(
     [HttpGet("moderation/blocked-users")]
     public async Task<IActionResult> ListBlockedUsers([FromQuery] int limit = 200, CancellationToken cancellationToken = default)
     {
-        if (!await adminAuthService.IsAuthorizedAsync(Request, cancellationToken))
+        if (!await adminAuthService.IsStaffAsync(Request, cancellationToken))
         {
             return Unauthorized();
         }
@@ -276,7 +277,7 @@ public sealed class OpsController(
     [HttpPost("moderation/reports")]
     public async Task<IActionResult> CreateModerationReport([FromBody] ModerationReportRequest requestBody, CancellationToken cancellationToken)
     {
-        if (!await adminAuthService.IsAuthorizedAsync(Request, cancellationToken))
+        if (!await adminAuthService.IsStaffAsync(Request, cancellationToken))
         {
             return Unauthorized();
         }
@@ -300,7 +301,7 @@ public sealed class OpsController(
     [HttpGet("moderation/reports")]
     public async Task<IActionResult> ListModerationReports([FromQuery] string? status = null, [FromQuery] int limit = 200, CancellationToken cancellationToken = default)
     {
-        if (!await adminAuthService.IsAuthorizedAsync(Request, cancellationToken))
+        if (!await adminAuthService.IsStaffAsync(Request, cancellationToken))
         {
             return Unauthorized();
         }
@@ -312,7 +313,7 @@ public sealed class OpsController(
     [HttpPost("moderation/reports/{id:guid}/resolve")]
     public async Task<IActionResult> ResolveModerationReport(Guid id, CancellationToken cancellationToken)
     {
-        if (!await adminAuthService.IsAuthorizedAsync(Request, cancellationToken))
+        if (!await adminAuthService.IsStaffAsync(Request, cancellationToken))
         {
             return Unauthorized();
         }
@@ -577,7 +578,8 @@ public sealed class OpsController(
     }
 }
 
-public sealed record CreateUserRequest(string Username, string DisplayName, string Summary, bool IsAdmin, bool AutoApproveFollows = true, string? Email = null, string? Password = null);
+/// <summary>A new account. <see cref="Role"/> wins over the older <see cref="IsAdmin"/> flag when both are given.</summary>
+public sealed record CreateUserRequest(string Username, string DisplayName, string Summary, bool IsAdmin, bool AutoApproveFollows = true, string? Email = null, string? Password = null, UserRole? Role = null);
 public sealed record BlockDomainRequest(string Domain, string Reason, DomainBlockMode Mode = DomainBlockMode.BlockAll);
 public sealed record BlockUserRequest(string RemoteActorId, string Reason, bool ShadowSilence = false);
 public sealed record ModerationReportRequest(string ReporterUsername, string? TargetActorId, Guid? TargetPostId, string Reason);

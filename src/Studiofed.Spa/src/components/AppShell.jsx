@@ -49,7 +49,7 @@ export function AppShell({ children }) {
             <svg width="22" height="22" aria-hidden="true"><use href="#i-user" /></svg>
             <span className="rail__link-label">Profile</span>
           </NavLink>
-          {user?.isAdmin && (
+          {user?.isStaff && (
             <NavLink
               className={({ isActive }) => `rail__link${isActive ? ' is-active' : ''}`}
               to="/admin"
@@ -128,7 +128,7 @@ export function AppShell({ children }) {
            <svg width="24" height="24" aria-hidden="true"><use href="#i-user" /></svg>
            <span className="sr-only">Profile</span>
          </NavLink>
-         {user?.isAdmin && (
+         {user?.isStaff && (
            <NavLink
              className={({ isActive }) => `tabbar__link${isActive ? ' is-active' : ''}`}
              to="/admin"

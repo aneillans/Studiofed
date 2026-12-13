@@ -46,7 +46,7 @@ public sealed class MediaControllerTests
     {
         var post = NewPost(visibility, "image/png");
         var storage = new FakeMediaStorage();
-        var stranger = new AuthUser(Guid.NewGuid(), "bob", null, false, null);
+        var stranger = new AuthUser(Guid.NewGuid(), "bob", null, UserRole.User, null);
 
         Assert.IsType<NotFoundResult>(await BuildController(post, storage: storage).Get(post.Id, null, false, CancellationToken.None));
         Assert.IsType<NotFoundResult>(await BuildController(post, storage: storage, viewer: stranger).Get(post.Id, null, false, CancellationToken.None));
@@ -59,7 +59,7 @@ public sealed class MediaControllerTests
     public async Task Get_StreamsRestrictedPost_ToOwner_WithoutSharedCaching(PostVisibility visibility)
     {
         var post = NewPost(visibility, "image/png");
-        var owner = new AuthUser(post.OwnerId, "alice", null, false, null);
+        var owner = new AuthUser(post.OwnerId, "alice", null, UserRole.User, null);
         var controller = BuildController(post, storage: new FakeMediaStorage { ContentType = "image/png" }, viewer: owner);
 
         var result = await controller.Get(post.Id, null, false, CancellationToken.None);
@@ -236,7 +236,7 @@ public sealed class MediaControllerTests
         Assert.Empty(storage.Reads);
         Assert.Empty(processor.RenderedWidths);
 
-        var owner = new AuthUser(post.OwnerId, "alice", null, false, null);
+        var owner = new AuthUser(post.OwnerId, "alice", null, UserRole.User, null);
         var controller = BuildController(post, storage: storage, viewer: owner, processor: processor);
         Assert.IsType<FileStreamResult>(await controller.Get(post.Id, 480, false, CancellationToken.None));
         Assert.Equal("private, no-store", controller.Response.Headers.CacheControl.ToString());

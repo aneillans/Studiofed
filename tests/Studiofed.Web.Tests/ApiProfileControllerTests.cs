@@ -14,7 +14,7 @@ public sealed class ApiProfileControllerTests
     {
         var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "old@example.com" };
         var userRepo = new FakeUserRepository(user);
-        var controller = BuildController(userRepo: userRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+        var controller = BuildController(userRepo: userRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null));
 
         var result = await controller.Update(new UpdateProfileRequest("new@example.com"), CancellationToken.None);
 
@@ -48,7 +48,7 @@ public sealed class ApiProfileControllerTests
     public async Task Update_ReturnsValidationProblem_WhenEmailInvalid()
     {
         var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "old@example.com" };
-        var controller = BuildController(userRepo: new FakeUserRepository(user), authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+        var controller = BuildController(userRepo: new FakeUserRepository(user), authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null));
 
         var result = await controller.Update(new UpdateProfileRequest("invalid-email"), CancellationToken.None);
 
@@ -64,7 +64,7 @@ public sealed class ApiProfileControllerTests
         {
             EmailLookupOverride = new LocalUser { Id = Guid.NewGuid(), Username = "eve", Email = "taken@example.com" }
         };
-        var controller = BuildController(userRepo: userRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+        var controller = BuildController(userRepo: userRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null));
 
         var result = await controller.Update(new UpdateProfileRequest("taken@example.com"), CancellationToken.None);
 
@@ -92,7 +92,7 @@ public sealed class ApiProfileControllerTests
         var controller = BuildController(
             userRepo: new FakeUserRepository(user),
             followRepo: followRepo,
-            authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+            authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null));
 
         var result = await controller.Followers(20, CancellationToken.None);
 
@@ -129,7 +129,7 @@ public sealed class ApiProfileControllerTests
             ]
         };
         var user = new LocalUser { Id = userId, Username = "alice", Email = "alice@example.com" };
-        var controller = BuildController(userRepo: new FakeUserRepository(user), followRepo: followRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, false, null), db: db);
+        var controller = BuildController(userRepo: new FakeUserRepository(user), followRepo: followRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null), db: db);
 
         var rows = System.Text.Json.JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await controller.Followers(20, CancellationToken.None)).Value).EnumerateArray().ToList();
 
@@ -161,7 +161,7 @@ public sealed class ApiProfileControllerTests
             userRepo: new FakeUserRepository(user),
             followRepo: followRepo,
             activityRepo: activityRepo,
-            authUser: new AuthUser(userId, user.Username, user.Email, false, null));
+            authUser: new AuthUser(userId, user.Username, user.Email, UserRole.User, null));
 
         var result = await controller.ApproveFollow(follow.Id, CancellationToken.None);
 
@@ -177,7 +177,7 @@ public sealed class ApiProfileControllerTests
         var followRepo = new FakeFollowRequestRepository();
         var controller = BuildController(
             followRepo: followRepo,
-            authUser: new AuthUser(userId, "alice", "alice@example.com", false, null));
+            authUser: new AuthUser(userId, "alice", "alice@example.com", UserRole.User, null));
 
         var result = await controller.ApproveFollow(Guid.NewGuid(), CancellationToken.None);
 
@@ -203,7 +203,7 @@ public sealed class ApiProfileControllerTests
         var controller = BuildController(
             userRepo: userRepo,
             mediaStorage: media,
-            authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+            authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null));
 
         var bytes = new byte[] { 1, 2, 3, 4 };
         await using var stream = new MemoryStream(bytes);
@@ -227,7 +227,7 @@ public sealed class ApiProfileControllerTests
         media.Objects["old.av.webp"] = ([1], "image/webp");
         media.Objects["old.av-small.webp"] = ([1], "image/webp");
         var processor = new FakeImageProcessor { Dimensions = (4000, 3000) };
-        var controller = BuildController(userRepo: userRepo, mediaStorage: media, authUser: new AuthUser(user.Id, user.Username, user.Email, false, null), imageProcessor: processor);
+        var controller = BuildController(userRepo: userRepo, mediaStorage: media, authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null), imageProcessor: processor);
 
         var bytes = new byte[] { 1, 2, 3, 4 };
         await using var stream = new MemoryStream(bytes);
@@ -248,7 +248,7 @@ public sealed class ApiProfileControllerTests
         var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "alice@example.com" };
         var controller = BuildController(
             userRepo: new FakeUserRepository(user),
-            authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+            authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null));
 
         var bytes = new byte[] { 1, 2 };
         await using var stream = new MemoryStream(bytes);
@@ -263,7 +263,7 @@ public sealed class ApiProfileControllerTests
     public async Task RejectFollow_ReturnsNotFound_WhenRequestNotOwnedByUser()
     {
         var userId = Guid.NewGuid();
-        var controller = BuildController(authUser: new AuthUser(userId, "alice", "alice@example.com", false, null));
+        var controller = BuildController(authUser: new AuthUser(userId, "alice", "alice@example.com", UserRole.User, null));
 
         var result = await controller.RejectFollow(Guid.NewGuid(), new ProfileRejectFollowRequest("no"), CancellationToken.None);
 
@@ -278,7 +278,7 @@ public sealed class ApiProfileControllerTests
         var controller = BuildController(
             userRepo: new FakeUserRepository(user),
             activityRepo: activityRepo,
-            authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+            authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null));
 
         _ = await controller.Update(new UpdateProfileRequest(DisplayName: "Alice A."), CancellationToken.None);
 
@@ -293,7 +293,7 @@ public sealed class ApiProfileControllerTests
         var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "a@example.com" };
         var userRepo = new FakeUserRepository(user);
         var activityRepo = new FakeActivityRepository();
-        var controller = BuildController(userRepo: userRepo, activityRepo: activityRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+        var controller = BuildController(userRepo: userRepo, activityRepo: activityRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null));
 
         // Mastodon's defaults: sensitive media hidden, content warnings closed, posts not sensitive by default.
         Assert.False(user.ShowSensitiveMedia || user.ExpandContentWarnings || user.MarkSensitiveByDefault);
@@ -319,7 +319,7 @@ public sealed class ApiProfileControllerTests
         var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "a@example.com" };
         var userRepo = new FakeUserRepository(user);
         var activityRepo = new FakeActivityRepository();
-        var controller = BuildController(userRepo: userRepo, activityRepo: activityRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+        var controller = BuildController(userRepo: userRepo, activityRepo: activityRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null));
 
         // Mastodon's web default: animations hold still until hovered.
         Assert.False(user.AutoPlayAnimations);
@@ -337,7 +337,7 @@ public sealed class ApiProfileControllerTests
         var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "a@example.com" };
         var userRepo = new FakeUserRepository(user);
         var activityRepo = new FakeActivityRepository();
-        var controller = BuildController(userRepo: userRepo, activityRepo: activityRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+        var controller = BuildController(userRepo: userRepo, activityRepo: activityRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null));
 
         Assert.Equal((PhotoLicense.AllRightsReserved, true, false), (user.DefaultLicense, user.WatermarkLicense, user.WatermarkHandle));
 
@@ -446,7 +446,7 @@ public sealed class ApiProfileControllerTests
         Assert.Contains("\"ManuallyApprovesFollowers\":true", json);
     }
 
-    private static AuthUser AuthFor(LocalUser user) => new(user.Id, user.Username, user.Email, false, null);
+    private static AuthUser AuthFor(LocalUser user) => new(user.Id, user.Username, user.Email, UserRole.User, null);
 
     [Fact]
     public async Task Update_Succeeds_WhenFanoutEnqueueFails()
@@ -455,7 +455,7 @@ public sealed class ApiProfileControllerTests
         var controller = BuildController(
             userRepo: new FakeUserRepository(user),
             activityRepo: new FakeActivityRepository { ThrowOnAddOutbound = true },
-            authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+            authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null));
 
         var result = await controller.Update(new UpdateProfileRequest("new@example.com"), CancellationToken.None);
 
@@ -473,7 +473,7 @@ public sealed class ApiProfileControllerTests
             userRepo: new FakeUserRepository(user),
             activityRepo: activityRepo,
             mediaStorage: new FakeMediaStorage(),
-            authUser: new AuthUser(user.Id, user.Username, user.Email, false, null));
+            authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null));
 
         var bytes = new byte[] { 1, 2, 3 };
         await using var stream = new MemoryStream(bytes);

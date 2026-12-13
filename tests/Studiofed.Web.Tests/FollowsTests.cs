@@ -1097,7 +1097,7 @@ public sealed class FollowsTests
     private sealed class ViewerAuth(LocalUser? viewer) : IAuthService
     {
         public Task<AuthUser?> GetUserFromBearerTokenAsync(string? authorizationHeader, CancellationToken cancellationToken = default)
-            => Task.FromResult(viewer is null ? null : new AuthUser(viewer.Id, viewer.Username, viewer.Email, false, null));
+            => Task.FromResult(viewer is null ? null : new AuthUser(viewer.Id, viewer.Username, viewer.Email, UserRole.User, null));
 
         public Task<AuthResult> LoginAsync(string usernameOrEmail, string password, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<string?> RequestPasswordResetAsync(string usernameOrEmail, CancellationToken cancellationToken = default) => throw new NotSupportedException();

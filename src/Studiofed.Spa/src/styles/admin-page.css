@@ -52,6 +52,14 @@
   word-break: break-all;
 }
 
+/* The role picker in the Users table, the height of a small button. */
+.admin-table .admin-role {
+  width: auto;
+  min-height: 32px;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
 .admin-actions {
   display: flex;
   gap: 8px;

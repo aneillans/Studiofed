@@ -430,7 +430,7 @@ public sealed class TwoFactorTests
     [InlineData(false, false, "GET", "/api/feed", false)]
     public async Task AdminsWithoutTwoFactor_CanOnlySetItUp(bool admin, bool twoFactor, string method, string path, bool refused)
     {
-        var filter = new TwoFactorEnrolmentFilter(new FixedUser(new AuthUser(Guid.NewGuid(), "alice", null, admin, null, TwoFactorEnabled: twoFactor)));
+        var filter = new TwoFactorEnrolmentFilter(new FixedUser(new AuthUser(Guid.NewGuid(), "alice", null, admin ? UserRole.Admin : UserRole.User, null, TwoFactorEnabled: twoFactor)));
         var http = new DefaultHttpContext();
         http.Request.Method = method;
         http.Request.Path = path;
@@ -451,9 +451,22 @@ public sealed class TwoFactorTests
     [Fact]
     public void TheSignedInUser_SaysWhetherTwoFactorIsRequired()
     {
-        Assert.True(new AuthUser(Guid.NewGuid(), "admin", null, true, null).TwoFactorRequired);
-        Assert.False(new AuthUser(Guid.NewGuid(), "admin", null, true, null, TwoFactorEnabled: true).TwoFactorRequired);
-        Assert.False(new AuthUser(Guid.NewGuid(), "alice", null, false, null).TwoFactorRequired);
+        Assert.True(new AuthUser(Guid.NewGuid(), "admin", null, UserRole.Admin, null).TwoFactorRequired);
+        Assert.False(new AuthUser(Guid.NewGuid(), "admin", null, UserRole.Admin, null, TwoFactorEnabled: true).TwoFactorRequired);
+        Assert.False(new AuthUser(Guid.NewGuid(), "alice", null, UserRole.User, null).TwoFactorRequired);
+        Assert.True(new AuthUser(Guid.NewGuid(), "mod", null, UserRole.Moderator, null).TwoFactorRequired);
+        Assert.False(new AuthUser(Guid.NewGuid(), "mod", null, UserRole.Moderator, null, TwoFactorEnabled: true).TwoFactorRequired);
+    }
+
+    [Theory]
+    [InlineData(UserRole.User, false, false)]
+    [InlineData(UserRole.Moderator, false, true)]
+    [InlineData(UserRole.Admin, true, true)]
+    public void TheSignedInUser_SaysWhetherItIsAdminOrStaff(UserRole role, bool admin, bool staff)
+    {
+        var user = new AuthUser(Guid.NewGuid(), "someone", null, role, null);
+
+        Assert.Equal((admin, staff), (user.IsAdmin, user.IsStaff));
     }
 
     // ---- helpers ----

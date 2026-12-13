@@ -425,7 +425,7 @@ public sealed class Registrations(
             DisplayName = username,
             Summary = string.Empty,
             PasswordHash = passwordHash,
-            IsAdmin = false
+            Role = UserRole.User
         };
 
         try
@@ -462,7 +462,7 @@ public sealed class Registrations(
     }
 
     // An admin's invite skips approval (Mastodon's invite_bypass_approval, which admins hold); anyone else's doesn't.
-    private bool NeedsApproval(Invite? invite) => Options.Mode != RegistrationMode.Open && invite?.CreatedBy?.IsAdmin != true;
+    private bool NeedsApproval(Invite? invite) => Options.Mode != RegistrationMode.Open && invite?.CreatedBy is not { Role: UserRole.Admin or UserRole.Moderator };
 
     private async Task<string?> TakenAsync(string username, string address, CancellationToken cancellationToken)
     {

@@ -272,5 +272,6 @@ public sealed class FederationMonitorTests
     private sealed class FixedOpsAuth(bool authorized) : IOpsAuthService
     {
         public Task<bool> IsAuthorizedAsync(HttpRequest request, CancellationToken cancellationToken = default) => Task.FromResult(authorized);
+        public Task<bool> IsStaffAsync(HttpRequest request, CancellationToken cancellationToken = default) => Task.FromResult(authorized);
     }
 }

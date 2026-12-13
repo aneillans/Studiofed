@@ -31,7 +31,7 @@ public sealed class Invites(AppDbContext db, IOptions<RegistrationOptions> optio
     public static bool MayInvite(InvitePolicy policy, LocalUser user) => policy switch
     {
         InvitePolicy.Everyone => true,
-        InvitePolicy.Admins => user.IsAdmin,
+        InvitePolicy.Admins => user.Role == UserRole.Admin,
         _ => false
     };
 

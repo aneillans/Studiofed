@@ -241,7 +241,7 @@ public sealed class AuthServiceTests
         var h = new Harness();
         var token = (await h.RegisterAsync("alice", "a@example.com", GoodPassword, null)).AccessToken;
         var user = await h.Db.LocalUsers.SingleAsync();
-        user.IsAdmin = true;
+        user.Role = UserRole.Admin;
         user.IconUrl = "2026/01/01/abc.png";
         await h.Db.SaveChangesAsync();
 

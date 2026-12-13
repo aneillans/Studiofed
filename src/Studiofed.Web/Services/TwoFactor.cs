@@ -55,7 +55,7 @@ public sealed class TwoFactor(
         var user = await db.LocalUsers.AsNoTracking().FirstAsync(x => x.Id == userId, cancellationToken);
         var passkeys = await db.Passkeys.AsNoTracking().Where(x => x.LocalUserId == userId).OrderBy(x => x.CreatedUtc).ToListAsync(cancellationToken);
         var codes = await db.RecoveryCodes.CountAsync(x => x.LocalUserId == userId && x.UsedUtc == null, cancellationToken);
-        return new(user.TwoFactorEnabled, user.TotpEnabledUtc is not null, codes, passkeys, user.IsAdmin && !user.TwoFactorEnabled);
+        return new(user.TwoFactorEnabled, user.TotpEnabledUtc is not null, codes, passkeys, user.Role != UserRole.User && !user.TwoFactorEnabled);
     }
 
     // ---- the authenticator app ----

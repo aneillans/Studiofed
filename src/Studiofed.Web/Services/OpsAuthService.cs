@@ -10,7 +10,13 @@ public sealed class OpsAuthService(IOptions<OpsOptions> options, IAuthService au
     // Null when the token is empty, or weak without Ops:AllowWeakToken: then X-Ops-Token never matches.
     private readonly string? _token = options.Value.TokenUsable ? options.Value.ApiToken : null;
 
-    public async Task<bool> IsAuthorizedAsync(HttpRequest request, CancellationToken cancellationToken = default)
+    public Task<bool> IsAuthorizedAsync(HttpRequest request, CancellationToken cancellationToken = default)
+        => CheckAsync(request, user => user.IsAdmin, cancellationToken);
+
+    public Task<bool> IsStaffAsync(HttpRequest request, CancellationToken cancellationToken = default)
+        => CheckAsync(request, user => user.IsStaff, cancellationToken);
+
+    private async Task<bool> CheckAsync(HttpRequest request, Func<AuthUser, bool> allowed, CancellationToken cancellationToken)
     {
         if (request.Headers.TryGetValue("X-Ops-Token", out var provided))
         {
@@ -18,7 +24,7 @@ public sealed class OpsAuthService(IOptions<OpsOptions> options, IAuthService au
         }
 
         var user = await authService.GetUserFromBearerTokenAsync(request.Headers.Authorization.ToString(), cancellationToken);
-        return user?.IsAdmin == true;
+        return user is not null && allowed(user);
     }
 
     private static bool FixedTimeEquals(string left, string right)

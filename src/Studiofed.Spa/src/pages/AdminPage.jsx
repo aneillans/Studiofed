@@ -4,6 +4,9 @@ import { fetchPolicyPage, POLICY_PAGES } from '../api/policies';
 import '../styles/admin-page.css';
 
 const TABS = ['Overview', 'Users', 'Sign-ups', 'Follow requests', 'Moderation', 'Federation', 'Rules & policies'];
+// Moderators see these; the rest are for admins (see the README's "User roles").
+const MODERATOR_TABS = ['Overview', 'Users', 'Sign-ups', 'Moderation'];
+const ROLES = ['User', 'Moderator', 'Admin'];
 const BLOCK_MODES = ['Block all', 'Silent drop'];
 
 function formatDate(value) {
@@ -47,12 +50,14 @@ function useOps() {
 }
 
 // Loads a list on mount (and whenever refreshKey changes) and exposes reload plus a shared error/notice channel.
+// A null path loads nothing.
 function useOpsList(path, refreshKey = 0) {
   const ops = useOps();
   const [rows, setRows] = useState(null);
   const [error, setError] = useState('');
 
   const reload = useCallback(async () => {
+    if (!path) return;
     try {
       setRows(await ops(path));
       setError('');
@@ -152,6 +157,7 @@ const USER_STATES = { active: 'Active', suspended: 'Suspended', deleted: 'Delete
 function Users() {
   const ops = useOps();
   const { user: me } = useAuth();
+  const isAdmin = me?.isAdmin;
   const { rows, error, setError, reload } = useOpsList('/users?limit=500');
   const [notice, setNotice] = useState('');
   const [deletingId, setDeletingId] = useState(null);
@@ -174,7 +180,18 @@ function Users() {
       setAction({ notice: '', error: err.message });
     }
   }
-  const [form, setForm] = useState({ username: '', displayName: '', email: '', password: '', isAdmin: false, autoApproveFollows: true });
+  async function changeRole(u, role) {
+    setAction({ notice: '', error: '' });
+    try {
+      await ops(`/users/${u.id}/role`, { method: 'POST', body: { role } });
+      setAction({ notice: `@${u.username} is now ${role === 'Admin' ? 'an' : 'a'} ${role.toLowerCase()}.`, error: '' });
+      reload();
+    } catch (err) {
+      setAction({ notice: '', error: err.message });
+    }
+  }
+
+  const [form, setForm] = useState({ username: '', displayName: '', email: '', password: '', role: 'User', autoApproveFollows: true });
 
   const set = key => e => setForm(f => ({ ...f, [key]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
 
@@ -184,7 +201,7 @@ function Users() {
     try {
       await ops('/users', { method: 'POST', body: { ...form, summary: '' } });
       setNotice(`Created @${form.username}.`);
-      setForm({ username: '', displayName: '', email: '', password: '', isAdmin: false, autoApproveFollows: true });
+      setForm({ username: '', displayName: '', email: '', password: '', role: 'User', autoApproveFollows: true });
       reload();
     } catch (err) {
       setError(err.message);
@@ -193,6 +210,8 @@ function Users() {
 
   return (
     <>
+      {!isAdmin && error && <div className="auth-error">{error}</div>}
+      {isAdmin && (
       <Section title="Create user" error={error}>
         {notice && <div className="auth-message">{notice}</div>}
         <form className="admin-form" onSubmit={create}>
@@ -212,11 +231,17 @@ function Users() {
             <label htmlFor="new-password">Password</label>
             <input id="new-password" className="input" type="password" autoComplete="new-password" value={form.password} onChange={set('password')} />
           </div>
-          <label className="admin-check"><input type="checkbox" checked={form.isAdmin} onChange={set('isAdmin')} /> Admin</label>
+          <div className="field">
+            <label htmlFor="new-role">Role</label>
+            <select id="new-role" className="input" value={form.role} onChange={set('role')}>
+              {ROLES.map(r => <option key={r} value={r}>{r}</option>)}
+            </select>
+          </div>
           <label className="admin-check"><input type="checkbox" checked={form.autoApproveFollows} onChange={set('autoApproveFollows')} /> Auto-approve follows</label>
           <button className="btn btn--primary" type="submit">Create user</button>
         </form>
       </Section>
+      )}
 
       <Section title="Users" error={action.error}>
         {action.notice && <div className="auth-message">{action.notice}</div>}
@@ -232,18 +257,24 @@ function Users() {
             <tr key={u.id} className={u.state === 'deleted' ? 'admin-row--muted' : undefined}>
               <td>@{u.username}</td>
               <td>{u.displayName}</td>
-              <td>{u.isAdmin ? 'Admin' : 'User'}</td>
+              <td>
+                {isAdmin && u.id !== me?.id && u.state !== 'deleted' ? (
+                  <select className="input admin-role" aria-label={`Role of @${u.username}`} value={u.role} onChange={e => changeRole(u, e.target.value)}>
+                    {ROLES.map(r => <option key={r} value={r}>{r}</option>)}
+                  </select>
+                ) : u.role}
+              </td>
               <td title={u.suspendedUtc ? `Suspended ${formatDate(u.suspendedUtc)}` : undefined}>{USER_STATES[u.state] || u.state}</td>
               <td>{formatDate(u.createdUtc)}</td>
               <td>
                 <div className="admin-actions">
-                  {u.id !== me?.id && u.state === 'active' && (
+                  {u.id !== me?.id && u.state === 'active' && (isAdmin || u.role === 'User') && (
                     <button className="btn btn--sm" type="button" onClick={() => act(u, 'suspend')}>Suspend</button>
                   )}
-                  {u.state === 'suspended' && (
+                  {u.state === 'suspended' && (isAdmin || u.role === 'User') && (
                     <button className="btn btn--sm" type="button" onClick={() => act(u, 'unsuspend')}>Unsuspend</button>
                   )}
-                  {u.id !== me?.id && u.state !== 'deleted' && (deletingId === u.id ? (
+                  {isAdmin && u.id !== me?.id && u.state !== 'deleted' && (deletingId === u.id ? (
                     <>
                       <button className="btn btn--sm btn--danger" type="button" onClick={() => act(u, 'delete')}>Delete for good</button>
                       <button className="btn btn--sm" type="button" onClick={() => setDeletingId(null)}>Cancel</button>
@@ -406,7 +437,9 @@ function FollowRequests() {
 
 function Moderation() {
   const ops = useOps();
-  const domains = useOpsList('/moderation/blocked-domains');
+  const { user: me } = useAuth();
+  // Domain blocks are federation policy, which only admins manage.
+  const domains = useOpsList(me?.isAdmin ? '/moderation/blocked-domains' : null);
   const users = useOpsList('/moderation/blocked-users');
   const reports = useOpsList('/moderation/reports?status=open');
   const [domainForm, setDomainForm] = useState({ domain: '', reason: '', mode: 0 });
@@ -462,6 +495,7 @@ function Moderation() {
         />
       </Section>
 
+      {me?.isAdmin && (
       <Section title="Blocked domains" error={domains.error}>
         <form
           className="admin-form"
@@ -500,6 +534,7 @@ function Moderation() {
           )}
         />
       </Section>
+      )}
 
       <Section title="Blocked remote users" error={users.error}>
         <form
@@ -1155,19 +1190,20 @@ function PoliciesAdmin() {
 
 export function AdminPage() {
   const { user } = useAuth();
+  const tabs = user?.isAdmin ? TABS : MODERATOR_TABS;
   // ?tab=sign-ups (the link in review emails) opens that tab.
   const [tab, setTab] = useState(() => {
     const wanted = new URLSearchParams(window.location.search).get('tab');
-    return TABS.find(t => t.toLowerCase().replace(/\s+/g, '-') === wanted) ?? TABS[0];
+    return tabs.find(t => t.toLowerCase().replace(/\s+/g, '-') === wanted) ?? tabs[0];
   });
 
-  if (!user?.isAdmin) {
+  if (!user?.isStaff) {
     return (
       <main className="container container--wide stack stack--md">
         <div className="topbar">
           <h1 className="topbar__title">Administration</h1>
         </div>
-        <div className="auth-error">You do not have admin privileges.</div>
+        <div className="auth-error">You need to be a moderator or admin to see this.</div>
       </main>
     );
   }
@@ -1179,7 +1215,7 @@ export function AdminPage() {
       </header>
 
       <div className="admin-tabs" role="tablist" aria-label="Administration sections">
-        {TABS.map(t => (
+        {tabs.map(t => (
           <button
             key={t}
             className={`chip${tab === t ? ' is-on' : ''}`}
@@ -1196,10 +1232,10 @@ export function AdminPage() {
       {tab === 'Overview' && <Overview />}
       {tab === 'Users' && <Users />}
       {tab === 'Sign-ups' && <SignUps />}
-      {tab === 'Follow requests' && <FollowRequests />}
+      {tab === 'Follow requests' && user.isAdmin && <FollowRequests />}
       {tab === 'Moderation' && <Moderation />}
-      {tab === 'Federation' && <Federation />}
-      {tab === 'Rules & policies' && <PoliciesAdmin />}
+      {tab === 'Federation' && user.isAdmin && <Federation />}
+      {tab === 'Rules & policies' && user.isAdmin && <PoliciesAdmin />}
     </main>
   );
 }

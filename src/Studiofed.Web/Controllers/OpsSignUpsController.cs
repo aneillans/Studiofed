@@ -3,21 +3,21 @@ using Studiofed.Web.Services;
 
 namespace Studiofed.Web.Controllers;
 
-/// <summary>The admin review queue for sign-ups (ops token or an admin's bearer token).</summary>
+/// <summary>The review queue for sign-ups (ops token, or a moderator's or admin's bearer token).</summary>
 [ApiController]
 [Route("api/ops/sign-ups")]
 public sealed class OpsSignUpsController(IOpsAuthService opsAuth, IAuthService authService, Registrations registrations) : ControllerBase
 {
     [HttpGet]
     public async Task<IActionResult> List(CancellationToken cancellationToken)
-        => await opsAuth.IsAuthorizedAsync(Request, cancellationToken)
+        => await opsAuth.IsStaffAsync(Request, cancellationToken)
             ? Ok(await registrations.ListAsync(cancellationToken))
             : Unauthorized();
 
     [HttpPost("{id:guid}/approve")]
     public async Task<IActionResult> Approve(Guid id, CancellationToken cancellationToken)
     {
-        if (!await opsAuth.IsAuthorizedAsync(Request, cancellationToken))
+        if (!await opsAuth.IsStaffAsync(Request, cancellationToken))
         {
             return Unauthorized();
         }
@@ -29,7 +29,7 @@ public sealed class OpsSignUpsController(IOpsAuthService opsAuth, IAuthService a
     [HttpPost("{id:guid}/reject")]
     public async Task<IActionResult> Reject(Guid id, [FromBody] RejectSignUpRequest? body, CancellationToken cancellationToken)
     {
-        if (!await opsAuth.IsAuthorizedAsync(Request, cancellationToken))
+        if (!await opsAuth.IsStaffAsync(Request, cancellationToken))
         {
             return Unauthorized();
         }
@@ -41,7 +41,7 @@ public sealed class OpsSignUpsController(IOpsAuthService opsAuth, IAuthService a
     [HttpPost("{id:guid}/request-info")]
     public async Task<IActionResult> RequestInfo(Guid id, [FromBody] SignUpQuestionRequest body, CancellationToken cancellationToken)
     {
-        if (!await opsAuth.IsAuthorizedAsync(Request, cancellationToken))
+        if (!await opsAuth.IsStaffAsync(Request, cancellationToken))
         {
             return Unauthorized();
         }

@@ -389,7 +389,7 @@ public sealed class PostVisibilityAndTagsTests
         post.OwnerId = Alice.Id;
 
         var anonymous = new ApiHarness(viewer: null, post);
-        var stranger = new ApiHarness(new AuthUser(Guid.NewGuid(), "bob", null, false, null), post);
+        var stranger = new ApiHarness(new AuthUser(Guid.NewGuid(), "bob", null, UserRole.User, null), post);
         var owner = new ApiHarness(Alice, post);
 
         Assert.IsType<NotFoundResult>(await anonymous.Controller.GetById(post.Id, CancellationToken.None));
@@ -418,7 +418,7 @@ public sealed class PostVisibilityAndTagsTests
     {
         var post = NewPost(PostVisibility.Public, []);
         post.OwnerId = Alice.Id;
-        var stranger = new ApiHarness(new AuthUser(Guid.NewGuid(), "bob", null, false, null), post);
+        var stranger = new ApiHarness(new AuthUser(Guid.NewGuid(), "bob", null, UserRole.User, null), post);
         var owner = new ApiHarness(Alice, post);
 
         await stranger.Controller.Adjacent(post.Id, CancellationToken.None);
@@ -481,7 +481,7 @@ public sealed class PostVisibilityAndTagsTests
     public async Task ListForUser_IncludesRestricted_OnlyForOwner()
     {
         var anonymous = new ApiHarness(viewer: null);
-        var stranger = new ApiHarness(new AuthUser(Guid.NewGuid(), "bob", null, false, null));
+        var stranger = new ApiHarness(new AuthUser(Guid.NewGuid(), "bob", null, UserRole.User, null));
         var owner = new ApiHarness(Alice);
 
         await anonymous.Controller.ListForUser("alice", 10, cancellationToken: CancellationToken.None);
@@ -634,7 +634,7 @@ public sealed class PostVisibilityAndTagsTests
     public async Task Update_And_Delete_HideOtherUsersPosts()
     {
         var post = OwnedPost(PostVisibility.Public);
-        var harness = new ApiHarness(viewer: new AuthUser(Guid.NewGuid(), "mallory", null, false, null), post);
+        var harness = new ApiHarness(viewer: new AuthUser(Guid.NewGuid(), "mallory", null, UserRole.User, null), post);
 
         Assert.IsType<NotFoundResult>(await harness.Controller.Update(post.Id, new UpdatePostRequest("x", null, null, null), CancellationToken.None));
         Assert.IsType<NotFoundResult>(await harness.Controller.Delete(post.Id, CancellationToken.None));
@@ -773,7 +773,7 @@ public sealed class PostVisibilityAndTagsTests
             .Select(a => $"{a.Type}@{a.DestinationInbox switch { null => "outbox", "https://relay.example/inbox" => "relay", _ => "follower" }}")
             .Order(StringComparer.Ordinal));
 
-    private static readonly AuthUser Alice = new(Guid.NewGuid(), "alice", "alice@example.com", false, null);
+    private static readonly AuthUser Alice = new(Guid.NewGuid(), "alice", "alice@example.com", UserRole.User, null);
 
     private static ImagePost NewPost(PostVisibility visibility, List<string> tags) => new()
     {

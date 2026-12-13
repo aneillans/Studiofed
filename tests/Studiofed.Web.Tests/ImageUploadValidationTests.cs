@@ -8,7 +8,7 @@ namespace Studiofed.Web.Tests;
 
 public sealed class ImageUploadValidationTests
 {
-    private static readonly AuthUser Alice = new(Guid.NewGuid(), "alice", null, false, null);
+    private static readonly AuthUser Alice = new(Guid.NewGuid(), "alice", null, UserRole.User, null);
 
     [Theory]
     [InlineData("")]

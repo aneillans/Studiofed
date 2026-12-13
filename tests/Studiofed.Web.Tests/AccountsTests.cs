@@ -54,6 +54,151 @@ public sealed class AccountsTests
     }
 
     [Fact]
+    public async Task Moderators_CanSuspendAndUnsuspendUsers()
+    {
+        var h = new Harness();
+        var mod = h.User("mod", role: UserRole.Moderator);
+        var alice = h.User("alice");
+
+        Assert.Null(await h.Accounts.SuspendAsync(h.Request, alice.Id, mod.Id));
+        Assert.NotNull((await h.Db.LocalUsers.IgnoreQueryFilters().SingleAsync(x => x.Id == alice.Id)).SuspendedUtc);
+        Assert.Null(await h.Accounts.UnsuspendAsync(h.Request, alice.Id, mod.Id));
+        Assert.Null((await h.Db.LocalUsers.IgnoreQueryFilters().SingleAsync(x => x.Id == alice.Id)).SuspendedUtc);
+    }
+
+    [Theory]
+    [InlineData(UserRole.Moderator)]
+    [InlineData(UserRole.Admin)]
+    public async Task Moderators_CantSuspendOrUnsuspendStaff(UserRole targetRole)
+    {
+        var h = new Harness();
+        var mod = h.User("mod", role: UserRole.Moderator);
+        var target = h.User("staff", role: targetRole);
+
+        Assert.Equal("Only an admin can do that to a moderator or admin.", await h.Accounts.SuspendAsync(h.Request, target.Id, mod.Id));
+        Assert.True((await h.Db.LocalUsers.SingleAsync(x => x.Id == target.Id)).IsActive);
+
+        target.SuspendedUtc = DateTimeOffset.UtcNow;
+        await h.Db.SaveChangesAsync();
+        Assert.Equal("Only an admin can do that to a moderator or admin.", await h.Accounts.UnsuspendAsync(h.Request, target.Id, mod.Id));
+        Assert.NotNull((await h.Db.LocalUsers.IgnoreQueryFilters().SingleAsync(x => x.Id == target.Id)).SuspendedUtc);
+    }
+
+    [Fact]
+    public async Task AdminsAndTheOpsToken_CanSuspendStaff()
+    {
+        var h = new Harness();
+        var admin = h.User("admin", isAdmin: true);
+        var mod = h.User("mod", role: UserRole.Moderator);
+        var other = h.User("other", isAdmin: true);
+
+        Assert.Null(await h.Accounts.SuspendAsync(h.Request, mod.Id, admin.Id));
+        Assert.Null(await h.Accounts.SuspendAsync(h.Request, other.Id, null));
+        Assert.Equal(1, await h.Db.LocalUsers.CountAsync());
+    }
+
+    [Fact]
+    public async Task SetRole_PromotesAndDemotes()
+    {
+        var h = new Harness();
+        var admin = h.User("admin", isAdmin: true);
+        var alice = h.User("alice");
+
+        Assert.Null(await h.Accounts.SetRoleAsync(alice.Id, UserRole.Moderator, admin.Id));
+        Assert.Equal(UserRole.Moderator, (await h.Db.LocalUsers.SingleAsync(x => x.Id == alice.Id)).Role);
+        Assert.Null(await h.Accounts.SetRoleAsync(alice.Id, UserRole.Admin, admin.Id));
+        Assert.Equal(UserRole.Admin, (await h.Db.LocalUsers.SingleAsync(x => x.Id == alice.Id)).Role);
+        Assert.Null(await h.Accounts.SetRoleAsync(alice.Id, UserRole.User, admin.Id));
+        Assert.Equal(UserRole.User, (await h.Db.LocalUsers.SingleAsync(x => x.Id == alice.Id)).Role);
+    }
+
+    [Fact]
+    public async Task SetRole_RefusesYourOwnAccount_TheLastAdmin_UnknownRolesAndMissingAccounts()
+    {
+        var h = new Harness();
+        var admin = h.User("admin", isAdmin: true);
+        var alice = h.User("alice");
+
+        Assert.Equal("You can't do that to your own account.", await h.Accounts.SetRoleAsync(admin.Id, UserRole.User, admin.Id));
+        Assert.StartsWith("This is the only admin", await h.Accounts.SetRoleAsync(admin.Id, UserRole.Moderator, null));
+        Assert.Equal("Unknown role.", await h.Accounts.SetRoleAsync(alice.Id, (UserRole)7, admin.Id));
+        Assert.Equal("Account not found.", await h.Accounts.SetRoleAsync(Guid.NewGuid(), UserRole.Moderator, admin.Id));
+        Assert.Equal(UserRole.Admin, (await h.Db.LocalUsers.SingleAsync(x => x.Id == admin.Id)).Role);
+        Assert.Equal(UserRole.User, (await h.Db.LocalUsers.SingleAsync(x => x.Id == alice.Id)).Role);
+
+        h.User("other", isAdmin: true);
+        Assert.Null(await h.Accounts.SetRoleAsync(admin.Id, UserRole.User, null));
+    }
+
+    [Theory]
+    [InlineData(UserRole.Moderator, 204, 401, 401)]
+    [InlineData(UserRole.Admin, 204, 204, 204)]
+    [InlineData(UserRole.User, 401, 401, 401)]
+    public async Task TheAccountsApi_LetsModeratorsSuspend_ButOnlyAdminsChangeRolesOrDelete(UserRole actingRole, int suspend, int role, int delete)
+    {
+        var h = new Harness();
+        var acting = h.User("acting", role: actingRole);
+        var alice = h.User("alice");
+        var bob = h.User("bob");
+        var controller = AccountsApi(h, acting);
+
+        Assert.Equal(suspend, Status(await controller.Suspend(alice.Id, default)));
+        Assert.Equal(role, Status(await controller.SetRole(bob.Id, new Studiofed.Web.Controllers.SetRoleRequest(UserRole.Moderator), default)));
+        Assert.Equal(delete, Status(await controller.Delete(bob.Id, default)));
+    }
+
+    [Fact]
+    public async Task TheAccountsApi_ReportsWhyARoleChangeWasRefused()
+    {
+        var h = new Harness();
+        var admin = h.User("admin", isAdmin: true);
+        var controller = AccountsApi(h, admin);
+
+        Assert.Equal(400, Status(await controller.SetRole(admin.Id, new Studiofed.Web.Controllers.SetRoleRequest(UserRole.User), default)));
+        Assert.Equal(404, Status(await controller.SetRole(Guid.NewGuid(), new Studiofed.Web.Controllers.SetRoleRequest(UserRole.User), default)));
+    }
+
+    [Fact]
+    public async Task StaffEmails_GoToAdminsAndModerators_NotUsers()
+    {
+        var h = new Harness();
+        h.User("admin", isAdmin: true);
+        h.User("mod", role: UserRole.Moderator);
+        h.User("alice");
+        var resolver = new AdminRecipientResolver(h.Db, Microsoft.Extensions.Options.Options.Create(new EmailOptions { AdminRecipients = ["ops@example.com"] }));
+
+        var recipients = await resolver.GetAdminRecipientsAsync();
+
+        Assert.Equal(["admin@example.com", "mod@example.com", "ops@example.com"], recipients.Order());
+    }
+
+    private static Studiofed.Web.Controllers.AccountsController AccountsApi(Harness h, LocalUser acting)
+    {
+        var auth = new SignedIn(new AuthUser(acting.Id, acting.Username, acting.Email, acting.Role, null, TwoFactorEnabled: true));
+        var controller = new Studiofed.Web.Controllers.AccountsController(
+            h.Accounts,
+            auth,
+            new OpsAuthService(Microsoft.Extensions.Options.Options.Create(new OpsOptions()), auth));
+        controller.ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext { HttpContext = new DefaultHttpContext() };
+        controller.Request.Headers.Authorization = "Bearer token";
+        controller.Request.Scheme = "https";
+        controller.Request.Host = new HostString("studiofed.example");
+        return controller;
+    }
+
+    private static int? Status(Microsoft.AspNetCore.Mvc.IActionResult result)
+        => (result as Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)?.StatusCode;
+
+    private sealed class SignedIn(AuthUser user) : IAuthService
+    {
+        public Task<AuthUser?> GetUserFromBearerTokenAsync(string? authorizationHeader, CancellationToken cancellationToken = default) => Task.FromResult<AuthUser?>(user);
+        public Task<AuthResult> LoginAsync(string usernameOrEmail, string password, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<string?> RequestPasswordResetAsync(string usernameOrEmail, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<bool> ResetPasswordAsync(string resetToken, string newPassword, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<bool> SetPasswordAsync(Guid userId, string newPassword, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+    [Fact]
     public async Task DeleteOwn_NeedsTheUsernameAndPassword_AndAnotherAdmin()
     {
         var h = new Harness();
@@ -214,13 +359,13 @@ public sealed class AccountsTests
         public Accounts Accounts { get; }
         public HttpRequest Request { get; }
 
-        public LocalUser User(string username, bool isAdmin = false, string? password = null)
+        public LocalUser User(string username, bool isAdmin = false, string? password = null, UserRole? role = null)
         {
             var user = new LocalUser
             {
                 Username = username,
                 Email = $"{username}@example.com",
-                IsAdmin = isAdmin,
+                Role = role ?? (isAdmin ? UserRole.Admin : UserRole.User),
                 PasswordHash = password is null ? null : Passwords.Hash(password),
                 PrivateKeyPem = "PRIVATE",
                 PublicKeyPem = "PUBLIC"
