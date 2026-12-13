@@ -19,11 +19,14 @@ public sealed class AppScopesAttribute : Attribute
     public string? Write { get; init; }
 }
 
-/// <summary>The scope an app's token needs for this action, whatever its controller says.</summary>
+/// <summary>
+/// The scope an app's token needs for this action, whatever its controller says. Any of <paramref name="alternatives"/>
+/// will do instead.
+/// </summary>
 [AttributeUsage(AttributeTargets.Method)]
-public sealed class AppScopeAttribute(string scope) : Attribute
+public sealed class AppScopeAttribute(string scope, params string[] alternatives) : Attribute
 {
-    public string Scope { get; } = scope;
+    public IReadOnlyList<string> Scopes { get; } = [scope, .. alternatives];
 }
 
 /// <summary>
@@ -51,18 +54,19 @@ public sealed class AppScopeFilter(AppAuthorizations apps) : IAsyncActionFilter
             return;
         }
 
-        var required = RequiredScope(context.ActionDescriptor, context.HttpContext.Request.Method);
-        if (required is null)
+        var accepted = AcceptedScopes(context.ActionDescriptor, context.HttpContext.Request.Method);
+        if (accepted is null)
         {
             context.Result = new ObjectResult(new { error = "Apps can't use this part of the API." }) { StatusCode = StatusCodes.Status403Forbidden };
             return;
         }
 
-        if (!Models.AppScopes.Grants(Models.AppScopes.Split(token.Scopes), required))
+        var granted = Models.AppScopes.Split(token.Scopes);
+        if (!accepted.Any(scope => Models.AppScopes.Grants(granted, scope)))
         {
-            // RFC 6750 §3.1.
-            context.HttpContext.Response.Headers.WWWAuthenticate = $"Bearer error=\"insufficient_scope\", scope=\"{required}\"";
-            context.Result = new ObjectResult(new { error = "insufficient_scope", scope = required }) { StatusCode = StatusCodes.Status403Forbidden };
+            // RFC 6750 §3.1. A scope list there means all of them, so name just the first of the alternatives.
+            context.HttpContext.Response.Headers.WWWAuthenticate = $"Bearer error=\"insufficient_scope\", scope=\"{accepted[0]}\"";
+            context.Result = new ObjectResult(new { error = "insufficient_scope", scope = accepted[0] }) { StatusCode = StatusCodes.Status403Forbidden };
             return;
         }
 
@@ -70,7 +74,8 @@ public sealed class AppScopeFilter(AppAuthorizations apps) : IAsyncActionFilter
         await next();
     }
 
-    public static string? RequiredScope(ActionDescriptor action, string method)
+    /// <summary>The scopes, any one of which lets a token use the action; null when apps can't use it.</summary>
+    public static IReadOnlyList<string>? AcceptedScopes(ActionDescriptor action, string method)
     {
         if (action is not ControllerActionDescriptor descriptor)
         {
@@ -79,10 +84,10 @@ public sealed class AppScopeFilter(AppAuthorizations apps) : IAsyncActionFilter
 
         if (descriptor.MethodInfo.GetCustomAttribute<AppScopeAttribute>() is { } own)
         {
-            return own.Scope;
+            return own.Scopes;
         }
 
         var scopes = descriptor.ControllerTypeInfo.GetCustomAttribute<AppScopesAttribute>();
-        return HttpMethods.IsGet(method) || HttpMethods.IsHead(method) ? scopes?.Read : scopes?.Write;
+        return (HttpMethods.IsGet(method) || HttpMethods.IsHead(method) ? scopes?.Read : scopes?.Write) is { } scope ? [scope] : null;
     }
 }

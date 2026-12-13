@@ -250,8 +250,41 @@ public sealed class LinkPreviewsTests
         Assert.Contains("<meta property=\"og:type\" content=\"profile\" />", result.Content);
     }
 
+    [Fact]
+    public async Task Previews_CarryTheServersBrandedName()
+    {
+        var db = NewDb();
+        var post = AddPost(db, AddUser(db, "alice", "Alice"), caption: "Pier");
+        await new Branding(db).SaveAsync(new BrandingEdit("Fox Photos", LandingModes.Default, null, null));
+        var previews = Previews(db);
+
+        var site = previews.Render(await previews.ForPathAsync(Request(), "/"), Request());
+        Assert.Contains("<title>Fox Photos — gallery-first photography</title>", site);
+        Assert.Contains("<meta name=\"application-name\" content=\"Fox Photos\" />", site);
+        Assert.Contains("<meta property=\"og:site_name\" content=\"Fox Photos\" />", site);
+        Assert.Contains("<meta property=\"og:title\" content=\"Fox Photos\" />", site);
+
+        var photo = previews.Render(await previews.ForPathAsync(Request(), $"/photo/{post.Id}"), Request());
+        Assert.Contains("<title>Alice (@alice@gallery.example) &#183; Fox Photos</title>", photo);
+        Assert.DoesNotContain("Studiofed", photo);
+
+        var oembed = await previews.OEmbedAsync(Request(), $"{Base}/photo/{post.Id}", null);
+        Assert.Equal("Fox Photos", oembed!["provider_name"]);
+    }
+
+    [Fact]
+    public async Task Previews_WithoutBranding_AreStudiofeds()
+    {
+        var db = NewDb();
+
+        var html = Previews(db).Render(await Previews(db).ForPathAsync(Request(), "/"), Request());
+
+        Assert.Contains("<title>Studiofed — gallery-first photography</title>", html);
+        Assert.Contains("<meta name=\"application-name\" content=\"Studiofed\" />", html);
+    }
+
     private static LinkPreviews Previews(AppDbContext db)
-        => new(new PostgresImageRepository(db), new PostgresUserRepository(db), new Albums(db, Microsoft.Extensions.Options.Options.Create(new AlbumOptions())), new PublicUrls(Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = Base })));
+        => new(new PostgresImageRepository(db), new PostgresUserRepository(db), new Albums(db, Microsoft.Extensions.Options.Options.Create(new AlbumOptions())), new PublicUrls(Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = Base })), new Branding(db));
 
     private static LinkPreviewsController Controller(AppDbContext db)
     {

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useBranding } from '../contexts/BrandingContext';
 import { fetchPolicyPage, fetchRules } from '../api/policies';
 import '../styles/policy-pages.css';
 
@@ -41,9 +42,11 @@ function PolicyLayout({ title, current, children }) {
 export function RulesPage() {
   const [rules, setRules] = useState(null);
   const [error, setError] = useState('');
+  const { name: siteName } = useBranding();
+
+  useEffect(() => { document.title = `Server rules · ${siteName}`; }, [siteName]);
 
   useEffect(() => {
-    document.title = 'Server rules · Studiofed';
     fetchRules().then(setRules).catch(err => setError(err.message));
   }, []);
 
@@ -71,13 +74,18 @@ export function RulesPage() {
 export function PolicyPage({ slug }) {
   const [page, setPage] = useState(null);
   const [error, setError] = useState('');
+  const { name: siteName } = useBranding();
 
   useEffect(() => {
     setPage(null);
     fetchPolicyPage(slug)
-      .then(found => { setPage(found); document.title = `${found.title} · Studiofed`; })
+      .then(setPage)
       .catch(err => setError(err.message));
   }, [slug]);
+
+  useEffect(() => {
+    if (page) document.title = `${page.title} · ${siteName}`;
+  }, [page, siteName]);
 
   const title = page?.title ?? (slug === 'terms-of-service' ? 'Terms of Service' : 'Privacy Policy');
   const upcoming = page?.effectiveDate && new Date(page.effectiveDate) > new Date();

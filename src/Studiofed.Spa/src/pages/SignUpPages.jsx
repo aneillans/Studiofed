@@ -2,14 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { confirmEmail, fetchApplication, replyToApplication } from '../api/registration';
+import { BrandMark } from '../components/BrandMark';
 
 function AuthCard({ children }) {
   return (
     <div className="auth-wrap">
       <div className="auth-card">
         <div className="auth-card__brand">
-          <svg width="26" height="26" aria-hidden="true"><use href="#i-aperture" /></svg>
-          <span className="auth-card__brand-word">Studiofed</span>
+          <BrandMark wordClassName="auth-card__brand-word" />
         </div>
         {children}
       </div>

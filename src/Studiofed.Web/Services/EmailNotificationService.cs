@@ -10,13 +10,17 @@ public sealed class EmailNotificationService(
     IAdminRecipientResolver adminRecipientResolver,
     IOptions<EmailOptions> emailOptions,
     ILogger<EmailNotificationService> logger,
-    IOptions<FederationOptions>? federationOptions = null) : IEmailNotificationService
+    IOptions<FederationOptions>? federationOptions = null,
+    Branding? branding = null) : IEmailNotificationService
 {
-    public Task QueuePasswordResetAsync(LocalUser user, string resetToken, DateTimeOffset expiresUtc, CancellationToken cancellationToken = default)
+    private async Task<string> SiteNameAsync(CancellationToken cancellationToken)
+        => branding is null ? Branding.DefaultName : await branding.NameAsync(cancellationToken);
+
+    public async Task QueuePasswordResetAsync(LocalUser user, string resetToken, DateTimeOffset expiresUtc, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(user.Email))
         {
-            return Task.CompletedTask;
+            return;
         }
 
         var options = emailOptions.Value;
@@ -24,14 +28,13 @@ public sealed class EmailNotificationService(
         var resetBase = !string.IsNullOrWhiteSpace(options.PasswordResetBaseUrl) ? options.PasswordResetBaseUrl
             : federationOptions?.Value.PublicBaseUrl is { Length: > 0 } publicUrl ? publicUrl.TrimEnd('/') + "/auth"
             : string.Empty;
-        var body = BuildPasswordResetBody(resetBase, user.Username, resetToken, expiresUtc);
-        var queued = emailQueue.TryQueue(new EmailMessage(user.Email, "Studiofed password reset", body));
+        var siteName = await SiteNameAsync(cancellationToken);
+        var body = BuildPasswordResetBody(siteName, resetBase, user.Username, resetToken, expiresUtc);
+        var queued = emailQueue.TryQueue(new EmailMessage(user.Email, $"{siteName} password reset", body));
         if (!queued)
         {
             logger.LogWarning("Email queue is full, dropping password reset email for user {Username}.", user.Username);
         }
-
-        return Task.CompletedTask;
     }
 
     public async Task QueueRemoteModerationReportAsync(ModerationReport report, string remoteActorId, string? remoteTargetId, CancellationToken cancellationToken = default)
@@ -48,10 +51,12 @@ public sealed class EmailNotificationService(
             return;
         }
 
-        var body = BuildRemoteReportBody(report, remoteActorId, remoteTargetId);
+        var siteName = await SiteNameAsync(cancellationToken);
+        var body = BuildRemoteReportBody(siteName, report, remoteActorId, remoteTargetId);
+        var subject = $"{siteName} remote moderation report received";
         foreach (var recipient in recipients)
         {
-            var queued = emailQueue.TryQueue(new EmailMessage(recipient, "Studiofed remote moderation report received", body));
+            var queued = emailQueue.TryQueue(new EmailMessage(recipient, subject, body));
             if (!queued)
             {
                 logger.LogWarning("Email queue is full, dropping remote report alert for report {ReportId} to {Recipient}.", report.Id, recipient);
@@ -163,12 +168,12 @@ public sealed class EmailNotificationService(
         }
     }
 
-    private static string BuildPasswordResetBody(string resetBaseUrl, string username, string resetToken, DateTimeOffset expiresUtc)
+    private static string BuildPasswordResetBody(string siteName, string resetBaseUrl, string username, string resetToken, DateTimeOffset expiresUtc)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"Hello {username},");
         sb.AppendLine();
-        sb.AppendLine("A password reset was requested for your Studiofed account.");
+        sb.AppendLine($"A password reset was requested for your {siteName} account.");
         sb.AppendLine($"This token expires at {expiresUtc:O}.");
 
         if (!string.IsNullOrWhiteSpace(resetBaseUrl))
@@ -186,10 +191,10 @@ public sealed class EmailNotificationService(
         return sb.ToString();
     }
 
-    private static string BuildRemoteReportBody(ModerationReport report, string remoteActorId, string? remoteTargetId)
+    private static string BuildRemoteReportBody(string siteName, ModerationReport report, string remoteActorId, string? remoteTargetId)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("A remote moderation report was received by your Studiofed instance.");
+        sb.AppendLine($"A remote moderation report was received by your {siteName} instance.");
         sb.AppendLine();
         sb.AppendLine($"Report ID: {report.Id}");
         sb.AppendLine($"Remote actor: {remoteActorId}");

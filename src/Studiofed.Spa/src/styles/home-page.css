@@ -68,6 +68,11 @@
   max-height: calc(2 * var(--recent-row) + 10px); overflow: hidden;
   --recent-row: clamp(160px, 18vw, 240px);
 }
+/* The image wall: every row, not just the first two. */
+.recent-strip--wall { max-height: none; }
+.index-wrap--wall { padding-top: clamp(20px, 3vw, 40px); }
+/* An admin's own intro: their line breaks are kept. */
+.index-hero__text { white-space: pre-line; }
 /* Fills the last row's leftover space so its photos keep their height. */
 .recent-strip::after { content: ''; flex: 999 1 0; }
 .recent-tile {

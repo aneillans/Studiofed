@@ -168,6 +168,7 @@ h1, h2, h3, h4 {
   font-size: 30px;
   font-weight: 600;
   letter-spacing: -0.01em;
+  line-height: 1; /* a long server name wraps tidily */
   color: var(--fg);
 }
 
@@ -1500,6 +1501,16 @@ svg:has(use[href^="#i-"]) {
   width: 26px;
   height: 26px;
   color: var(--accent);
+}
+
+/* An admin's logo in place of the aperture (BrandMark): as tall as the mark, and no wider than two of it, so the
+   name still fits the rail on one line. */
+.brand-logo {
+  height: 28px;
+  width: auto;
+  max-width: 56px;
+  object-fit: contain;
+  flex: none;
 }
 
 .auth-card__brand-word {

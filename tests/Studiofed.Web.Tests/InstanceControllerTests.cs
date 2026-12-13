@@ -4,6 +4,7 @@ using Studiofed.Web.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
+using Microsoft.EntityFrameworkCore;
 
 namespace Studiofed.Web.Tests;
 
@@ -18,6 +19,26 @@ public sealed class InstanceControllerTests
 
         Assert.Equal("studiofed", software.GetProperty("name").GetString());
         Assert.Equal("1.5.0+abc1234", software.GetProperty("version").GetString());
+    }
+
+    [Fact]
+    public async Task NodeInfo_NamesTheServer_AsBranded()
+    {
+        var db = new Studiofed.Web.Data.AppDbContext(new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<Studiofed.Web.Data.AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var branding = new Branding(db);
+        var controller = new InstanceController(new StubStatsRepository(), new ConfigurationBuilder().Build(),
+            new PublicUrls(Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.FederationOptions())), branding: branding);
+
+        Assert.Equal("Studiofed", await NodeName(controller));
+        await branding.SaveAsync(new BrandingEdit("Fox Photos", LandingModes.Default, null, null));
+        Assert.Equal("Fox Photos", await NodeName(controller));
+        // The software is still Studiofed.
+        Assert.Equal("studiofed", (await GetSoftware(controller)).GetProperty("name").GetString());
+
+        static async Task<string?> NodeName(InstanceController controller)
+            => JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await controller.NodeInfo(CancellationToken.None)).Value)
+                .GetProperty("metadata").GetProperty("nodeName").GetString();
     }
 
     [Fact]

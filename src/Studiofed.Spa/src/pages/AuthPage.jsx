@@ -7,6 +7,7 @@ import { PolicyLinks } from '../components/PolicyLinks';
 import { SiteCredits } from '../components/SiteCredits';
 import { SecondFactorForm } from '../components/SecondFactorForm';
 import { passkeySignIn, passkeysSupported } from '../api/twoFactor';
+import { BrandMark } from '../components/BrandMark';
 
 export function AuthPage() {
   const { user, login, startSession, forgotPassword, resetPassword } = useAuth();
@@ -50,8 +51,7 @@ export function AuthPage() {
        <div className="auth-wrap">
          <div className="auth-card">
            <div className="auth-card__brand">
-             <svg width="26" height="26" aria-hidden="true"><use href="#i-aperture" /></svg>
-             <span className="auth-card__brand-word">Studiofed</span>
+             <BrandMark wordClassName="auth-card__brand-word" />
            </div>
            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '20px' }}>
              {user.iconUrl && (
@@ -153,8 +153,7 @@ export function AuthPage() {
     <div className="auth-wrap">
       <div className="auth-card">
         <div className="auth-card__brand">
-          <svg width="26" height="26" aria-hidden="true"><use href="#i-aperture" /></svg>
-          <span className="auth-card__brand-word">Studiofed</span>
+          <BrandMark wordClassName="auth-card__brand-word" />
         </div>
 
         <div className="auth-tabs">

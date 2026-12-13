@@ -21,7 +21,8 @@ public sealed record LinkPreview(
     bool NoIndex = false,
     string? AuthorName = null,
     string? AuthorUrl = null,
-    string? OEmbedType = null)
+    string? OEmbedType = null,
+    string SiteName = Branding.DefaultName)
 {
     /// <summary>Whether <see cref="LinkPreviews.OEmbedAsync"/> has something for this page.</summary>
     public bool HasOEmbed => OEmbedType is not null;
@@ -33,9 +34,8 @@ public sealed record LinkPreview(
 /// private posts, albums with none of their posts visible, suspended or deleted accounts), gets the
 /// server's own preview, so a link never shows more than its page would.
 /// </summary>
-public sealed partial class LinkPreviews(IImageRepository images, IUserRepository users, Albums albums, PublicUrls urls)
+public sealed partial class LinkPreviews(IImageRepository images, IUserRepository users, Albums albums, PublicUrls urls, Branding? branding = null)
 {
-    public const string SiteName = "Studiofed";
     public const string SiteDescription = "Gallery-first photography on the fediverse.";
 
     /// <summary>The width of the image a post's preview links to (a rendition, never the original).</summary>
@@ -46,10 +46,12 @@ public sealed partial class LinkPreviews(IImageRepository images, IUserRepositor
     public async Task<LinkPreview> ForPathAsync(HttpRequest request, string? path, CancellationToken cancellationToken = default)
     {
         path = "/" + (path ?? string.Empty).Split('?', '#')[0].Trim('/');
-        return await PostAsync(request, path, cancellationToken)
+        var siteName = branding is null ? Branding.DefaultName : await branding.NameAsync(cancellationToken);
+        var preview = await PostAsync(request, path, cancellationToken)
             ?? await ProfileAsync(request, path, cancellationToken)
             ?? await AlbumAsync(request, path, cancellationToken)
-            ?? Site(request, path);
+            ?? Site(request, path, siteName);
+        return preview with { SiteName = siteName };
     }
 
     /// <summary>
@@ -76,7 +78,7 @@ public sealed partial class LinkPreviews(IImageRepository images, IUserRepositor
             ["version"] = "1.0",
             ["type"] = "link",
             ["title"] = preview.Title,
-            ["provider_name"] = SiteName,
+            ["provider_name"] = preview.SiteName,
             ["provider_url"] = urls.Base(request) + "/",
             ["cache_age"] = 3600
         };
@@ -121,14 +123,17 @@ public sealed partial class LinkPreviews(IImageRepository images, IUserRepositor
             }
         }
 
-        html.Append($"<title>{Encode(preview.Title == SiteName ? $"{SiteName} — gallery-first photography" : $"{preview.Title} · {SiteName}")}</title>\n");
+        var siteName = preview.SiteName;
+        html.Append($"<title>{Encode(preview.Title == siteName ? $"{siteName} — gallery-first photography" : $"{preview.Title} · {siteName}")}</title>\n");
+        // The web app reads its name from here before the rest of the branding has loaded.
+        Meta("name", "application-name", siteName);
         Meta("name", "description", preview.Description);
         if (preview.NoIndex)
         {
             Meta("name", "robots", "noindex");
         }
 
-        Meta("property", "og:site_name", SiteName);
+        Meta("property", "og:site_name", siteName);
         Meta("property", "og:type", preview.Type);
         Meta("property", "og:title", preview.Title);
         Meta("property", "og:description", preview.Description);
@@ -277,8 +282,8 @@ public sealed partial class LinkPreviews(IImageRepository images, IUserRepositor
             height);
     }
 
-    private LinkPreview Site(HttpRequest request, string path)
-        => new(SiteName, SiteDescription, urls.Absolute(request, path == "/" ? "/" : path), "website", null);
+    private LinkPreview Site(HttpRequest request, string path, string siteName)
+        => new(siteName, SiteDescription, urls.Absolute(request, path == "/" ? "/" : path), "website", null);
 
     private string Handle(HttpRequest request, LocalUser user) => $"@{user.Username}@{urls.HandleDomain(request)}";
 

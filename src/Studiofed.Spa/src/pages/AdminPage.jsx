@@ -1,13 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { getAuthBase, useAuth } from '../contexts/AuthContext';
+import { getAuthBase, resolveMediaUrl, useAuth } from '../contexts/AuthContext';
+import { useBranding } from '../contexts/BrandingContext';
 import { fetchPolicyPage, POLICY_PAGES } from '../api/policies';
+import { removeLogo, saveBranding, uploadLogo } from '../api/branding';
 import '../styles/admin-page.css';
 
-const TABS = ['Overview', 'Users', 'Sign-ups', 'Follow requests', 'Moderation', 'Federation', 'Rules & policies'];
+const TABS = ['Overview', 'Users', 'Sign-ups', 'Follow requests', 'Moderation', 'Federation', 'Rules & policies', 'Branding'];
 // Moderators see these; the rest are for admins (see the README's "User roles").
 const MODERATOR_TABS = ['Overview', 'Users', 'Sign-ups', 'Moderation'];
 const ROLES = ['User', 'Moderator', 'Admin'];
 const BLOCK_MODES = ['Block all', 'Silent drop'];
+// The home page's intro (Branding.LandingModes on the API).
+const LANDINGS = [
+  { value: 'default', label: 'The standard intro' },
+  { value: 'custom', label: 'My own headline and text' },
+  { value: 'wall', label: 'No intro: just a wall of recent public photos' },
+];
 
 function formatDate(value) {
   return value ? new Date(value).toLocaleString() : '';
@@ -1188,6 +1196,118 @@ function PoliciesAdmin() {
   );
 }
 
+// The server's name, logo and home page. Saved changes show at once in this browser; elsewhere on the next load.
+function BrandingAdmin() {
+  // The form starts from the saved branding, so wait for it.
+  return useBranding().loaded ? <BrandingForms /> : <p className="admin-empty">Loading…</p>;
+}
+
+function BrandingForms() {
+  const { token } = useAuth();
+  const branding = useBranding();
+  const { setBranding } = branding;
+  const [form, setForm] = useState(() => ({
+    name: branding.name,
+    landing: branding.landing,
+    introHeadline: branding.introHeadline || '',
+    introText: branding.introText || '',
+  }));
+  const [logo, setLogo] = useState(null);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function run(action, done) {
+    setBusy(true);
+    setNotice('');
+    try {
+      setBranding(await action());
+      setError('');
+      setNotice(done);
+      return true;
+    } catch (err) {
+      setError(err.message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function save(e) {
+    e.preventDefault();
+    run(() => saveBranding(token, form), 'Saved.');
+  }
+
+  function upload(e) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    run(() => uploadLogo(token, logo), 'Logo uploaded.').then(ok => { if (ok) { setLogo(null); form.reset(); } });
+  }
+
+  const set = key => e => setForm(f => ({ ...f, [key]: e.target.value }));
+
+  return (
+    <>
+      <Section title="Name and home page" error={error}>
+        {notice && <div className="auth-message">{notice}</div>}
+        <form className="stack stack--sm" onSubmit={save}>
+          <div className="field">
+            <label htmlFor="branding-name">Server name</label>
+            <input id="branding-name" className="input" maxLength={50} placeholder="Studiofed" value={form.name} onChange={set('name')} />
+            <span className="field-hint">Shown in the sidebar, page titles, link previews and emails. Leave it blank for Studiofed.</span>
+          </div>
+          <fieldset className="admin-fieldset">
+            <legend>Home page</legend>
+            {LANDINGS.map(l => (
+              <label key={l.value} className="admin-check">
+                <input type="radio" name="branding-landing" value={l.value} checked={form.landing === l.value} onChange={set('landing')} />
+                {l.label}
+              </label>
+            ))}
+          </fieldset>
+          {form.landing === 'custom' && (
+            <>
+              <div className="field">
+                <label htmlFor="branding-headline">Headline</label>
+                <input id="branding-headline" className="input" maxLength={200} value={form.introHeadline} onChange={set('introHeadline')} />
+              </div>
+              <div className="field">
+                <label htmlFor="branding-text">Text</label>
+                <textarea id="branding-text" className="input" rows={4} maxLength={2000} value={form.introText} onChange={set('introText')} />
+                <span className="field-hint">Plain text; line breaks are kept.</span>
+              </div>
+            </>
+          )}
+          <div>
+            <button className="btn btn--primary" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save branding'}</button>
+          </div>
+        </form>
+      </Section>
+
+      <Section title="Logo">
+        <form className="stack stack--sm" onSubmit={upload}>
+          <p className="muted">
+            {branding.logoUrl
+              ? <>Current logo: <img className="brand-logo admin-logo-preview" src={resolveMediaUrl(branding.logoUrl)} alt="The current logo" /></>
+              : 'Using the built-in aperture mark.'}
+          </p>
+          <div className="field">
+            <label htmlFor="branding-logo">Image file</label>
+            <input id="branding-logo" className="input" type="file" accept="image/*" onChange={e => setLogo(e.target.files?.[0] || null)} />
+            <span className="field-hint">Shown 28 pixels high and at most 56 wide, beside the name. Stored as a WebP up to 512 pixels wide; SVGs can&apos;t be used.</span>
+          </div>
+          <div className="admin-actions">
+            <button className="btn btn--primary" type="submit" disabled={busy || !logo}>Upload logo</button>
+            {branding.logoUrl && (
+              <button className="btn" type="button" disabled={busy} onClick={() => run(() => removeLogo(token), 'Logo removed.')}>Use the built-in mark</button>
+            )}
+          </div>
+        </form>
+      </Section>
+    </>
+  );
+}
+
 export function AdminPage() {
   const { user } = useAuth();
   const tabs = user?.isAdmin ? TABS : MODERATOR_TABS;
@@ -1236,6 +1356,7 @@ export function AdminPage() {
       {tab === 'Moderation' && <Moderation />}
       {tab === 'Federation' && user.isAdmin && <Federation />}
       {tab === 'Rules & policies' && user.isAdmin && <PoliciesAdmin />}
+      {tab === 'Branding' && user.isAdmin && <BrandingAdmin />}
     </main>
   );
 }

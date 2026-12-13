@@ -301,6 +301,7 @@ public sealed class AppAuthorizationsTests
     [Theory]
     [InlineData(typeof(ApiImagesController), nameof(ApiImagesController.List), "GET", AppScopes.Read)]
     [InlineData(typeof(ApiImagesController), nameof(ApiImagesController.Upload), "POST", AppScopes.WritePosts)]
+    [InlineData(typeof(ApiImagesController), nameof(ApiImagesController.Limits), "GET", "read write:posts")]
     [InlineData(typeof(ApiImagesController), nameof(ApiImagesController.Update), "PATCH", AppScopes.WritePosts)]
     [InlineData(typeof(ApiImagesController), nameof(ApiImagesController.Like), "POST", AppScopes.WriteLikes)]
     [InlineData(typeof(ApiImagesController), nameof(ApiImagesController.Boost), "POST", AppScopes.WriteBoosts)]
@@ -320,8 +321,8 @@ public sealed class AppAuthorizationsTests
     [InlineData(typeof(OAuthController), nameof(OAuthController.AuthorisedApps), "GET", null)]
     [InlineData(typeof(OAuthController), nameof(OAuthController.Decide), "POST", null)]
     [InlineData(typeof(ApiInvitesController), nameof(ApiInvitesController.Create), "POST", null)]
-    public void RequiredScope_IsDeclared_OrAppsAreKeptOut(Type controller, string action, string method, string? expected)
-        => Assert.Equal(expected, AppScopeFilter.RequiredScope(Descriptor(controller, action), method));
+    public void AcceptedScopes_AreDeclared_OrAppsAreKeptOut(Type controller, string action, string method, string? expected)
+        => Assert.Equal(expected, AppScopeFilter.AcceptedScopes(Descriptor(controller, action), method) is { } scopes ? string.Join(' ', scopes) : null);
 
     [Fact]
     public async Task Filter_LetsATokenThroughOnlyWithTheScope()
@@ -338,6 +339,13 @@ public sealed class AppAuthorizationsTests
 
         Assert.True((await RunFilterAsync(filter, typeof(ApiImagesController), nameof(ApiImagesController.Upload), "POST", poster)).Ran);
         Assert.True((await RunFilterAsync(filter, typeof(ApiImagesController), nameof(ApiImagesController.List), "GET", readOnly)).Ran);
+        // The post limits take either scope: a token that may post reads them without read, and a reader still can.
+        Assert.True((await RunFilterAsync(filter, typeof(ApiImagesController), nameof(ApiImagesController.Limits), "GET", poster)).Ran);
+        Assert.True((await RunFilterAsync(filter, typeof(ApiImagesController), nameof(ApiImagesController.Limits), "GET", readOnly)).Ran);
+        var (_, liker) = await h.Apps.CreatePersonalAsync(h.User.Id, "liker", ["write:likes"]);
+        var neither = await RunFilterAsync(filter, typeof(ApiImagesController), nameof(ApiImagesController.Limits), "GET", liker);
+        Assert.False(neither.Ran);
+        Assert.Contains("scope=\"read\"", neither.Headers.WWWAuthenticate.ToString());
         Assert.False((await RunFilterAsync(filter, typeof(OpsController), nameof(OpsController.CreateUser), "POST", poster)).Ran);
         Assert.NotNull((await h.Db.AppTokens.AsNoTracking().SingleAsync(x => x.Name == "reader")).LastUsedUtc);
     }

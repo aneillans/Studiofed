@@ -10,7 +10,8 @@ public sealed class InstanceController(
     IInstanceStatsRepository instanceStatsRepository,
     IConfiguration configuration,
     PublicUrls urls,
-    Microsoft.Extensions.Options.IOptions<Studiofed.Web.Options.RegistrationOptions>? registration = null) : ControllerBase
+    Microsoft.Extensions.Options.IOptions<Studiofed.Web.Options.RegistrationOptions>? registration = null,
+    Branding? branding = null) : ControllerBase
 {
     // Container builds bake the release version into APP_VERSION; local runs fall back to a dev marker.
     private string SoftwareVersion => configuration["APP_VERSION"] is { Length: > 0 } version ? version : "0.0.0-dev";
@@ -71,7 +72,8 @@ public sealed class InstanceController(
                 localPosts = postCount,
                 localComments = localCommentCount
             },
-            metadata = new { }
+            // As Mastodon: the server's own name, which other servers' software lists show.
+            metadata = new { nodeName = branding is null ? Branding.DefaultName : await branding.NameAsync(cancellationToken) }
         };
 
         return Ok(payload);

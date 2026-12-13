@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { useAuth, getAuthBase } from '../contexts/AuthContext';
+import { useBranding } from '../contexts/BrandingContext';
 import { GalleryWall } from '../components/GalleryWall';
 import { LoadMore } from '../components/LoadMore';
 import { usePagedPosts } from '../hooks/usePagedPosts';
@@ -149,6 +150,7 @@ export function PublicProfilePage() {
   const { handle = '' } = useParams();
   const navigate = useNavigate();
   const { token } = useAuth();
+  const { name: siteName } = useBranding();
   const authBase = useMemo(() => getAuthBase(), []);
   const [username, remoteHost] = handle.replace(/^@/, '').split('@');
   const [result, setResult] = useState({ status: 'loading', profile: null, error: '' });
@@ -192,9 +194,9 @@ export function PublicProfilePage() {
   useEffect(() => {
     if (!profile) return undefined;
     const previous = document.title;
-    document.title = `${profile.displayName} (${profile.handle}) · Studiofed`;
+    document.title = `${profile.displayName} (${profile.handle}) · ${siteName}`;
     return () => { document.title = previous; };
-  }, [profile]);
+  }, [profile, siteName]);
 
   if (remoteHost) {
     return <RemoteAccount username={username} remoteHost={remoteHost} token={token} />;
