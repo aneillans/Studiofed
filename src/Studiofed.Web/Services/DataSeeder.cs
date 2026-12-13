@@ -36,7 +36,7 @@ public sealed class DataSeeder(
                 Username = adminUsername,
                 DisplayName = "Studiofed Admin",
                 Summary = "Default local administrator account",
-                IsAdmin = true
+                Role = UserRole.Admin
             };
             UserKeys.EnsureFor(admin);
             dbContext.LocalUsers.Add(admin);

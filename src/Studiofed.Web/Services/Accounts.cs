@@ -50,7 +50,7 @@ public sealed class Accounts(
             return "Current password is incorrect.";
         }
 
-        if (user.IsAdmin && !await db.LocalUsers.AnyAsync(x => x.IsAdmin && x.Id != user.Id, cancellationToken))
+        if (user.Role == UserRole.Admin && !await OtherAdminExistsAsync(user.Id, cancellationToken))
         {
             return "You're the only admin. Make someone else an admin before deleting your account.";
         }
@@ -81,12 +81,12 @@ public sealed class Accounts(
         return null;
     }
 
-    public async Task<string?> UnsuspendAsync(HttpRequest request, Guid userId, CancellationToken cancellationToken = default)
+    public async Task<string?> UnsuspendAsync(HttpRequest request, Guid userId, Guid? actingUserId = null, CancellationToken cancellationToken = default)
     {
-        var user = await db.LocalUsers.IgnoreQueryFilters().FirstOrDefaultAsync(x => x.Id == userId, cancellationToken);
-        if (user is null || user.DeletedUtc is not null)
+        var (user, error) = await TargetAsync(userId, actingUserId, cancellationToken);
+        if (user is null)
         {
-            return "Account not found.";
+            return error;
         }
 
         if (user.SuspendedUtc is null)
@@ -112,6 +112,37 @@ public sealed class Accounts(
         }
 
         await MarkDeletedAsync(user, urls.Base(request), cancellationToken);
+        return null;
+    }
+
+    /// <summary>
+    /// An admin (or the ops token) gives an account a role. Nobody changes their own, and the last admin stays one.
+    /// </summary>
+    public async Task<string?> SetRoleAsync(Guid userId, UserRole role, Guid? actingUserId, CancellationToken cancellationToken = default)
+    {
+        if (!Enum.IsDefined(role))
+        {
+            return "Unknown role.";
+        }
+
+        var (user, error) = await TargetAsync(userId, actingUserId, cancellationToken);
+        if (user is null)
+        {
+            return error;
+        }
+
+        if (user.Role == UserRole.Admin && role != UserRole.Admin && !await OtherAdminExistsAsync(user.Id, cancellationToken))
+        {
+            return "This is the only admin. Make someone else an admin first.";
+        }
+
+        if (user.Role != role)
+        {
+            logger.LogInformation("Changed the role of {Username} from {OldRole} to {NewRole}", user.Username, user.Role, role);
+            user.Role = role;
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
         return null;
     }
 
@@ -228,6 +259,8 @@ public sealed class Accounts(
         logger.LogInformation("Removed the data of deleted account {Username}", user.Username);
     }
 
+    // The account an admin or moderator acts on. Moderators can't act on other moderators or admins, as on Mastodon,
+    // where a role only manages accounts below it. A null acting user is the ops token, which can do anything.
     private async Task<(LocalUser? User, string? Error)> TargetAsync(Guid userId, Guid? actingUserId, CancellationToken cancellationToken)
     {
         if (userId == actingUserId)
@@ -236,8 +269,25 @@ public sealed class Accounts(
         }
 
         var user = await db.LocalUsers.IgnoreQueryFilters().FirstOrDefaultAsync(x => x.Id == userId, cancellationToken);
-        return user is null || user.DeletedUtc is not null ? (null, "Account not found.") : (user, null);
+        if (user is null || user.DeletedUtc is not null)
+        {
+            return (null, "Account not found.");
+        }
+
+        if (actingUserId is { } actingId && user.Role != UserRole.User)
+        {
+            var actingRole = await db.LocalUsers.IgnoreQueryFilters().Where(x => x.Id == actingId).Select(x => (UserRole?)x.Role).FirstOrDefaultAsync(cancellationToken);
+            if (actingRole != UserRole.Admin)
+            {
+                return (null, "Only an admin can do that to a moderator or admin.");
+            }
+        }
+
+        return (user, null);
     }
+
+    private Task<bool> OtherAdminExistsAsync(Guid userId, CancellationToken cancellationToken)
+        => db.LocalUsers.AnyAsync(x => x.Role == UserRole.Admin && x.Id != userId, cancellationToken);
 
     private async Task MarkDeletedAsync(LocalUser user, string? baseUrl, CancellationToken cancellationToken)
     {

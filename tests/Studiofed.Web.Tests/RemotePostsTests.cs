@@ -872,7 +872,7 @@ public sealed class RemotePostsTests
     private sealed class FixedViewer(LocalUser? viewer) : IAuthService
     {
         public Task<AuthUser?> GetUserFromBearerTokenAsync(string? authorizationHeader, CancellationToken cancellationToken = default)
-            => Task.FromResult(viewer is null ? null : new AuthUser(viewer.Id, viewer.Username, null, false, null));
+            => Task.FromResult(viewer is null ? null : new AuthUser(viewer.Id, viewer.Username, null, UserRole.User, null));
 
         public Task<AuthResult> LoginAsync(string usernameOrEmail, string password, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<string?> RequestPasswordResetAsync(string usernameOrEmail, CancellationToken cancellationToken = default) => throw new NotSupportedException();

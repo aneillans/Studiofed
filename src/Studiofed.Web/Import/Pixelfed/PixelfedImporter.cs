@@ -240,7 +240,10 @@ public sealed partial class PixelfedImporter(
                 user.DefaultLicense = PhotoLicenses.FromPixelfedId(DefaultLicenseId(settings.ComposeSettings));
             }
 
-            user.IsAdmin = account.IsAdmin || user.IsAdmin;
+            if (account.IsAdmin)
+            {
+                user.Role = UserRole.Admin;
+            }
             user.CreatedUtc = account.CreatedAt ?? profile.CreatedAt ?? user.CreatedUtc;
             if (!string.IsNullOrWhiteSpace(account.PasswordHash))
             {

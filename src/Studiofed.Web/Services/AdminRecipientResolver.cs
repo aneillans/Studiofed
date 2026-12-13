@@ -1,3 +1,4 @@
+using Studiofed.Web.Models;
 using Studiofed.Web.Data;
 using Studiofed.Web.Options;
 using Microsoft.EntityFrameworkCore;
@@ -18,7 +19,7 @@ public sealed class AdminRecipientResolver(
 
         var adminEmails = await dbContext.LocalUsers
             .AsNoTracking()
-            .Where(x => x.IsAdmin && x.Email != null)
+            .Where(x => x.Role != UserRole.User && x.Email != null)
             .Select(x => x.Email!)
             .ToListAsync(cancellationToken);
 

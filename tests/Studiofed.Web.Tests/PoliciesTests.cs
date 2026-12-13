@@ -179,6 +179,7 @@ public sealed class PoliciesTests
     private sealed class DenyOps : IOpsAuthService
     {
         public Task<bool> IsAuthorizedAsync(HttpRequest request, CancellationToken cancellationToken = default) => Task.FromResult(false);
+        public Task<bool> IsStaffAsync(HttpRequest request, CancellationToken cancellationToken = default) => Task.FromResult(false);
     }
 
     private sealed class Kit

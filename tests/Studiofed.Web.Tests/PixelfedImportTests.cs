@@ -44,7 +44,7 @@ public sealed class PixelfedImportTests
         Assert.Equal("Andy N", andy.DisplayName);
         Assert.Equal("Takes photos & walks.", andy.Summary);
         Assert.Equal("andy@example.com", andy.Email);
-        Assert.True(andy.IsAdmin);
+        Assert.Equal(UserRole.Admin, andy.Role);
         Assert.True(andy.AutoApproveFollows);
         Assert.StartsWith("$2y$", andy.PasswordHash);
         Assert.Equal(new DateTimeOffset(2025, 3, 9, 13, 0, 0, TimeSpan.Zero), andy.CreatedUtc);
@@ -56,7 +56,7 @@ public sealed class PixelfedImportTests
 
         var bea = await kit.Db.LocalUsers.SingleAsync(x => x.Username == "bea");
         Assert.False(bea.AutoApproveFollows);
-        Assert.False(bea.IsAdmin);
+        Assert.Equal(UserRole.User, bea.Role);
         Assert.Contains(report.Warnings, x => x.Contains("bea") && x.Contains("two-factor"));
     }
 

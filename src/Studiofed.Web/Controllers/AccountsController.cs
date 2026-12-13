@@ -1,9 +1,13 @@
 using Microsoft.AspNetCore.Mvc;
+using Studiofed.Web.Models;
 using Studiofed.Web.Services;
 
 namespace Studiofed.Web.Controllers;
 
-/// <summary>Deleting your own account, and admins suspending, unsuspending, deleting accounts and resetting their two-factor sign-in.</summary>
+/// <summary>
+/// Deleting your own account; moderators and admins suspending and unsuspending accounts; admins deleting accounts,
+/// changing their role and resetting their two-factor sign-in.
+/// </summary>
 [ApiController]
 public sealed class AccountsController(Accounts accounts, IAuthService authService, IOpsAuthService opsAuth) : ControllerBase
 {
@@ -23,11 +27,16 @@ public sealed class AccountsController(Accounts accounts, IAuthService authServi
 
     [HttpPost("/api/ops/users/{id:guid}/suspend")]
     public Task<IActionResult> Suspend(Guid id, CancellationToken cancellationToken)
-        => AsAdminAsync(acting => accounts.SuspendAsync(Request, id, acting, cancellationToken), cancellationToken);
+        => AsStaffAsync(acting => accounts.SuspendAsync(Request, id, acting, cancellationToken), cancellationToken);
 
     [HttpPost("/api/ops/users/{id:guid}/unsuspend")]
     public Task<IActionResult> Unsuspend(Guid id, CancellationToken cancellationToken)
-        => AsAdminAsync(_ => accounts.UnsuspendAsync(Request, id, cancellationToken), cancellationToken);
+        => AsStaffAsync(acting => accounts.UnsuspendAsync(Request, id, acting, cancellationToken), cancellationToken);
+
+    /// <summary>Gives the account a role: <c>User</c>, <c>Moderator</c> or <c>Admin</c>.</summary>
+    [HttpPost("/api/ops/users/{id:guid}/role")]
+    public Task<IActionResult> SetRole(Guid id, [FromBody] SetRoleRequest body, CancellationToken cancellationToken)
+        => AsAdminAsync(acting => accounts.SetRoleAsync(id, body.Role, acting, cancellationToken), cancellationToken);
 
     [HttpDelete("/api/ops/users/{id:guid}")]
     public Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
@@ -42,12 +51,13 @@ public sealed class AccountsController(Accounts accounts, IAuthService authServi
         => AsAdminAsync(async _ => await twoFactor.ResetAsync(id, cancellationToken) ? null : "Account not found.", cancellationToken);
 
     private async Task<IActionResult> AsAdminAsync(Func<Guid?, Task<string?>> action, CancellationToken cancellationToken)
-    {
-        if (!await opsAuth.IsAuthorizedAsync(Request, cancellationToken))
-        {
-            return Unauthorized();
-        }
+        => await opsAuth.IsAuthorizedAsync(Request, cancellationToken) ? await RunAsync(action, cancellationToken) : Unauthorized();
 
+    private async Task<IActionResult> AsStaffAsync(Func<Guid?, Task<string?>> action, CancellationToken cancellationToken)
+        => await opsAuth.IsStaffAsync(Request, cancellationToken) ? await RunAsync(action, cancellationToken) : Unauthorized();
+
+    private async Task<IActionResult> RunAsync(Func<Guid?, Task<string?>> action, CancellationToken cancellationToken)
+    {
         // Null with the ops token, which isn't anyone's account.
         var acting = await authService.GetUserFromBearerTokenAsync(Request.Headers.Authorization.ToString(), cancellationToken);
         var error = await action(acting?.Id);
@@ -61,3 +71,4 @@ public sealed class AccountsController(Accounts accounts, IAuthService authServi
 }
 
 public sealed record DeleteAccountRequest(string? Username, string? Password);
+public sealed record SetRoleRequest(UserRole Role);

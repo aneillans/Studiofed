@@ -169,7 +169,7 @@ public sealed class PublicProfileTests
     private sealed class ViewerAuth(string? username) : IAuthService
     {
         public Task<AuthUser?> GetUserFromBearerTokenAsync(string? authorizationHeader, CancellationToken cancellationToken = default)
-            => Task.FromResult(username is null ? null : new AuthUser(Guid.NewGuid(), username, null, false, null));
+            => Task.FromResult(username is null ? null : new AuthUser(Guid.NewGuid(), username, null, UserRole.User, null));
 
         public Task<AuthResult> LoginAsync(string usernameOrEmail, string password, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<string?> RequestPasswordResetAsync(string usernameOrEmail, CancellationToken cancellationToken = default) => throw new NotSupportedException();

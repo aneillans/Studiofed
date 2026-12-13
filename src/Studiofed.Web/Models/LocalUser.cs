@@ -15,7 +15,7 @@ public sealed class LocalUser
     public string? ImageUrl { get; set; }  // Banner/header image
     // Open by default, as on Mastodon; users who want to approve followers turn this off in Settings.
     public bool AutoApproveFollows { get; set; } = true;
-    public bool IsAdmin { get; set; }
+    public UserRole Role { get; set; } = UserRole.User;
 
     /// <summary>Show images marked sensitive without a cover (Mastodon's "show all" media setting). Off by default, as there.</summary>
     public bool ShowSensitiveMedia { get; set; }

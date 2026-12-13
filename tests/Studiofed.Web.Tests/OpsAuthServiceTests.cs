@@ -1,3 +1,4 @@
+using Studiofed.Web.Models;
 using Studiofed.Web.Options;
 using Studiofed.Web.Services;
 using Microsoft.AspNetCore.Http;
@@ -29,7 +30,7 @@ public sealed class OpsAuthServiceTests
     [Fact]
     public async Task IsAuthorized_DoesNotFallBackToBearer_WhenOpsTokenIsWrong()
     {
-        var service = BuildService(new AuthUser(Guid.NewGuid(), "admin", null, true, null));
+        var service = BuildService(new AuthUser(Guid.NewGuid(), "admin", null, UserRole.Admin, null));
         var context = new DefaultHttpContext();
         context.Request.Headers["X-Ops-Token"] = "wrong-token";
         context.Request.Headers.Authorization = "Bearer valid";
@@ -40,7 +41,7 @@ public sealed class OpsAuthServiceTests
     [Fact]
     public async Task IsAuthorized_ReturnsTrue_ForAdminBearer()
     {
-        var service = BuildService(new AuthUser(Guid.NewGuid(), "admin", null, true, null));
+        var service = BuildService(new AuthUser(Guid.NewGuid(), "admin", null, UserRole.Admin, null));
         var context = new DefaultHttpContext();
         context.Request.Headers.Authorization = "Bearer valid";
 
@@ -50,7 +51,7 @@ public sealed class OpsAuthServiceTests
     [Fact]
     public async Task IsAuthorized_ReturnsFalse_ForNonAdminBearer()
     {
-        var service = BuildService(new AuthUser(Guid.NewGuid(), "alice", null, false, null));
+        var service = BuildService(new AuthUser(Guid.NewGuid(), "alice", null, UserRole.User, null));
         var context = new DefaultHttpContext();
         context.Request.Headers.Authorization = "Bearer valid";
 
@@ -87,11 +88,39 @@ public sealed class OpsAuthServiceTests
     {
         var service = new OpsAuthService(
             Microsoft.Extensions.Options.Options.Create(new OpsOptions { ApiToken = "" }),
-            new StubAuthService(new AuthUser(Guid.NewGuid(), "admin", null, true, null)));
+            new StubAuthService(new AuthUser(Guid.NewGuid(), "admin", null, UserRole.Admin, null)));
         var context = new DefaultHttpContext();
         context.Request.Headers.Authorization = "Bearer valid";
 
         Assert.True(await service.IsAuthorizedAsync(context.Request));
+    }
+
+    [Theory]
+    [InlineData(UserRole.User, false, false)]
+    [InlineData(UserRole.Moderator, false, true)]
+    [InlineData(UserRole.Admin, true, true)]
+    public async Task Moderators_AreStaff_ButNotAdmins(UserRole role, bool admin, bool staff)
+    {
+        var service = BuildService(new AuthUser(Guid.NewGuid(), "someone", null, role, null));
+        var context = new DefaultHttpContext();
+        context.Request.Headers.Authorization = "Bearer valid";
+
+        Assert.Equal(admin, await service.IsAuthorizedAsync(context.Request));
+        Assert.Equal(staff, await service.IsStaffAsync(context.Request));
+    }
+
+    [Fact]
+    public async Task IsStaff_AcceptsTheOpsToken_AndNothingWithoutCredentials()
+    {
+        var service = BuildService();
+        var withToken = new DefaultHttpContext();
+        withToken.Request.Headers["X-Ops-Token"] = Token;
+        var wrongToken = new DefaultHttpContext();
+        wrongToken.Request.Headers["X-Ops-Token"] = "wrong-token";
+
+        Assert.True(await service.IsStaffAsync(withToken.Request));
+        Assert.False(await service.IsStaffAsync(wrongToken.Request));
+        Assert.False(await service.IsStaffAsync(new DefaultHttpContext().Request));
     }
 
     [Fact]

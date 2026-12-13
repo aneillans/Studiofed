@@ -16,7 +16,7 @@ public sealed class OpsFederationController(
     [HttpGet("summary")]
     public async Task<IActionResult> Summary([FromQuery] int hours = 24, CancellationToken cancellationToken = default)
     {
-        if (!await opsAuthService.IsAuthorizedAsync(Request, cancellationToken))
+        if (!await opsAuthService.IsStaffAsync(Request, cancellationToken))
         {
             return Unauthorized();
         }

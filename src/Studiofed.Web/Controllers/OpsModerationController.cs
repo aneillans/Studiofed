@@ -32,7 +32,7 @@ public sealed class OpsModerationController(IOpsAuthService opsAuth, AppDbContex
     [HttpDelete("blocked-users/{id:guid}")]
     public async Task<IActionResult> UnblockUser(Guid id, CancellationToken cancellationToken)
     {
-        if (!await opsAuth.IsAuthorizedAsync(Request, cancellationToken))
+        if (!await opsAuth.IsStaffAsync(Request, cancellationToken))
         {
             return Unauthorized();
         }

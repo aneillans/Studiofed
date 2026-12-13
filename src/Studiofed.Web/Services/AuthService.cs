@@ -313,7 +313,7 @@ public sealed class AuthService(
             user.Id,
             user.Username,
             user.Email,
-            user.IsAdmin,
+            user.Role,
             MediaUrls.ResolveAvatarUrl(user.Username, user.IconUrl),
             user.ShowSensitiveMedia,
             user.ExpandContentWarnings,

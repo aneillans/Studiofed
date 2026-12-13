@@ -114,7 +114,7 @@ internal static class InteractionKit
         return JsonSerializer.SerializeToElement(activity);
     }
 
-    public static AuthUser Viewer(LocalUser user) => new(user.Id, user.Username, null, false, null);
+    public static AuthUser Viewer(LocalUser user) => new(user.Id, user.Username, null, UserRole.User, null);
 
     public static HttpRequest Request() => Context().HttpContext.Request;
 

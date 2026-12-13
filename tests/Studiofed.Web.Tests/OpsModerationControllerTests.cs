@@ -41,14 +41,33 @@ public sealed class OpsModerationControllerTests
         Assert.Single(db.BlockedDomains);
     }
 
-    private static OpsModerationController Build(AppDbContext db, bool authorized)
-        => new(new FixedOpsAuth(authorized), db) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+    [Fact]
+    public async Task Moderators_CanLiftUserBlocks_ButNotDomainBlocks()
+    {
+        var db = NewDb();
+        var domain = new BlockedDomain { Domain = "bad.example" };
+        var user = new BlockedUser { RemoteActorId = "https://bad.example/users/x" };
+        db.BlockedDomains.Add(domain);
+        db.BlockedUsers.Add(user);
+        await db.SaveChangesAsync();
+        var controller = Build(db, authorized: false, staff: true);
+
+        Assert.IsType<UnauthorizedResult>(await controller.UnblockDomain(domain.Id, default));
+        Assert.IsType<NoContentResult>(await controller.UnblockUser(user.Id, default));
+        Assert.Single(db.BlockedDomains);
+        Assert.Empty(db.BlockedUsers);
+    }
+
+    private static OpsModerationController Build(AppDbContext db, bool authorized, bool? staff = null)
+        => new(new FixedOpsAuth(authorized, staff), db) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
 
     private static AppDbContext NewDb()
         => new(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
 
-    private sealed class FixedOpsAuth(bool authorized) : IOpsAuthService
+    // A moderator is staff without being an admin: FixedOpsAuth(false, staff: true).
+    private sealed class FixedOpsAuth(bool authorized, bool? staff = null) : IOpsAuthService
     {
         public Task<bool> IsAuthorizedAsync(HttpRequest request, CancellationToken cancellationToken = default) => Task.FromResult(authorized);
+        public Task<bool> IsStaffAsync(HttpRequest request, CancellationToken cancellationToken = default) => Task.FromResult(staff ?? authorized);
     }
 }

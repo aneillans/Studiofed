@@ -1,3 +1,4 @@
+using Studiofed.Web.Models;
 using Microsoft.EntityFrameworkCore;
 using Studiofed.Web.Controllers;
 using Studiofed.Web.Data;
@@ -10,7 +11,7 @@ namespace Studiofed.Web.Tests;
 
 public sealed class ApiAuthControllerTests
 {
-    private static readonly AuthUser Alice = new(Guid.NewGuid(), "alice", "a@example.com", false, null);
+    private static readonly AuthUser Alice = new(Guid.NewGuid(), "alice", "a@example.com", UserRole.User, null);
 
     [Theory]
     [InlineData("", "a@example.com", "pw")]

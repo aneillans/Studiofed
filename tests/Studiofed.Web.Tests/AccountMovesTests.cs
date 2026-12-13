@@ -188,7 +188,7 @@ public sealed class AccountMovesTests
     [InlineData("POST", "/api/auth/logout", false)]
     public async Task MovedAccounts_AreReadOnly(string method, string path, bool refused)
     {
-        var filter = new MovedAccountFilter(new FixedUser(new AuthUser(Guid.NewGuid(), "alice", null, false, null, MovedToUri: NewHome)));
+        var filter = new MovedAccountFilter(new FixedUser(new AuthUser(Guid.NewGuid(), "alice", null, UserRole.User, null, MovedToUri: NewHome)));
         var http = new DefaultHttpContext();
         http.Request.Method = method;
         http.Request.Path = path;

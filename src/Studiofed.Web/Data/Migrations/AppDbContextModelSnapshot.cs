@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261212162928_SecondFactorHardening";
+    public override string LastMigrationId => "20261213113637_UserRoles";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -795,9 +795,6 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<string>("ImageUrl")
                     .HasColumnType("text");
 
-                b.Property<bool>("IsAdmin")
-                    .HasColumnType("boolean");
-
                 b.Property<DateTimeOffset?>("LastMoveUtc")
                     .HasColumnType("timestamp with time zone");
 
@@ -833,6 +830,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<DateTimeOffset?>("RenditionSweepRequestedUtc")
                     .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Role")
+                    .IsRequired()
+                    .HasMaxLength(16)
+                    .HasColumnType("character varying(16)");
 
                 b.Property<bool>("ShowSensitiveMedia")
                     .HasColumnType("boolean");

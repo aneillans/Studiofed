@@ -1,3 +1,5 @@
+using Studiofed.Web.Models;
+
 namespace Studiofed.Web.Services;
 
 public interface IAuthService
@@ -24,7 +26,7 @@ public sealed record AuthUser(
     Guid Id,
     string Username,
     string? Email,
-    bool IsAdmin,
+    UserRole Role,
     string? IconUrl,
     bool ShowSensitiveMedia = false,
     bool ExpandContentWarnings = false,
@@ -34,8 +36,13 @@ public sealed record AuthUser(
     bool AutoPlayAnimations = false,
     bool TwoFactorEnabled = false)
 {
-    /// <summary>An admin without two-factor sign-in: until it's set up, the account can do nothing else.</summary>
-    public bool TwoFactorRequired => IsAdmin && !TwoFactorEnabled;
+    public bool IsAdmin => Role == UserRole.Admin;
+
+    /// <summary>A moderator or an admin.</summary>
+    public bool IsStaff => Role != UserRole.User;
+
+    /// <summary>A moderator or admin without two-factor sign-in: until it's set up, the account can do nothing else.</summary>
+    public bool TwoFactorRequired => IsStaff && !TwoFactorEnabled;
 }
 
 /// <summary>The outcome of signing in. <paramref name="Code"/> says why a sign-up can't sign in yet (see <see cref="SignUpCodes"/>).</summary>

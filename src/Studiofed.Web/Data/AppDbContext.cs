@@ -90,6 +90,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         modelBuilder.Entity<LocalUser>(entity =>
         {
             entity.Property(x => x.DefaultLicense).HasConversion<string>().HasMaxLength(32);
+            entity.Property(x => x.Role).HasConversion<string>().HasMaxLength(16);
             entity.Property(x => x.WatermarkPosition).HasConversion<string>().HasMaxLength(16);
             entity.Property(x => x.WatermarkStyle).HasConversion<string>().HasMaxLength(16);
             entity.Property(x => x.WatermarkSize).HasConversion<string>().HasMaxLength(16);

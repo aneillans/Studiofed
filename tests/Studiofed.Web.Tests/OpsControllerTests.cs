@@ -118,6 +118,48 @@ public sealed class AdminControllerTests
         Assert.IsType<ConflictObjectResult>(result);
     }
 
+    [Theory]
+    [InlineData(false, null, UserRole.User)]
+    [InlineData(true, null, UserRole.Admin)]
+    [InlineData(false, UserRole.Moderator, UserRole.Moderator)]
+    [InlineData(true, UserRole.User, UserRole.User)]
+    public async Task CreateUser_GivesTheRole_PreferringRoleOverIsAdmin(bool isAdmin, UserRole? role, UserRole expected)
+    {
+        var users = new FakeUserRepository();
+        var controller = BuildController(userRepository: users);
+
+        Assert.IsType<CreatedResult>(await controller.CreateUser(new CreateUserRequest("carol", "Carol", "", isAdmin, Role: role), CancellationToken.None));
+
+        Assert.Equal(expected, Assert.Single(users.Created).Role);
+    }
+
+    [Fact]
+    public void Roles_ReadAndWriteAsNames_IncludingTheOptionalRoleOfANewUser()
+    {
+        var web = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+
+        var request = System.Text.Json.JsonSerializer.Deserialize<CreateUserRequest>("""{"username":"carol","displayName":"","summary":"","isAdmin":false,"role":"Moderator"}""", web);
+        var role = System.Text.Json.JsonSerializer.Deserialize<SetRoleRequest>("""{"role":"Admin"}""", web);
+
+        Assert.Equal(UserRole.Moderator, request!.Role);
+        Assert.Equal(UserRole.Admin, role!.Role);
+        Assert.Contains("\"role\":\"Moderator\"", System.Text.Json.JsonSerializer.Serialize(new { Role = UserRole.Moderator }, web));
+    }
+
+    [Fact]
+    public async Task ListUsers_GivesEachRole_AndIsAdmin()
+    {
+        var users = new FakeUserRepository();
+        users.Created.Add(new LocalUser { Username = "mod", Role = UserRole.Moderator });
+        users.Created.Add(new LocalUser { Username = "admin", Role = UserRole.Admin });
+
+        var ok = Assert.IsType<OkObjectResult>(await BuildController(userRepository: users).ListUsers(cancellationToken: CancellationToken.None));
+        var rows = System.Text.Json.JsonSerializer.SerializeToElement(ok.Value).EnumerateArray().ToList();
+
+        Assert.Equal(("Moderator", false), (rows[0].GetProperty("Role").GetString(), rows[0].GetProperty("IsAdmin").GetBoolean()));
+        Assert.Equal(("Admin", true), (rows[1].GetProperty("Role").GetString(), rows[1].GetProperty("IsAdmin").GetBoolean()));
+    }
+
     [Fact]
     public async Task CreateUser_RejectsInvalidUsernames()
     {
@@ -153,11 +195,12 @@ public sealed class AdminControllerTests
         IFollowRequestRepository? followRequestRepository = null,
         IActivityRepository? activityRepository = null,
         IBlockedUserRepository? blockedUserRepository = null,
-        IRelayFollows? relayFollows = null)
+        IRelayFollows? relayFollows = null,
+        FakeUserRepository? userRepository = null)
     {
         var controller = new OpsController(
             new AllowAllOpsAuthService(),
-            new FakeUserRepository(),
+            userRepository ?? new FakeUserRepository(),
             followRequestRepository ?? new FakeFollowRequestRepository(),
             new FakeBlockedDomainRepository(),
             blockedUserRepository ?? new FakeBlockedUserRepository(),
@@ -182,6 +225,7 @@ public sealed class AdminControllerTests
     private sealed class AllowAllOpsAuthService : IOpsAuthService
     {
         public Task<bool> IsAuthorizedAsync(HttpRequest request, CancellationToken cancellationToken = default) => Task.FromResult(true);
+        public Task<bool> IsStaffAsync(HttpRequest request, CancellationToken cancellationToken = default) => Task.FromResult(true);
     }
 
     private sealed class FakeUserRepository : IUserRepository
@@ -195,14 +239,19 @@ public sealed class AdminControllerTests
         public Task<LocalUser?> FindByEmailAsync(string email, CancellationToken cancellationToken = default)
             => Task.FromResult<LocalUser?>(null);
 
+        public List<LocalUser> Created { get; } = [];
+
         public Task<LocalUser> CreateAsync(LocalUser user, CancellationToken cancellationToken = default)
-            => Task.FromResult(user);
+        {
+            Created.Add(user);
+            return Task.FromResult(user);
+        }
 
         public Task<LocalUser> UpdateAsync(LocalUser user, CancellationToken cancellationToken = default)
             => Task.FromResult(user);
 
         public Task<IReadOnlyList<LocalUser>> ListAsync(int limit, CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<LocalUser>>(new List<LocalUser>());
+            => Task.FromResult<IReadOnlyList<LocalUser>>(Created);
     }
 
     private sealed class FakeFollowRequestRepository : IFollowRequestRepository

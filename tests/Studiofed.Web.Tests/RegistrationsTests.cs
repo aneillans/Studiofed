@@ -231,6 +231,18 @@ public sealed class RegistrationsTests
     }
 
     [Fact]
+    public async Task AModeratorsInvite_LetsSomeoneInWhileClosed_WithoutApproval()
+    {
+        var kit = new Kit(new RegistrationOptions { Mode = RegistrationMode.Closed });
+        var invite = await kit.InviteAsync(role: UserRole.Moderator);
+
+        var result = await kit.RegisterAsync("alice", invite: invite.Code);
+
+        Assert.Equal(RegisterOutcome.SignedIn, result.Outcome);
+        Assert.Equal(UserRole.User, (await kit.Db.LocalUsers.SingleAsync(x => x.Username == "alice")).Role);
+    }
+
+    [Fact]
     public async Task SomeoneElsesInvite_StillNeedsApproval_UnlessRegistrationIsOpen()
     {
         var closed = new Kit(new RegistrationOptions { Mode = RegistrationMode.Closed });
@@ -303,8 +315,8 @@ public sealed class RegistrationsTests
     public async Task Invites_OfferMastodonsChoices_AndFollowThePolicy()
     {
         var kit = new Kit(new RegistrationOptions { Invites = InvitePolicy.Admins });
-        var user = new AuthUser(kit.Owner.Id, "owner", null, false, null);
-        var admin = new AuthUser(kit.Owner.Id, "owner", null, true, null);
+        var user = new AuthUser(kit.Owner.Id, "owner", null, UserRole.User, null);
+        var admin = new AuthUser(kit.Owner.Id, "owner", null, UserRole.Admin, null);
 
         Assert.Equal("You can't make invites here.", (await kit.Invites.CreateAsync(kit.Request, user, new NewInvite(null, null, false, null))).Error);
         Assert.NotNull((await kit.Invites.CreateAsync(kit.Request, admin, new NewInvite(5, 1440, false, "for the club"))).Invite);
@@ -495,11 +507,11 @@ public sealed class RegistrationsTests
         public Task<RegisterResult> RegisterAsync(string username, string? email = null, string? invite = null, string? reason = null)
             => Registrations.RegisterAsync(Request, new NewSignUp(username, email ?? $"a-{username}@example.com", Password, invite, reason, true));
 
-        public async Task<InviteView> InviteAsync(bool admin = false, int? maxUses = null, int? expiresInMinutes = null, bool autoFollow = false)
+        public async Task<InviteView> InviteAsync(bool admin = false, int? maxUses = null, int? expiresInMinutes = null, bool autoFollow = false, UserRole? role = null)
         {
-            Owner.IsAdmin = admin;
+            Owner.Role = role ?? (admin ? UserRole.Admin : UserRole.User);
             await Db.SaveChangesAsync();
-            var (invite, error) = await Invites.CreateAsync(Request, new AuthUser(Owner.Id, Owner.Username, Owner.Email, admin, null), new NewInvite(maxUses, expiresInMinutes, autoFollow, null));
+            var (invite, error) = await Invites.CreateAsync(Request, new AuthUser(Owner.Id, Owner.Username, Owner.Email, Owner.Role, null), new NewInvite(maxUses, expiresInMinutes, autoFollow, null));
             return invite ?? throw new InvalidOperationException(error);
         }
 
