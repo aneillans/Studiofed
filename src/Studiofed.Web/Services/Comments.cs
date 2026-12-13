@@ -262,7 +262,7 @@ public sealed class Comments(
             Url = WebUrl(InboundChecks.Text(obj, "url")),
             Content = content,
             ContentWarning = WarningOf(obj),
-            CreatedUtc = DateTimeOffset.TryParse(InboundChecks.Text(obj, "published"), out var published) && published < now ? published : now
+            CreatedUtc = InboundChecks.TimeOr(obj, "published", now)
         };
 
         if (await InboundChecks.LocalPostIdAsync(db, urls, inReplyTo, request, cancellationToken) is { } postId)

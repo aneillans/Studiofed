@@ -322,6 +322,22 @@ public sealed class CommentsTests
     }
 
     [Fact]
+    public async Task Reply_StoresAnOffsetPublishedTimeAsUtc()
+    {
+        var (db, comments) = New();
+        var alice = AddUser(db, "alice");
+        var post = await FindPost(db, AddPost(db, alice));
+        AddCarol(db);
+        var published = DateTimeOffset.UtcNow.AddMinutes(-10).ToOffset(TimeSpan.FromHours(1));
+
+        await comments.HandleAsync(Request(), Reply(Carol, PostUri(post), "https://remote.example/notes/1", published: published));
+
+        var comment = await db.Comments.SingleAsync();
+        Assert.Equal(TimeSpan.Zero, comment.CreatedUtc.Offset);
+        Assert.Equal(published, comment.CreatedUtc);
+    }
+
+    [Fact]
     public async Task List_NamesAuthors_OldestFirst_AndHidesServersBlockedSince()
     {
         var (db, comments) = New();

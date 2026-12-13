@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Studiofed.Web.Data;
 using Studiofed.Web.Models;
@@ -77,6 +78,15 @@ internal static class InboundChecks
         => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
+
+    /// <summary>
+    /// A timestamp property in UTC, or <paramref name="now"/> when it is missing, unreadable or in the future.
+    /// Senders may give any offset (e.g. +01:00) and Npgsql writes only UTC to timestamptz.
+    /// </summary>
+    public static DateTimeOffset TimeOr(JsonElement element, string property, DateTimeOffset now)
+        => DateTimeOffset.TryParse(Text(element, property), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed) && parsed < now
+            ? parsed.ToUniversalTime()
+            : now;
 
     /// <summary>A property holding an id: the string itself, or an object's "id".</summary>
     public static string? IdOf(JsonElement element, string property)
