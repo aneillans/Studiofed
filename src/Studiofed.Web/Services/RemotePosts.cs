@@ -36,6 +36,13 @@ public interface IRemotePosts
     Task<RemotePost?> KeepBoostedAsync(string objectId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Fetches one post from its own server and keeps it, as a relay delivery would (public posts, marked relayed) or,
+    /// for a followed author, as their Create would. Unlike the inbox paths it says why a post wasn't kept, so
+    /// operators can check a post that went missing. <paramref name="dryRun"/> fetches and parses without saving.
+    /// </summary>
+    Task<FetchPostResult> FetchAsync(string objectId, bool dryRun, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Reads the outboxes of up to <paramref name="maxActors"/> followed accounts not read yet and keeps their recent
     /// photo posts, so following someone shows more than what they post next. Returns how many accounts it read.
     /// </summary>
@@ -154,22 +161,7 @@ public sealed class RemotePosts(
             return;
         }
 
-        using var fetched = await remoteActors.FetchObjectAsync(objectId, cancellationToken);
-        if (fetched is null)
-        {
-            return;
-        }
-
-        var obj = fetched.RootElement;
-        var authorUri = IdOf(obj, "attributedTo");
-        if (authorUri is null || Text(obj, "id") != objectId || !SameOrigin(objectId, authorUri) || IsReply(obj)
-            || await InboundChecks.IsBlockedAsync(db, authorUri, cancellationToken))
-        {
-            return;
-        }
-
-        var author = await StoredActorAsync(authorUri, cancellationToken);
-        var post = author is null ? null : Parse(obj, null, author, AllowHttp, await GifsAsync(obj, cancellationToken));
+        var (post, _) = await FromOriginAsync(objectId, cancellationToken);
         // The federated timeline is public posts only, as on Mastodon.
         if (post is null || post.Visibility != RemotePostVisibility.Public)
         {
@@ -309,23 +301,8 @@ public sealed class RemotePosts(
             return stored;
         }
 
-        using var fetched = await remoteActors.FetchObjectAsync(objectId, cancellationToken);
-        if (fetched is null)
-        {
-            return null;
-        }
-
         // The booster isn't the author, so only what the author's server says counts.
-        var obj = fetched.RootElement;
-        var authorUri = IdOf(obj, "attributedTo");
-        if (authorUri is null || Text(obj, "id") != objectId || !SameOrigin(objectId, authorUri) || IsReply(obj)
-            || await InboundChecks.IsBlockedAsync(db, authorUri, cancellationToken))
-        {
-            return null;
-        }
-
-        var author = await StoredActorAsync(authorUri, cancellationToken);
-        var post = author is null ? null : Parse(obj, null, author, AllowHttp, await GifsAsync(obj, cancellationToken));
+        var (post, _) = await FromOriginAsync(objectId, cancellationToken);
         if (post is null || post.Visibility == RemotePostVisibility.FollowersOnly)
         {
             return null;
@@ -342,6 +319,80 @@ public sealed class RemotePosts(
             db.ChangeTracker.Clear();
             return await db.RemotePosts.FirstOrDefaultAsync(x => x.Uri == objectId, cancellationToken);
         }
+    }
+
+    public async Task<FetchPostResult> FetchAsync(string objectId, bool dryRun, CancellationToken cancellationToken = default)
+    {
+        if (await db.RemotePosts.AsNoTracking().Include(x => x.Media).FirstOrDefaultAsync(x => x.Uri == objectId, cancellationToken) is { } stored)
+        {
+            return new FetchPostResult(FetchPostOutcome.AlreadyStored, null, stored);
+        }
+
+        var (post, rejected) = await FromOriginAsync(objectId, cancellationToken);
+        if (post is null)
+        {
+            return new FetchPostResult(FetchPostOutcome.Rejected, rejected, null);
+        }
+
+        // Public posts are kept as the relay would keep them; anything narrower only for an author someone here follows.
+        if (post.Visibility == RemotePostVisibility.Public)
+        {
+            post.RelayedUtc = DateTimeOffset.UtcNow;
+        }
+        else if (post.Visibility == RemotePostVisibility.FollowersOnly || !await db.RemoteFollows.AnyAsync(x => x.RemoteActorId == post.RemoteActorId && x.State == RemoteFollowState.Accepted, cancellationToken))
+        {
+            return new FetchPostResult(FetchPostOutcome.Rejected, $"{post.Visibility.ToString().ToLowerInvariant()} post by an account nobody here follows", post);
+        }
+
+        if (dryRun)
+        {
+            return new FetchPostResult(FetchPostOutcome.WouldStore, null, post);
+        }
+
+        db.RemotePosts.Add(post);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            return new FetchPostResult(FetchPostOutcome.Stored, null, post);
+        }
+        catch (DbUpdateException ex)
+        {
+            db.ChangeTracker.Clear();
+            return new FetchPostResult(FetchPostOutcome.Failed, ex.GetBaseException().Message, post);
+        }
+    }
+
+    // A post fetched from its own server and parsed, unsaved, or why it can't be kept. What delivered the pointer
+    // (a relay, a booster, an operator) isn't the author, so only what the author's server says counts.
+    private async Task<(RemotePost? Post, string? Rejected)> FromOriginAsync(string objectId, CancellationToken cancellationToken)
+    {
+        using var fetched = await remoteActors.FetchObjectAsync(objectId, cancellationToken);
+        if (fetched is null)
+        {
+            return (null, "couldn't be fetched from its server");
+        }
+
+        var obj = fetched.RootElement;
+        var authorUri = IdOf(obj, "attributedTo");
+        var rejected = authorUri is null ? "no attributedTo"
+            : Text(obj, "id") != objectId ? $"its server gives a different id ({Text(obj, "id")})"
+            : !SameOrigin(objectId, authorUri) ? $"author {authorUri} is on another server"
+            : IsReply(obj) ? "a reply"
+            : await InboundChecks.IsBlockedAsync(db, authorUri, cancellationToken) ? "author or server is blocked"
+            : null;
+        if (rejected is not null)
+        {
+            return (null, rejected);
+        }
+
+        var author = await StoredActorAsync(authorUri!, cancellationToken);
+        if (author is null)
+        {
+            return (null, $"author {authorUri} couldn't be fetched");
+        }
+
+        var post = Parse(obj, null, author, AllowHttp, await GifsAsync(obj, cancellationToken));
+        return post is null ? (null, "no photos or video, or a direct message") : (post, null);
     }
 
     public async Task<int> BackfillAsync(int maxActors = 5, CancellationToken cancellationToken = default)
@@ -1016,3 +1067,15 @@ public sealed class RemotePosts(
 
     private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
 }
+
+public enum FetchPostOutcome
+{
+    AlreadyStored,
+    Stored,
+    WouldStore,
+    Rejected,
+    Failed
+}
+
+/// <summary>What <see cref="IRemotePosts.FetchAsync"/> did: <c>Reason</c> says why for Rejected and Failed.</summary>
+public sealed record FetchPostResult(FetchPostOutcome Outcome, string? Reason, RemotePost? Post);

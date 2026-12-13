@@ -601,6 +601,95 @@ public sealed class RemotePostsTests
         return (db, new RemotePosts(db, new StubRemoteActors(), options, NullLogger<RemotePosts>.Instance, gifs));
     }
 
+    [Fact]
+    public async Task Fetch_KeepsAPublicPostAsRelayed_FromAnAccountNobodyFollows_WithItsTimeInUtc()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        AddCarol(db);
+        remote.Objects["https://remote.example/notes/1"] = Note("1", published: "2026-12-13T01:53:00+01:00").ToJsonString();
+
+        var result = await posts.FetchAsync("https://remote.example/notes/1", dryRun: false);
+
+        Assert.Equal(FetchPostOutcome.Stored, result.Outcome);
+        var post = await db.RemotePosts.SingleAsync();
+        Assert.NotNull(post.RelayedUtc);
+        Assert.Equal(new DateTimeOffset(2026, 12, 13, 0, 53, 0, TimeSpan.Zero), post.PublishedUtc);
+        Assert.Equal(TimeSpan.Zero, post.PublishedUtc.Offset);
+
+        Assert.Equal(FetchPostOutcome.AlreadyStored, (await posts.FetchAsync("https://remote.example/notes/1", dryRun: false)).Outcome);
+        Assert.Single(db.RemotePosts);
+    }
+
+    [Fact]
+    public async Task Fetch_DryRun_ReportsWhatItWouldKeep_WithoutSaving()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        AddCarol(db);
+        remote.Objects["https://remote.example/notes/1"] = Note("1", images: 2).ToJsonString();
+
+        var result = await posts.FetchAsync("https://remote.example/notes/1", dryRun: true);
+
+        Assert.Equal(FetchPostOutcome.WouldStore, result.Outcome);
+        Assert.Equal(2, result.Post!.Media.Count);
+        Assert.Empty(db.RemotePosts);
+    }
+
+    [Fact]
+    public async Task Fetch_SaysWhyAPostIsntKept()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        AddCarol(db);
+        remote.Objects["https://remote.example/notes/2"] = Note("other").ToJsonString();
+        remote.Objects["https://remote.example/notes/3"] = Note("3", images: 0).ToJsonString();
+        remote.Objects["https://remote.example/notes/4"] = Note("4", to: [CarolFollowers], cc: [Public]).ToJsonString();
+
+        var missing = await posts.FetchAsync("https://remote.example/notes/1", dryRun: false);
+        var otherId = await posts.FetchAsync("https://remote.example/notes/2", dryRun: false);
+        var noPhotos = await posts.FetchAsync("https://remote.example/notes/3", dryRun: false);
+        var unlisted = await posts.FetchAsync("https://remote.example/notes/4", dryRun: false);
+
+        Assert.All([missing, otherId, noPhotos, unlisted], x => Assert.Equal(FetchPostOutcome.Rejected, x.Outcome));
+        Assert.Equal("couldn't be fetched from its server", missing.Reason);
+        Assert.Contains("different id", otherId.Reason);
+        Assert.Equal("no photos or video, or a direct message", noPhotos.Reason);
+        Assert.Equal("unlisted post by an account nobody here follows", unlisted.Reason);
+        Assert.Empty(db.RemotePosts);
+    }
+
+    [Fact]
+    public async Task Fetch_KeepsAnUnlistedPost_FromAFollowedAccount_NotAsRelayed()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        Follow(db, true);
+        remote.Objects["https://remote.example/notes/4"] = Note("4", to: [CarolFollowers], cc: [Public]).ToJsonString();
+
+        var result = await posts.FetchAsync("https://remote.example/notes/4", dryRun: false);
+
+        Assert.Equal(FetchPostOutcome.Stored, result.Outcome);
+        var post = await db.RemotePosts.SingleAsync();
+        Assert.Equal(RemotePostVisibility.Unlisted, post.Visibility);
+        Assert.Null(post.RelayedUtc);
+    }
+
+    [Fact]
+    public void FetchPostsCommand_DescribesTheOutcome_AndWhatWasParsed()
+    {
+        var post = new RemotePost
+        {
+            Uri = "https://remote.example/notes/1",
+            Visibility = RemotePostVisibility.Public,
+            PublishedUtc = new DateTimeOffset(2026, 12, 13, 0, 53, 0, TimeSpan.Zero),
+            RelayedUtc = DateTimeOffset.UtcNow,
+            Media = [new RemotePostMedia { Url = "https://media.remote.example/0.jpg", Kind = RemoteMediaKind.Image }]
+        };
+
+        var stored = Studiofed.Web.Commands.FetchPostsCommand.Describe(post.Uri, new FetchPostResult(FetchPostOutcome.Stored, null, post));
+        var failed = Studiofed.Web.Commands.FetchPostsCommand.Describe(post.Uri, new FetchPostResult(FetchPostOutcome.Failed, "Cannot write DateTimeOffset", post));
+
+        Assert.Equal($"stored: {post.Uri}{Environment.NewLine}  published 2026-12-13T00:53:00.0000000+00:00, public, 1 image, relayed", stored);
+        Assert.StartsWith($"failed: {post.Uri}: Cannot write DateTimeOffset", failed);
+    }
+
     // ---- helpers ----
 
     private static (AppDbContext, RemotePosts) New()
