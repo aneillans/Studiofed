@@ -119,6 +119,8 @@ function Overview() {
   const [health, setHealth] = useState(null);
   const [summary, setSummary] = useState(null);
   const [error, setError] = useState('');
+  const [stats, setStats] = useState(null);
+  const [statsError, setStatsError] = useState('');
 
   useEffect(() => {
     let mounted = true;
@@ -129,6 +131,9 @@ function Overview() {
       } catch {
         if (mounted) setHealth({ status: 'unreachable', checks: [] });
       }
+      ops('/stats')
+        .then(data => { if (mounted) setStats(data); })
+        .catch(err => { if (mounted) setStatsError(err.message); });
       try {
         const data = await ops('/federation/summary');
         if (mounted) setSummary(data);
@@ -142,23 +147,30 @@ function Overview() {
 
   return (
     <>
-      <Section title="System health" error="">
-        {!health && <p className="admin-empty">Checking…</p>}
-        {health && (
-          <>
-            <p className="muted">Overall: <strong>{health.status}</strong></p>
-            <ul className="admin-health">
-              {health.checks.map(c => (
-                <li key={c.name}>
-                  <span className={`admin-dot admin-dot--${c.status}`} aria-hidden="true" />
-                  <span>{c.name}</span>
-                  <span className="muted">{c.status}, {c.durationMs} ms</span>
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-      </Section>
+      <div className="admin-columns">
+        <Section title="System health" error="">
+          {!health && <p className="admin-empty">Checking…</p>}
+          {health && (
+            <>
+              <p className="muted">Overall: <strong>{health.status}</strong></p>
+              <ul className="admin-health">
+                {health.checks.map(c => (
+                  <li key={c.name}>
+                    <span className={`admin-dot admin-dot--${c.status}`} aria-hidden="true" />
+                    <span>{c.name}</span>
+                    <span className="muted">{c.status}, {c.durationMs} ms</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </Section>
+
+        <Section title="Instance statistics" error={statsError}>
+          {!stats && !statsError && <p className="admin-empty">Loading…</p>}
+          {stats && <InstanceStats stats={stats} />}
+        </Section>
+      </div>
 
       <Section title="Federation delivery" error={error}>
         {summary && <FederationStats summary={summary} />}
@@ -770,6 +782,28 @@ function prettyJson(raw) {
   } catch {
     return raw;
   }
+}
+
+// "Active" means heard from (an account fetched or a post arrived) in the last 30 days; see InstanceStatistics on the API.
+function InstanceStats({ stats }) {
+  const rows = [
+    ['Total instances', stats.totalInstances],
+    ['Active instances (30 days)', stats.activeInstances],
+    ['Total posts', stats.totalPosts],
+    ['Local posts', stats.localPosts],
+    ['Total posts, past 24h', stats.totalPostsPastDay],
+    ['Local posts, past 24h', stats.localPostsPastDay],
+  ];
+  return (
+    <dl className="admin-kv">
+      {rows.map(([label, value]) => (
+        <div key={label}>
+          <dt>{label}</dt>
+          <dd>{value.toLocaleString()}</dd>
+        </div>
+      ))}
+    </dl>
+  );
 }
 
 function FederationStats({ summary }) {

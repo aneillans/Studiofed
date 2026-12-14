@@ -116,6 +116,7 @@ builder.Services.AddScoped<Albums>();
 builder.Services.AddScoped<Policies>();
 builder.Services.AddScoped<Branding>();
 builder.Services.AddScoped<MastodonInstance>();
+builder.Services.AddScoped<InstanceStatistics>();
 builder.Services.AddHostedService<AccountCleanupService>();
 builder.Services.AddScoped<DomainBlocks>();
 builder.Services.AddHostedService<DomainBlockPurgeService>();

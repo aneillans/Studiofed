@@ -333,3 +333,37 @@
   width: auto;
   min-width: 200px;
 }
+
+/* Overview: system health and instance statistics side by side, stacked on narrow screens. */
+.admin-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 760px) {
+  .admin-columns { grid-template-columns: 1fr; }
+}
+
+.admin-kv {
+  display: flex;
+  flex-direction: column;
+}
+
+.admin-kv > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.admin-kv > div:last-child { border-bottom: none; }
+
+.admin-kv dt { color: var(--muted); }
+
+.admin-kv dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
