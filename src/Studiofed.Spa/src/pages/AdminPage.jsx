@@ -9,7 +9,14 @@ const TABS = ['Overview', 'Users', 'Sign-ups', 'Follow requests', 'Moderation', 
 // Moderators see these; the rest are for admins (see the README's "User roles").
 const MODERATOR_TABS = ['Overview', 'Users', 'Sign-ups', 'Moderation'];
 const ROLES = ['User', 'Moderator', 'Admin'];
-const BLOCK_MODES = ['Block all', 'Silent drop'];
+// Domain block severities, as on Mastodon (whose "silence" its admin pages call "limit").
+const SEVERITIES = [
+  { value: 'suspend', label: 'Suspend', hint: 'Refuse everything from the server, end follows both ways and remove what is kept from it. Can’t be undone.' },
+  { value: 'silence', label: 'Limit', hint: 'Keep it out of public timelines, and make its follows need approval. Followers still see its posts.' },
+  { value: 'noop', label: 'None', hint: 'Neither; use with reject media or reject reports.' },
+];
+const SEVERITY_LABELS = Object.fromEntries(SEVERITIES.map(s => [s.value, s.label]));
+const EMPTY_BLOCK = { domain: '', severity: 'suspend', reason: '', publicComment: '', rejectMedia: false, rejectReports: false, obfuscate: false };
 // The home page's intro (Branding.LandingModes on the API).
 const LANDINGS = [
   { value: 'default', label: 'The standard intro' },
@@ -443,14 +450,146 @@ function FollowRequests() {
   );
 }
 
+// Server-wide domain blocks: one at a time, or a list imported in Mastodon's CSV format.
+function DomainBlocksAdmin() {
+  const ops = useOps();
+  const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
+  const list = useOpsList(`/moderation/blocked-domains${query ? `?q=${encodeURIComponent(query)}` : ''}`);
+  const [form, setForm] = useState(EMPTY_BLOCK);
+  const [notice, setNotice] = useState('');
+  const [importing, setImporting] = useState(false);
+  const severity = SEVERITIES.find(x => x.value === form.severity);
+
+  const set = key => e => setForm(f => ({ ...f, [key]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
+
+  async function add(e) {
+    e.preventDefault();
+    setNotice('');
+    try {
+      const block = await ops('/moderation/blocked-domains', { method: 'POST', body: form });
+      setForm(EMPTY_BLOCK);
+      setNotice(block.severity === 'suspend'
+        ? `Suspended ${block.domain}. What is kept from it is removed in the background.`
+        : `Blocked ${block.domain}.`);
+      list.reload();
+    } catch (err) {
+      list.setError(err.message);
+    }
+  }
+
+  async function importList(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImporting(true);
+    setNotice('');
+    try {
+      const result = await ops('/moderation/blocked-domains/import', { method: 'POST', body: { csv: await file.text(), fileName: file.name } });
+      const parts = [`Imported ${result.imported} block${result.imported === 1 ? '' : 's'} from ${file.name}.`];
+      if (result.existing.length) parts.push(`${result.existing.length} already blocked.`);
+      if (result.invalid.length) parts.push(`Couldn’t read: ${result.invalid.slice(0, 10).join(', ')}${result.invalid.length > 10 ? ` and ${result.invalid.length - 10} more` : ''}.`);
+      setNotice(parts.join(' '));
+      list.setError('');
+      list.reload();
+    } catch (err) {
+      list.setError(err.message);
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  async function unblock(block) {
+    try {
+      await ops(`/moderation/blocked-domains/${block.id}`, { method: 'DELETE' });
+      setNotice(block.severity === 'suspend' ? `Lifted the block of ${block.domain}. What its suspension removed stays removed.` : `Lifted the block of ${block.domain}.`);
+      list.reload();
+    } catch (err) {
+      list.setError(err.message);
+    }
+  }
+
+  const rows = list.rows ? list.rows.blocks : null;
+
+  return (
+    <Section title="Blocked domains" error={list.error}>
+      {notice && <div className="auth-message">{notice}</div>}
+      <p className="muted">
+        A block covers the domain and its subdomains; the most specific block for a server applies.
+      </p>
+      <form className="admin-form" onSubmit={add}>
+        <div className="field">
+          <label htmlFor="block-domain">Domain</label>
+          <input id="block-domain" className="input" required placeholder="example.social" value={form.domain} onChange={set('domain')} />
+        </div>
+        <div className="field">
+          <label htmlFor="block-severity">Severity</label>
+          <select id="block-severity" className="input" value={form.severity} onChange={set('severity')}>
+            {SEVERITIES.map(x => <option key={x.value} value={x.value}>{x.label}</option>)}
+          </select>
+        </div>
+        <p className="field-hint admin-form__wide">{severity.hint}</p>
+        <div className="field">
+          <label htmlFor="block-reason">Private note</label>
+          <input id="block-reason" className="input" maxLength={1000} value={form.reason} onChange={set('reason')} />
+        </div>
+        <div className="field">
+          <label htmlFor="block-public">Public comment</label>
+          <input id="block-public" className="input" maxLength={1000} value={form.publicComment} onChange={set('publicComment')} />
+        </div>
+        <label className="admin-check"><input type="checkbox" checked={form.rejectMedia} onChange={set('rejectMedia')} /> Reject media</label>
+        <label className="admin-check"><input type="checkbox" checked={form.rejectReports} onChange={set('rejectReports')} /> Reject reports</label>
+        <label className="admin-check"><input type="checkbox" checked={form.obfuscate} onChange={set('obfuscate')} /> Obfuscate in the public list</label>
+        <button className="btn btn--primary" type="submit">Block domain</button>
+      </form>
+
+      <div className="admin-block-import">
+        <div className="field">
+          <label htmlFor="block-import">Import a block list</label>
+          <input id="block-import" className="input" type="file" accept=".csv,.txt,text/csv,text/plain" disabled={importing} onChange={importList} />
+          <span className="field-hint">
+            A CSV exported from Mastodon (#domain, #severity, #reject_media, #reject_reports, #public_comment, #obfuscate) or one domain per line.
+            Rows without a severity suspend; domains already covered by a block are skipped.
+          </span>
+        </div>
+        {importing && <p className="muted">Importing…</p>}
+      </div>
+
+      <form className="admin-toolbar admin-block-search" onSubmit={e => { e.preventDefault(); setQuery(search.trim()); }}>
+        <span className="muted">{list.rows ? `${list.rows.total} blocked${query ? ` matching “${query}”` : ''}` : ''}</span>
+        <div className="admin-actions">
+          <label className="sr-only" htmlFor="block-search">Find a domain</label>
+          <input id="block-search" className="input" type="search" placeholder="Find a domain" value={search} onChange={e => setSearch(e.target.value)} />
+          <button className="btn btn--sm" type="submit">Find</button>
+        </div>
+      </form>
+      <Table
+        columns={['Domain', 'Severity', 'Also', 'Private note', 'Public comment', 'Added', '']}
+        rows={rows}
+        empty={query ? 'No blocked domains match.' : 'No blocked domains.'}
+        renderRow={d => (
+          <tr key={d.id}>
+            <td>{d.domain}</td>
+            <td>{SEVERITY_LABELS[d.severity] ?? d.severity}{d.severity === 'suspend' && !d.purged && <span className="muted"> (removing content)</span>}</td>
+            <td>{[d.rejectMedia && 'Reject media', d.rejectReports && 'Reject reports', d.obfuscate && 'Obfuscated'].filter(Boolean).join(', ')}</td>
+            <td className="admin-wrap">{d.reason}</td>
+            <td className="admin-wrap">{d.publicComment}</td>
+            <td>{formatDate(d.createdUtc)}</td>
+            <td className="admin-actions">
+              <button className="btn btn--sm" type="button" onClick={() => unblock(d)}>Unblock</button>
+            </td>
+          </tr>
+        )}
+      />
+    </Section>
+  );
+}
+
 function Moderation() {
   const ops = useOps();
   const { user: me } = useAuth();
-  // Domain blocks are federation policy, which only admins manage.
-  const domains = useOpsList(me?.isAdmin ? '/moderation/blocked-domains' : null);
   const users = useOpsList('/moderation/blocked-users');
   const reports = useOpsList('/moderation/reports?status=open');
-  const [domainForm, setDomainForm] = useState({ domain: '', reason: '', mode: 0 });
   const [userForm, setUserForm] = useState({ remoteActorId: '', reason: '', shadowSilence: false });
 
   async function submit(e, path, body, reset, list) {
@@ -503,46 +642,8 @@ function Moderation() {
         />
       </Section>
 
-      {me?.isAdmin && (
-      <Section title="Blocked domains" error={domains.error}>
-        <form
-          className="admin-form"
-          onSubmit={e => submit(e, '/moderation/blocked-domains', { ...domainForm, mode: Number(domainForm.mode) }, () => setDomainForm({ domain: '', reason: '', mode: 0 }), domains)}
-        >
-          <div className="field">
-            <label htmlFor="block-domain">Domain</label>
-            <input id="block-domain" className="input" required placeholder="example.social" value={domainForm.domain} onChange={e => setDomainForm(f => ({ ...f, domain: e.target.value }))} />
-          </div>
-          <div className="field">
-            <label htmlFor="block-domain-reason">Reason</label>
-            <input id="block-domain-reason" className="input" value={domainForm.reason} onChange={e => setDomainForm(f => ({ ...f, reason: e.target.value }))} />
-          </div>
-          <div className="field">
-            <label htmlFor="block-domain-mode">Mode</label>
-            <select id="block-domain-mode" className="input" value={domainForm.mode} onChange={e => setDomainForm(f => ({ ...f, mode: e.target.value }))}>
-              {BLOCK_MODES.map((m, i) => <option key={m} value={i}>{m}</option>)}
-            </select>
-          </div>
-          <button className="btn btn--primary" type="submit">Block domain</button>
-        </form>
-        <Table
-          columns={['Domain', 'Mode', 'Reason', 'Added', '']}
-          rows={domains.rows}
-          empty="No blocked domains."
-          renderRow={d => (
-            <tr key={d.id}>
-              <td>{d.domain}</td>
-              <td>{BLOCK_MODES[d.mode] ?? d.mode}</td>
-              <td>{d.reason}</td>
-              <td>{formatDate(d.createdUtc)}</td>
-              <td className="admin-actions">
-                <button className="btn btn--sm" type="button" onClick={() => unblock(`/moderation/blocked-domains/${d.id}`, domains)}>Unblock</button>
-              </td>
-            </tr>
-          )}
-        />
-      </Section>
-      )}
+      {/* Domain blocks are federation policy, which only admins manage. */}
+      {me?.isAdmin && <DomainBlocksAdmin />}
 
       <Section title="Blocked remote users" error={users.error}>
         <form
@@ -1158,7 +1259,7 @@ function PolicyPageEditor({ slug, title }) {
           <p className="muted">
             {page.updatedUtc
               ? <>Last saved {formatDate(page.updatedUtc)}{page.notifiedUtc && <> · accounts last emailed {formatDate(page.notifiedUtc)}</>}. </>
-              : terms ? 'Not published yet. ' : 'This is Studiofed’s standard policy, shown until you save your own. '}
+              : slug === 'privacy-policy' ? 'This is Studiofed’s standard policy, shown until you save your own. ' : 'Not published yet. '}
             Written in Markdown; HTML isn’t allowed. Shown at <a href={`/${slug}`} target="_blank" rel="noopener">/{slug}</a>.
           </p>
           <label className="sr-only" htmlFor={`page-${slug}`}>{title}</label>
@@ -1187,11 +1288,68 @@ function PolicyPageEditor({ slug, title }) {
   );
 }
 
+// Who sees the blocked servers on the about page, and their reasons (Mastodon's "show domain blocks" settings).
+const VISIBILITIES = [
+  { value: 'disabled', label: 'Nobody' },
+  { value: 'users', label: 'Signed-in users' },
+  { value: 'all', label: 'Everyone' },
+];
+
+function DomainBlockVisibility() {
+  const ops = useOps();
+  const [form, setForm] = useState(null);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    ops('/moderation/domain-block-settings').then(setForm).catch(err => setError(err.message));
+  }, [ops]);
+
+  async function save(e) {
+    e.preventDefault();
+    setNotice('');
+    try {
+      setForm(await ops('/moderation/domain-block-settings', { method: 'PUT', body: form }));
+      setError('');
+      setNotice('Saved.');
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  return (
+    <Section title="Blocked servers on the about page" error={error}>
+      {notice && <div className="auth-message">{notice}</div>}
+      {!form ? <p className="admin-empty">Loading…</p> : (
+        <form className="admin-form" onSubmit={save}>
+          <div className="field">
+            <label htmlFor="blocks-show">Show the list to</label>
+            <select id="blocks-show" className="input" value={form.show} onChange={e => setForm(f => ({ ...f, show: e.target.value }))}>
+              {VISIBILITIES.map(v => <option key={v.value} value={v.value}>{v.label}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="blocks-rationale">Show public comments to</label>
+            <select id="blocks-rationale" className="input" value={form.showRationale} onChange={e => setForm(f => ({ ...f, showRationale: e.target.value }))}>
+              {VISIBILITIES.map(v => <option key={v.value} value={v.value}>{v.label}</option>)}
+            </select>
+          </div>
+          <button className="btn btn--primary" type="submit">Save</button>
+          <p className="field-hint admin-form__wide">
+            Suspended and limited servers are listed at <a href="/about" target="_blank" rel="noopener">/about</a>; private notes never are.
+          </p>
+        </form>
+      )}
+    </Section>
+  );
+}
+
 function PoliciesAdmin() {
   return (
     <>
       <RulesEditor />
       {POLICY_PAGES.map(p => <PolicyPageEditor key={p.slug} slug={p.slug} title={p.title} />)}
+      <DomainBlockVisibility />
     </>
   );
 }

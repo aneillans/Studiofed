@@ -116,6 +116,8 @@ builder.Services.AddScoped<Albums>();
 builder.Services.AddScoped<Policies>();
 builder.Services.AddScoped<Branding>();
 builder.Services.AddHostedService<AccountCleanupService>();
+builder.Services.AddScoped<DomainBlocks>();
+builder.Services.AddHostedService<DomainBlockPurgeService>();
 builder.Services.AddScoped<IImagePostingService, ImagePostingService>();
 builder.Services.AddScoped<IAdminRecipientResolver, AdminRecipientResolver>();
 builder.Services.AddScoped<IEmailNotificationService, EmailNotificationService>();

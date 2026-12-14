@@ -135,7 +135,9 @@ public sealed class PoliciesTests
         Assert.NotNull(Policies.Validate(PolicyPages.PrivacyPolicy, new PolicyPageEdit("x", NotifyUsers: true)));
         Assert.NotNull(Policies.Validate(PolicyPages.PrivacyPolicy, new PolicyPageEdit("x", new DateOnly(2027, 1, 1))));
         Assert.Null(Policies.Validate(PolicyPages.TermsOfService, new PolicyPageEdit("x", new DateOnly(2027, 1, 1), "y", true)));
-        Assert.NotNull(Policies.Validate("about", new PolicyPageEdit("x")));
+        Assert.NotNull(Policies.Validate("unknown", new PolicyPageEdit("x")));
+        Assert.Null(Policies.Validate(PolicyPages.About, new PolicyPageEdit("x")));
+        Assert.NotNull(Policies.Validate(PolicyPages.About, new PolicyPageEdit("x", NotifyUsers: true)));
         Assert.NotNull(Policies.Validate(PolicyPages.TermsOfService, new PolicyPageEdit(null)));
         Assert.NotNull(Policies.Validate(PolicyPages.TermsOfService, new PolicyPageEdit(new string('x', PolicyLimits.MaxPageLength + 1))));
     }

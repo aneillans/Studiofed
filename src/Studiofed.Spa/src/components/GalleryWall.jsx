@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { formatVisibility, isRestrictedVisibility } from '../contexts/AuthContext';
 import { getDecoratorClassByIndex } from '../config/photoPresentation';
 import { MediaImage } from './MediaImage';
+import { HiddenMedia } from './HiddenMedia';
 import { Masonry } from './Masonry';
 import { ImageCount } from './ImageCount';
 import { SensitiveCover } from './SensitiveCover';
@@ -21,6 +22,8 @@ function aspectRatioOf(post) {
 
 function GalleryTile({ post, index, columnWidth, token, showAuthor, showVisibility }) {
   const { playing, hover } = usePlayback(post.animated, { hold: useSensitive(post).hideMedia });
+  // Hidden media has no image to take its height from, so it keeps the square Masonry placed it as.
+  const sized = hasDimensions(post) || post.mediaHidden;
   return (
     <Link
       to={postPath(post)}
@@ -29,9 +32,10 @@ function GalleryTile({ post, index, columnWidth, token, showAuthor, showVisibili
       {...hover}
     >
       <div
-        className={`photo ${hasDimensions(post) ? '' : 'photo--natural'} ${getDecoratorClassByIndex(index)}`}
-        style={hasDimensions(post) ? { aspectRatio: `${post.width} / ${post.height}` } : undefined}
+        className={`photo ${sized ? '' : 'photo--natural'} ${getDecoratorClassByIndex(index)}`}
+        style={sized ? { aspectRatio: aspectRatioOf(post) } : undefined}
       >
+        {post.mediaHidden ? <HiddenMedia post={post} /> : (
         <SensitiveCover post={post} interactive={false}>
           <MediaImage
             url={post.mediaUrl}
@@ -46,6 +50,7 @@ function GalleryTile({ post, index, columnWidth, token, showAuthor, showVisibili
             video={post.mediaKind === 'gif'}
           />
         </SensitiveCover>
+        )}
         {post.mediaCount > 1 && <ImageCount count={post.mediaCount} />}
         {post.animated && <AnimatedBadge />}
         {post.boostedBy && (

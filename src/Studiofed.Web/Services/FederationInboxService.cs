@@ -45,14 +45,10 @@ public sealed class FederationInboxService(
             return;
         }
 
-        if (!string.IsNullOrWhiteSpace(actorDomain) && await blockedDomainRepository.IsBlockedAsync(actorDomain, cancellationToken))
+        // A suspended server is refused outright; a limited (silenced) one's follows wait for approval, below.
+        var domainBlock = string.IsNullOrWhiteSpace(actorDomain) ? null : await blockedDomainRepository.RuleForAsync(actorDomain, cancellationToken);
+        if (domainBlock?.Severity == DomainBlockSeverity.Suspend)
         {
-            var blocked = await blockedDomainRepository.FindAsync(actorDomain, cancellationToken);
-            if (blocked?.Mode == DomainBlockMode.SilentDrop)
-            {
-                return;
-            }
-
             return;
         }
 
@@ -80,6 +76,11 @@ public sealed class FederationInboxService(
 
         if (string.Equals(type, "Flag", StringComparison.OrdinalIgnoreCase))
         {
+            if (domainBlock?.RejectReports == true)
+            {
+                return;
+            }
+
             var remoteTargetId = TryGetTargetId(root);
             var reason = TryGetFlagReason(root);
             var report = await moderationRepository.AddReportAsync(new ModerationReport
@@ -121,7 +122,8 @@ public sealed class FederationInboxService(
             RemoteActorId = actor,
             RemoteInbox = inbox,
             ActivityId = root.TryGetProperty("id", out var followId) ? followId.GetString() ?? $"follow:{Guid.NewGuid():N}" : $"follow:{Guid.NewGuid():N}",
-            Approved = user.AutoApproveFollows
+            // As on Mastodon, a follow from a limited server needs approval even where follows are approved automatically.
+            Approved = user.AutoApproveFollows && domainBlock?.Severity != DomainBlockSeverity.Silence
         }, cancellationToken);
 
         // Approved now, or already a follower: answer this Follow (again, if they followed again).

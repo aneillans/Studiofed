@@ -7,6 +7,7 @@ import { useBranding } from '../contexts/BrandingContext';
 import { getDecoratorClassByIndex } from '../config/photoPresentation';
 import { Avatar } from '../components/Avatar';
 import { MediaImage } from '../components/MediaImage';
+import { HiddenMedia } from '../components/HiddenMedia';
 import { ImageCount } from '../components/ImageCount';
 import { SensitiveCover, WarningLabel, WarningNotice } from '../components/SensitiveCover';
 import { LikeButton } from '../components/LikeButton';
@@ -65,6 +66,7 @@ function FeedCard({ post, index, token }) {
 
       <Link to={postPath(post)} aria-label={`Open image by @${post.username}`} {...hover}>
         <span className={`photo ${moodForIndex(index)}`} style={{ aspectRatio: '4 / 5', display: 'block' }}>
+          {post.mediaHidden ? <HiddenMedia post={post} /> : (
           <SensitiveCover post={post} state={sensitivity}>
             <MediaImage
               url={post.mediaUrl}
@@ -78,6 +80,7 @@ function FeedCard({ post, index, token }) {
               video={post.mediaKind === 'gif'}
             />
           </SensitiveCover>
+          )}
           {post.mediaCount > 1 && <ImageCount count={post.mediaCount} />}
           {post.animated && <AnimatedBadge />}
         </span>

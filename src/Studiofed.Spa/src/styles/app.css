@@ -1972,3 +1972,24 @@ span.sensitive__cover { cursor: inherit; }
 
 .gif-badge--button:hover,
 .gif-badge--button:focus-visible { background: rgba(0, 0, 0, 0.8); }
+
+/* A post's images hidden because its server is blocked with "reject media" (see HiddenMedia). */
+.media-hidden {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background-color: var(--surface-2);
+  background-size: 100% 100%;
+  text-align: center;
+}
+
+.media-hidden__label {
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(0, 0, 0, 0.6);
+  color: var(--fg);
+  font-size: 13px;
+}

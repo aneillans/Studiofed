@@ -5,7 +5,7 @@ using Studiofed.Web.Services;
 
 namespace Studiofed.Web.Controllers;
 
-/// <summary>The server rules, privacy policy and terms of service, readable by anyone.</summary>
+/// <summary>The server rules, about text, privacy policy and terms of service, readable by anyone.</summary>
 [ApiController]
 [Route("api/instance")]
 public sealed class PoliciesController(Policies policies, PublicUrls urls) : ControllerBase
@@ -14,8 +14,8 @@ public sealed class PoliciesController(Policies policies, PublicUrls urls) : Con
     [AppScope(AppScopes.Read)]
     public async Task<IActionResult> Rules(CancellationToken cancellationToken) => Ok(await policies.ListRulesAsync(cancellationToken));
 
-    /// <summary>The privacy policy (the built-in one until an admin writes their own) or the terms of service.</summary>
-    [HttpGet("{slug:regex(^(privacy-policy|terms-of-service)$)}")]
+    /// <summary>The about text, the privacy policy (the built-in one until an admin writes their own) or the terms of service.</summary>
+    [HttpGet("{slug:regex(^(about|privacy-policy|terms-of-service)$)}")]
     [AppScope(AppScopes.Read)]
     public async Task<IActionResult> Page(string slug, CancellationToken cancellationToken)
         => Ok(await policies.GetPageAsync(slug, urls.HandleDomain(Request), cancellationToken));

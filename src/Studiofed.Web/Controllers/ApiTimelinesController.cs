@@ -12,7 +12,7 @@ namespace Studiofed.Web.Controllers;
 /// <summary>
 /// The federated timeline, as on Mastodon: every public post this server knows of, newest first. That's public posts
 /// from here, and public posts kept from other servers, whether someone here follows their author or a relay brought
-/// them. Blocked accounts and servers are left out. Remote posts follow Federation:RemoteContentAccess: when it asks for
+/// them. Blocked accounts and suspended or limited servers are left out. Remote posts follow Federation:RemoteContentAccess: when it asks for
 /// sign-in, a signed-out visitor sees only this server's posts.
 /// </summary>
 [AppScopes(Read = AppScopes.Read)]
@@ -37,7 +37,10 @@ public sealed class ApiTimelinesController(
         List<RemotePost> remote = [];
         if (remoteAllowed)
         {
-            var query = ApiRemotePostsController.VisibleTo(db, viewer?.Id, followedOnly: false).Where(x => x.Visibility == RemotePostVisibility.Public);
+            // As on Mastodon, limited (silenced) servers stay out of public timelines, followed or not.
+            var query = ApiRemotePostsController.VisibleTo(db, viewer?.Id, followedOnly: false)
+                .Where(x => x.Visibility == RemotePostVisibility.Public)
+                .Where(x => !db.BlockedDomains.Any(b => b.Severity == DomainBlockSeverity.Silence && (x.RemoteActor!.Domain.ToLower() == b.Domain.ToLower() || x.RemoteActor.Domain.ToLower().EndsWith("." + b.Domain.ToLower()))));
             var cleanTag = string.IsNullOrWhiteSpace(tag) ? string.Empty : PostTags.Clean(tag);
             if (cleanTag.Length > 0)
             {
@@ -50,6 +53,7 @@ public sealed class ApiTimelinesController(
             }
 
             remote = await query.OrderByDescending(x => x.PublishedUtc).Take(limit).ToListAsync(cancellationToken);
+            await DomainBlocks.HideRejectedMediaAsync(db, remote, cancellationToken);
         }
 
         var localLikes = await likes.ForPostsAsync([.. local.Select(p => p.Id)], viewer?.Id, cancellationToken);

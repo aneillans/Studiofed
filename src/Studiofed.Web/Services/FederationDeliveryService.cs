@@ -16,7 +16,8 @@ public sealed class FederationDeliveryService(
     IHttpClientFactory httpClientFactory,
     PublicUrls urls,
     ILogger<FederationDeliveryService> logger,
-    IInstanceActor instanceActor) : IFederationDeliveryService
+    IInstanceActor instanceActor,
+    IBlockedDomainRepository? blockedDomains = null) : IFederationDeliveryService
 {
     private const int BatchSize = 25;
     private static readonly TimeSpan ClaimLease = TimeSpan.FromMinutes(20);
@@ -59,6 +60,16 @@ public sealed class FederationDeliveryService(
             span?.SetTag("activitypub.activity.type", activity.Type);
             span?.SetTag("server.address", Uri.TryCreate(activity.DestinationInbox, UriKind.Absolute, out var inbox) ? inbox.Host : null);
             span?.SetTag("studiofed.delivery.attempt", activity.DeliveryAttempts + 1);
+
+            // Nothing more goes to a suspended server, except the Rejects and Undos that end its follows.
+            if (blockedDomains is not null
+                && activity.Type is not ("Reject" or "Undo")
+                && await blockedDomains.IsBlockedAsync(activity.DestinationInbox, cancellationToken))
+            {
+                Record(span, "dead_letter", "DomainSuspended");
+                await activityRepository.MarkAsDeadLetterAsync(activity.Id, "DomainSuspended", cancellationToken);
+                continue;
+            }
 
             try
             {

@@ -22,6 +22,13 @@ public sealed class RemotePost
     public Guid RemoteActorId { get; set; }
     public RemoteActor? RemoteActor { get; set; }
 
+    /// <summary>
+    /// Not stored: set when the author's server is blocked with reject media, so its images are left out of responses
+    /// (see <see cref="Services.DomainBlocks.HideRejectedMediaAsync"/>).
+    /// </summary>
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public bool MediaHidden { get; set; }
+
     /// <summary>The post's page on its own server, when it gives one.</summary>
     public string? Url { get; set; }
 

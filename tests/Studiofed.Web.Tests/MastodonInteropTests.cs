@@ -42,6 +42,35 @@ public sealed class MastodonInteropTests
         Assert.Equal(Carol, context.Items[SignatureVerificationMiddleware.SignedActorKey]);
     }
 
+    [Theory]
+    [InlineData("remote.example", 403)]
+    [InlineData("example", 403)]
+    [InlineData("other.example", 0)]
+    public async Task ASignatureFromASuspendedServer_IsRefusedWith403_BeforeItsKeyIsFetched(string suspended, int status)
+    {
+        using var rsa = RSA.Create(2048);
+        var actors = new KeyedActors(rsa);
+        var db = TestInbox.NewDb();
+        db.BlockedDomains.Add(new Studiofed.Web.Models.BlockedDomain { Domain = suspended });
+        db.BlockedDomains.Add(new Studiofed.Web.Models.BlockedDomain { Domain = "remote.example.org", Severity = Studiofed.Web.Models.DomainBlockSeverity.Silence });
+        await db.SaveChangesAsync();
+        var (middleware, called) = Middleware();
+        var context = MessageSigned(LikeBody, rsa);
+
+        await middleware.InvokeAsync(context, actors, Verifying(), db);
+
+        if (status == 403)
+        {
+            Assert.Equal(403, context.Response.StatusCode);
+            Assert.False(called());
+            Assert.Equal(0, actors.KeyLookups);
+        }
+        else
+        {
+            Assert.True(called(), Response(context));
+        }
+    }
+
     [Fact]
     public async Task Rfc9421_ASignatureForThePublicBaseUrl_Passes_WhateverHostTheRequestCarries()
     {

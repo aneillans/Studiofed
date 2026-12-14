@@ -16,7 +16,7 @@ internal static class InboundChecks
         "Public"
     };
 
-    /// <summary>Whether the actor, or their server, is blocked here.</summary>
+    /// <summary>Whether the actor is blocked here, or their server (or a domain above it) is suspended.</summary>
     public static async Task<bool> IsBlockedAsync(AppDbContext db, string actor, CancellationToken cancellationToken)
     {
         if (await db.BlockedUsers.AnyAsync(x => x.RemoteActorId == actor, cancellationToken))
@@ -24,7 +24,7 @@ internal static class InboundChecks
             return true;
         }
 
-        return DomainOf(actor) is { } domain && await db.BlockedDomains.AnyAsync(x => x.Domain.ToLower() == domain, cancellationToken);
+        return await DomainBlocks.IsSuspendedAsync(db, actor, cancellationToken);
     }
 
     /// <summary>
