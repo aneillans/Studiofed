@@ -49,6 +49,8 @@ public sealed class VipsImageProcessor : IImageProcessor
             {
                 null => null,
                 _ when loader.StartsWith("jpeg", StringComparison.Ordinal) => "image/jpeg",
+                // Ultra HDR (Pixel, recent Android) is a JPEG with a gain map; libvips 8.16+ opens it with uhdrload.
+                _ when loader.StartsWith("uhdr", StringComparison.Ordinal) => "image/jpeg",
                 _ when loader.StartsWith("png", StringComparison.Ordinal) => "image/png",
                 _ when loader.StartsWith("gif", StringComparison.Ordinal) => "image/gif",
                 _ when loader.StartsWith("webp", StringComparison.Ordinal) => "image/webp",

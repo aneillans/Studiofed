@@ -132,10 +132,55 @@ public sealed class VipsImageProcessorTests
         return animated.GifsaveBuffer();
     }
 
+    [Fact]
+    public void DetectContentType_ReturnsJpeg_ForUltraHdr()
+    {
+        // Pixel and recent Android cameras write Ultra HDR: a JPEG with a gain map, which libvips opens with uhdrload.
+        var ultraHdr = UltraHdrJpeg(64, 48);
+        using (var check = Image.NewFromBuffer(ultraHdr))
+        {
+            Assert.StartsWith("uhdrload", (string)check.Get("vips-loader"));
+        }
+
+        using var stream = new MemoryStream(ultraHdr);
+
+        Assert.Equal("image/jpeg", _processor.DetectContentType(stream));
+    }
+
+    [Fact]
+    public void CreateRendition_HandlesUltraHdr()
+    {
+        var rendition = _processor.CreateRendition(UltraHdrJpeg(64, 48), 32);
+
+        using var image = Image.NewFromBuffer(rendition!);
+        Assert.Equal((32, 24), (image.Width, image.Height));
+    }
+
     private static byte[] Jpeg(int width, int height, int? orientation = null)
     {
         using var black = Image.Black(width, height, bands: 3);
         using var image = orientation is { } value ? black.Mutate(m => m.Set(GValue.GIntType, "orientation", value)) : black.Copy();
         return image.JpegsaveBuffer();
+    }
+
+    private static byte[] UltraHdrJpeg(int width, int height)
+    {
+        using var gainmap = Image.Black(width / 4, height / 4) + 128;
+        var gainmapJpeg = gainmap.Cast(Enums.BandFormat.Uchar).JpegsaveBuffer();
+        using var basis = (Image.Black(width, height, bands: 3) + new double[] { 120, 80, 40 }).Cast(Enums.BandFormat.Uchar);
+        using var tagged = basis.Copy(interpretation: Enums.Interpretation.Srgb).Mutate(m =>
+        {
+            m.Set(GValue.BlobType, "gainmap-data", gainmapJpeg);
+            foreach (var (name, value) in new[] { ("gainmap-max-content-boost", 2.0), ("gainmap-min-content-boost", 1.0), ("gainmap-gamma", 1.0), ("gainmap-offset-sdr", 0.0), ("gainmap-offset-hdr", 0.0) })
+            {
+                m.Set(GValue.ArrayDoubleType, name, new[] { value, value, value });
+            }
+
+            m.Set(GValue.GDoubleType, "gainmap-hdr-capacity-min", 1.0);
+            m.Set(GValue.GDoubleType, "gainmap-hdr-capacity-max", 2.0);
+            m.Set(GValue.GIntType, "gainmap-use-base-cg", 1);
+            m.Set(GValue.GIntType, "gainmap-scale-factor", 4);
+        });
+        return tagged.UhdrsaveBuffer();
     }
 }
