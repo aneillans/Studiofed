@@ -163,6 +163,80 @@ public sealed class VipsImageProcessorTests
         return image.JpegsaveBuffer();
     }
 
+    [Fact]
+    public void DetectContentType_ReturnsHeic_ForHevcHeif()
+    {
+        using var stream = new MemoryStream(HeicSample.Bytes);
+
+        Assert.Equal("image/heic", _processor.DetectContentType(stream));
+    }
+
+    [Fact]
+    public void ConvertToJpeg_DecodesHeic_Upright_KeepingProfileAndExif()
+    {
+        // Needs libheif's HEVC decoder (libde265), which the prebuilt NetVips.Native libvips leaves out.
+        var jpeg = _processor.ConvertToJpeg(HeicSample.Bytes);
+
+        Assert.NotNull(jpeg);
+        using var image = Image.NewFromBuffer(jpeg);
+        Assert.StartsWith("jpegload", (string)image.Get("vips-loader"));
+        Assert.Equal((HeicSample.Width, HeicSample.Height), (image.Width, image.Height));
+        Assert.Equal(HeicSample.IccProfileLength, ((byte[])image.Get("icc-profile-data")).Length);
+        Assert.StartsWith(HeicSample.Make, (string)image.Get("exif-ifd0-Make"));
+        Assert.True(!image.Contains("orientation") || (int)image.Get("orientation") == 1);
+    }
+
+    [Fact]
+    public void ConvertToJpeg_RotatesUpright_AndClearsOrientation()
+    {
+        using var tiff = Image.NewFromBuffer(Jpeg(60, 40, orientation: 6));
+        var jpeg = _processor.ConvertToJpeg(tiff.TiffsaveBuffer());
+
+        using var image = Image.NewFromBuffer(jpeg!);
+        Assert.Equal((40, 60), (image.Width, image.Height));
+        Assert.True(!image.Contains("orientation") || (int)image.Get("orientation") == 1);
+    }
+
+    [Fact]
+    public void ConvertToJpeg_TurnsCmykTiff_IntoSrgb()
+    {
+        using var cmyk = (Image.Black(32, 16, bands: 4) + new double[] { 0, 200, 200, 0 }).Cast(Enums.BandFormat.Uchar).Copy(interpretation: Enums.Interpretation.Cmyk);
+        var jpeg = _processor.ConvertToJpeg(cmyk.TiffsaveBuffer());
+
+        using var image = Image.NewFromBuffer(jpeg!);
+        Assert.Equal(3, image.Bands);
+        Assert.Equal(Enums.Interpretation.Srgb, image.Interpretation);
+        // Magenta and yellow ink make red.
+        var pixel = image.Getpoint(16, 8);
+        Assert.True(pixel[0] > 150 && pixel[1] < 120 && pixel[2] < 120, string.Join(",", pixel));
+    }
+
+    [Fact]
+    public void ConvertToJpeg_Flattens16BitTiffWithAlpha_To8BitRgb()
+    {
+        using var rgba = (Image.Black(32, 16, bands: 4) + new double[] { 65535, 0, 0, 0 }).Cast(Enums.BandFormat.Ushort).Copy(interpretation: Enums.Interpretation.Rgb16);
+        var jpeg = _processor.ConvertToJpeg(rgba.TiffsaveBuffer());
+
+        using var image = Image.NewFromBuffer(jpeg!);
+        Assert.Equal((3, Enums.BandFormat.Uchar), (image.Bands, image.Format));
+        // Fully transparent, so the white background shows.
+        Assert.All(image.Getpoint(16, 8), v => Assert.True(v > 240, v.ToString()));
+    }
+
+    [Fact]
+    public void ConvertToJpeg_ReturnsNull_ForNonImage()
+        => Assert.Null(_processor.ConvertToJpeg("<svg onload=alert(1)>"u8.ToArray()));
+
+    [Fact]
+    public void Avatars_CanBeMadeFromHeic()
+    {
+        var pictures = Avatars.Create(_processor, HeicSample.Bytes);
+
+        Assert.NotNull(pictures);
+        using var large = Image.NewFromBuffer(pictures.Large);
+        Assert.Equal((HeicSample.Width, HeicSample.Width), (large.Width, large.Height));
+    }
+
     private static byte[] UltraHdrJpeg(int width, int height)
     {
         using var gainmap = Image.Black(width / 4, height / 4) + 128;

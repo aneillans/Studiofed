@@ -59,6 +59,11 @@ internal sealed class FakeImageProcessor : IImageProcessor
 
     public string? DetectContentType(Stream image) => Undecodable ? null : ContentType;
 
+    /// <summary>What ConvertToJpeg returns; null makes the conversion fail.</summary>
+    public byte[]? Converted { get; init; } = "converted"u8.ToArray();
+
+    public byte[]? ConvertToJpeg(byte[] image) => Undecodable ? null : Converted;
+
     public List<int> SquareSizes { get; } = [];
 
     /// <summary>What IsAnimated answers, and whether CreateAnimatedRendition makes anything.</summary>

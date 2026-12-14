@@ -12,6 +12,13 @@ public static class ImageFormats
         "image/avif"
     };
 
+    /// <summary>Formats browsers can't show that an upload is converted from, to JPEG (see IImageProcessor.ConvertToJpeg).</summary>
+    public static readonly IReadOnlySet<string> Convertible = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "image/heic",
+        "image/tiff"
+    };
+
     /// <summary>The file extension a stored original gets for <paramref name="contentType"/>.</summary>
     public static string Extension(string contentType) => contentType.ToLowerInvariant() switch
     {

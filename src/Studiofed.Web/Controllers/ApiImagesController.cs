@@ -139,19 +139,42 @@ public sealed class ApiImagesController : ControllerBase
         }
 
         // What each file is, from its bytes: anything that isn't a web image is refused, whatever it claimed to be.
+        // HEIC (iPhone photos) and TIFF are converted to JPEG, and the JPEG is what's kept and federated.
         var contentTypes = new List<string?>(uploads.Count);
-        foreach (var upload in uploads)
+        for (var i = 0; i < uploads.Count; i++)
         {
+            var upload = uploads[i];
             if (_imageProcessor is null)
             {
                 contentTypes.Add(null);
                 continue;
             }
 
-            await using var header = upload.OpenReadStream();
-            if (_imageProcessor.DetectContentType(header) is not { } detected || !ImageFormats.Web.Contains(detected))
+            string? detected;
+            await using (var header = upload.OpenReadStream())
             {
-                return ValidationProblem($"{upload.FileName} isn't a JPEG, PNG, GIF, WebP or AVIF image.");
+                detected = _imageProcessor.DetectContentType(header);
+            }
+
+            if (detected is not null && ImageFormats.Convertible.Contains(detected))
+            {
+                if (await ConvertToJpegAsync(upload, cancellationToken) is not { } converted)
+                {
+                    return ValidationProblem($"{upload.FileName} couldn't be converted to JPEG.");
+                }
+
+                if (converted.Length > _postOptions.MaxFileBytes)
+                {
+                    return ValidationProblem($"{upload.FileName} is larger than {_postOptions.MaxFileBytes / 1_000_000} MB once converted to JPEG.");
+                }
+
+                uploads[i] = converted;
+                detected = "image/jpeg";
+            }
+
+            if (detected is null || !ImageFormats.Web.Contains(detected))
+            {
+                return ValidationProblem($"{upload.FileName} isn't a JPEG, PNG, GIF, WebP, AVIF, HEIC or TIFF image.");
             }
 
             contentTypes.Add(detected);
@@ -213,6 +236,23 @@ public sealed class ApiImagesController : ControllerBase
             parsedLicense,
             cancellationToken);
         return CreatedAtAction(nameof(GetById), new { id = post.Id }, new { post.Id });
+    }
+
+    // The JPEG stands in for the upload, under the same name with a .jpg extension. Null when it can't be decoded.
+    private async Task<IFormFile?> ConvertToJpegAsync(IFormFile upload, CancellationToken cancellationToken)
+    {
+        using var buffer = new MemoryStream();
+        await upload.CopyToAsync(buffer, cancellationToken);
+        if (_imageProcessor!.ConvertToJpeg(buffer.ToArray()) is not { } jpeg)
+        {
+            return null;
+        }
+
+        return new FormFile(new MemoryStream(jpeg), 0, jpeg.Length, upload.Name, Path.ChangeExtension(upload.FileName, ".jpg"))
+        {
+            Headers = new HeaderDictionary(),
+            ContentType = "image/jpeg"
+        };
     }
 
     /// <summary>Edits the caption, alt text, tags, visibility, sensitive flag or content warning of the caller's own post.</summary>

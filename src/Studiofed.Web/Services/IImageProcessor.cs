@@ -38,4 +38,11 @@ public interface IImageProcessor
     /// from its header, whatever the upload claimed. Null when it isn't a decodable image.
     /// </summary>
     string? DetectContentType(Stream image);
+
+    /// <summary>
+    /// A JPEG of an image browsers can't show (HEIC, TIFF): the first page, rotated upright, in 8-bit RGB or grey, with
+    /// transparency flattened onto white. The colour profile and EXIF/XMP metadata are kept, CMYK is converted to sRGB.
+    /// Null when the data isn't a decodable image.
+    /// </summary>
+    byte[]? ConvertToJpeg(byte[] image);
 }

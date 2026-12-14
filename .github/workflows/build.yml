@@ -31,6 +31,36 @@ jobs:
       project: Studiofed.slnx
       verify_format: true
       audit_vulnerable: true
+      # The tests need the libvips production uses, so they run in its image (api-tests) instead.
+      run_tests: false
+
+  api-tests:
+    name: API tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build the test image (the SDK with production's libvips)
+        run: docker build -f src/Studiofed.Web/Dockerfile --target test -t studiofed-api-tests .
+
+      - name: Run tests
+        run: >
+          docker run --rm -v "$PWD:/workspace" -w /workspace studiofed-api-tests
+          dotnet test tests/Studiofed.Web.Tests/Studiofed.Web.Tests.csproj --configuration Release
+          --logger "trx;LogFileName=test-results.trx"
+
+      - name: Publish test results
+        if: always()
+        uses: EnricoMi/publish-unit-test-result-action@v2
+        with:
+          files: '**/TestResults/*.trx'
 
   spa:
     name: SPA lint & build
@@ -66,7 +96,7 @@ jobs:
 
   images:
     name: Docker image
-    needs: [api, spa, version]
+    needs: [api, api-tests, spa, version]
     permissions:
       contents: read
       packages: write
