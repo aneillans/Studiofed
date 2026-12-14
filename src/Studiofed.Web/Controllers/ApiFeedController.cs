@@ -71,6 +71,7 @@ public sealed class ApiFeedController(AppDbContext db, IAuthService authService,
         var localBoostStats = await localBoosts.ForPostsAsync(localIds, viewer.Id, cancellationToken);
         var remoteBoostStats = await localBoosts.ForRemotePostsAsync(remoteIds, viewer.Id, cancellationToken);
         var domain = Watermarks.HandleDomain(Request);
+        await DomainBlocks.HideRejectedMediaAsync(db, [.. remotePosts, .. boosts.Select(b => b.RemotePost)], cancellationToken);
 
         // Each list is newest first; the page is the newest of them, so "before" the last item continues it.
         var page = posts.Select(p => (Key: p.Id, At: p.CreatedUtc, Response: ApiImagesController.ToResponse(p, localLikes.GetValueOrDefault(p.Id), domain, localBoostStats.GetValueOrDefault(p.Id))))
@@ -104,7 +105,7 @@ public sealed class ApiFeedController(AppDbContext db, IAuthService authService,
             .Include(b => b.RemotePost!).ThenInclude(p => p.Media)
             .Where(b => following.Contains(b.BoosterId) && readable.Contains(b.RemotePostId))
             .Where(b => !db.BlockedUsers.Any(x => x.RemoteActorId == b.Booster!.Uri))
-            .Where(b => !db.BlockedDomains.Any(x => x.Domain.ToLower() == b.Booster!.Domain.ToLower()));
+            .Where(b => !db.BlockedDomains.Any(x => x.Severity == DomainBlockSeverity.Suspend && (b.Booster!.Domain.ToLower() == x.Domain.ToLower() || b.Booster.Domain.ToLower().EndsWith("." + x.Domain.ToLower()))));
         if (before is { } cursor)
         {
             boosts = boosts.Where(b => b.BoostedUtc < cursor);

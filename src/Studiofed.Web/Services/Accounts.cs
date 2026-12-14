@@ -398,7 +398,8 @@ public sealed class Accounts(
     }
 
     // Addresses come from Federation:PublicBaseUrl when it's set; otherwise from the host the action came in on.
-    private static HttpRequest RequestFor(string? baseUrl)
+    /// <summary>A stand-in request for building activities outside one, at <paramref name="baseUrl"/>.</summary>
+    internal static HttpRequest RequestFor(string? baseUrl)
     {
         var context = new DefaultHttpContext();
         if (Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri))

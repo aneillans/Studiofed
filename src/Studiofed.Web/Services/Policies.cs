@@ -230,7 +230,12 @@ public sealed class Policies(AppDbContext db, IServiceScopeFactory scopes, ILogg
         }
     }
 
-    public static string Title(string slug) => slug == PolicyPages.TermsOfService ? "Terms of Service" : "Privacy Policy";
+    public static string Title(string slug) => slug switch
+    {
+        PolicyPages.TermsOfService => "Terms of Service",
+        PolicyPages.About => "About",
+        _ => "Privacy Policy"
+    };
 
     private static PolicyPageView View(PolicyPage page) => new(
         page.Slug,

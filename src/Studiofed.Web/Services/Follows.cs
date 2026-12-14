@@ -93,6 +93,13 @@ public sealed class Follows(
             return null;
         }
 
+        // Accounts on a suspended server can't be looked up or followed, as on Mastodon.
+        var host = Uri.TryCreate(text, UriKind.Absolute, out var given) ? given.Host : text.TrimStart('@').Split('@') is [_, var server] ? server : null;
+        if (host is not null && await DomainBlocks.IsSuspendedAsync(db, host, cancellationToken))
+        {
+            return null;
+        }
+
         if (Uri.TryCreate(text, UriKind.Absolute, out var url) && (url.Scheme == Uri.UriSchemeHttps || url.Scheme == Uri.UriSchemeHttp))
         {
             if (urls.IsLocalHost(url.Authority, request) || urls.IsLocalHost(url.Host, request))

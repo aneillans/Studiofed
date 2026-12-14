@@ -4,9 +4,11 @@ namespace Studiofed.Web.Services;
 
 public interface IBlockedDomainRepository
 {
-    Task<BlockedDomain> AddAsync(string domain, string reason, DomainBlockMode mode = DomainBlockMode.BlockAll, CancellationToken cancellationToken = default);
-    Task<BlockedDomain?> FindAsync(string domain, CancellationToken cancellationToken = default);
-    Task<bool> IsBlockedAsync(string domain, CancellationToken cancellationToken = default);
+    /// <summary>The block that applies to a host or URL (the most specific one covering it), or null.</summary>
+    Task<BlockedDomain?> RuleForAsync(string hostOrUri, CancellationToken cancellationToken = default);
+
+    /// <summary>Whether the server a host or URL names is suspended.</summary>
+    Task<bool> IsBlockedAsync(string hostOrUri, CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<BlockedDomain>> ListAsync(int limit, CancellationToken cancellationToken = default);
 }
-

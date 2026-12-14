@@ -15,7 +15,7 @@ import { AlbumPage } from './pages/AlbumPage';
 import { AuthPage } from './pages/AuthPage';
 import { AuthorizePage } from './pages/AuthorizePage';
 import { ApplicationReplyPage, ConfirmEmailPage } from './pages/SignUpPages';
-import { PolicyPage, RulesPage } from './pages/PolicyPages';
+import { AboutPage, PolicyPage, RulesPage } from './pages/PolicyPages';
 
 function ShellRoutes() {
   return (
@@ -29,6 +29,7 @@ function ShellRoutes() {
         <Route path="/profile" element={<ProfilePage />} />
         <Route path="/upload" element={<UploadPage />} />
         <Route path="/admin" element={<AdminPage />} />
+        <Route path="/about" element={<AboutPage />} />
         <Route path="/rules" element={<RulesPage />} />
         <Route path="/privacy-policy" element={<PolicyPage slug="privacy-policy" />} />
         <Route path="/terms-of-service" element={<PolicyPage slug="terms-of-service" />} />

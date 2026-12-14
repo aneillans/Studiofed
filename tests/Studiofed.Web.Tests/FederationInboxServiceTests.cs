@@ -24,6 +24,61 @@ public sealed class FederationInboxServiceTests
     }
 
     [Fact]
+    public async Task ProcessInboundAsync_FollowFromALimitedServer_WaitsForApproval_EvenWhenFollowsAreAutoApproved()
+    {
+        var service = BuildService(blocked: false, autoApproveForUser: true, domainRule: new BlockedDomain { Domain = "remote.example", Severity = DomainBlockSeverity.Silence });
+
+        await service.Instance.ProcessInboundAsync("alice", """
+        {
+          "id":"https://remote.example/activities/2",
+          "type":"Follow",
+          "actor":"https://remote.example/users/bob"
+        }
+        """);
+
+        var follow = Assert.Single(service.FollowRequestRepository.Items);
+        Assert.False(follow.Approved);
+        Assert.DoesNotContain(service.ActivityRepository.Outbound, x => x.Type == "Accept");
+    }
+
+    [Theory]
+    [InlineData(DomainBlockSeverity.Silence)]
+    [InlineData(DomainBlockSeverity.Noop)]
+    public async Task ProcessInboundAsync_FollowFromAServerBlockedOnlyForMediaOrReports_IsStillAutoApproved_UnlessLimited(DomainBlockSeverity severity)
+    {
+        var service = BuildService(blocked: false, autoApproveForUser: true, domainRule: new BlockedDomain { Domain = "remote.example", Severity = severity, RejectMedia = true });
+
+        await service.Instance.ProcessInboundAsync("alice", """
+        {
+          "id":"https://remote.example/activities/2",
+          "type":"Follow",
+          "actor":"https://remote.example/users/bob"
+        }
+        """);
+
+        Assert.Equal(severity == DomainBlockSeverity.Noop, Assert.Single(service.FollowRequestRepository.Items).Approved);
+    }
+
+    [Fact]
+    public async Task ProcessInboundAsync_FlagFromAServerWithRejectReports_IsIgnored()
+    {
+        var service = BuildService(blocked: false, domainRule: new BlockedDomain { Domain = "remote.example", Severity = DomainBlockSeverity.Noop, RejectReports = true });
+
+        await service.Instance.ProcessInboundAsync("alice", """
+        {
+          "id":"https://remote.example/activities/flag-1",
+          "type":"Flag",
+          "actor":"https://remote.example/users/mod",
+          "object":"https://remote.example/posts/123",
+          "content":"spam"
+        }
+        """);
+
+        Assert.Empty(service.ModerationRepository.Items);
+        Assert.Empty(service.EmailNotificationService.RemoteReportCalls);
+    }
+
+    [Fact]
     public async Task ProcessInboundAsync_FollowStoresPendingRequest()
     {
         var service = BuildService(blocked: false, autoApproveForUser: false);
@@ -152,12 +207,12 @@ public sealed class FederationInboxServiceTests
         Assert.Equal("https://remote.example/posts/123", service.EmailNotificationService.RemoteReportCalls[0].remoteTargetId);
     }
 
-    private static TestContext BuildService(bool blocked, bool autoApproveForUser = false, string? blockedUser = null)
+    private static TestContext BuildService(bool blocked, bool autoApproveForUser = false, string? blockedUser = null, BlockedDomain? domainRule = null)
     {
         var userRepository = new FakeUserRepository(autoApproveForUser);
         var activityRepository = new FakeActivityRepository();
         var followRepository = new FakeFollowRequestRepository();
-        var blockedRepository = new FakeBlockedDomainRepository(blocked);
+        var blockedRepository = new FakeBlockedDomainRepository(domainRule ?? (blocked ? new BlockedDomain { Domain = "remote.example" } : null));
         var blockedUserRepository = new FakeBlockedUserRepository(blockedUser);
         var moderationRepository = new FakeModerationRepository();
         var emailNotificationService = new FakeEmailNotificationService();
@@ -332,16 +387,14 @@ public sealed class FederationInboxServiceTests
             => Task.FromResult<IReadOnlyList<FollowRequest>>(Items.Where(x => x.LocalUserId == localUserId && x.Approved).Take(limit).ToList());
     }
 
-    private sealed class FakeBlockedDomainRepository(bool blocked) : IBlockedDomainRepository
+    // The block every actor's server gets, if any.
+    private sealed class FakeBlockedDomainRepository(BlockedDomain? rule) : IBlockedDomainRepository
     {
-        public Task<BlockedDomain> AddAsync(string domain, string reason, DomainBlockMode mode = DomainBlockMode.BlockAll, CancellationToken cancellationToken = default)
-            => Task.FromResult(new BlockedDomain { Domain = domain, Reason = reason, Mode = mode });
+        public Task<BlockedDomain?> RuleForAsync(string hostOrUri, CancellationToken cancellationToken = default)
+            => Task.FromResult(rule);
 
-        public Task<BlockedDomain?> FindAsync(string domain, CancellationToken cancellationToken = default)
-            => Task.FromResult<BlockedDomain?>(blocked ? new BlockedDomain { Domain = domain, Mode = DomainBlockMode.BlockAll } : null);
-
-        public Task<bool> IsBlockedAsync(string domain, CancellationToken cancellationToken = default)
-            => Task.FromResult(blocked);
+        public Task<bool> IsBlockedAsync(string hostOrUri, CancellationToken cancellationToken = default)
+            => Task.FromResult(rule?.Severity == DomainBlockSeverity.Suspend);
 
         public Task<IReadOnlyList<BlockedDomain>> ListAsync(int limit, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<BlockedDomain>>(new List<BlockedDomain>());

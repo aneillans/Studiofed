@@ -190,3 +190,41 @@
   justify-content: center;
   margin-top: 20px;
 }
+
+/* The blocked servers on the about page, as Mastodon lists them. */
+.about-blocks {
+  margin-top: 32px;
+}
+
+.about-blocks h2 {
+  font-family: var(--font-display);
+  font-size: 1.6rem;
+  margin: 0 0 8px;
+}
+
+.about-blocks__wrap { overflow-x: auto; }
+
+.about-blocks__table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 12px;
+  font-size: 0.95rem;
+}
+
+.about-blocks__table th,
+.about-blocks__table td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.about-blocks__table th {
+  color: var(--muted);
+  font-weight: 550;
+}
+
+.about-blocks__table td:first-child {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}

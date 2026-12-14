@@ -88,6 +88,8 @@ export function PhotoPage({ remote = false }) {
   const images = post && post.id === id ? postImages(post) : [];
   const index = Math.min(imageIndex, Math.max(0, images.length - 1));
   const image = images[index];
+  // A server blocked here with "reject media" has its images left out: the post links to the original instead.
+  const shown = Boolean(image) && !post?.mediaHidden && isShown(image);
   const several = images.length > 1;
   const playback = usePlayback(image?.animated, { hold: sensitivity.hideMedia, key: image?.id });
 
@@ -223,7 +225,7 @@ export function PhotoPage({ remote = false }) {
                 if (Math.abs(dx) > 40) showImage(index + (dx < 0 ? 1 : -1));
               }}
             >
-              {isShown(image) && (
+              {shown && (
                 <SensitiveCover post={post} state={sensitivity} blurHash={image.blurHash}>
                   <MediaImage
                     key={image.id}
@@ -239,14 +241,23 @@ export function PhotoPage({ remote = false }) {
                   />
                 </SensitiveCover>
               )}
-              {isShown(image) && image.animated && !sensitivity.hideMedia && (
+              {shown && image.animated && !sensitivity.hideMedia && (
                 <AnimatedBadge playing={playback.playing} onToggle={playback.toggle} />
               )}
-              {image && !isShown(image) && (
+              {image && !shown && (
                 <a className="photo-external" href={post.url || image.url} target="_blank" rel="noreferrer noopener">
                   <svg aria-hidden="true"><use href="#i-globe" /></svg>
-                  <strong>{image.kind === 'video' ? 'Video' : image.kind === 'audio' ? 'Audio' : 'Attachment'}</strong>
-                  <span>{siteName} shows photos only. Open it on {post.domain}.</span>
+                  {post.mediaHidden ? (
+                    <>
+                      <strong>Media hidden</strong>
+                      <span>{siteName} hides images from {post.domain}. Open it there.</span>
+                    </>
+                  ) : (
+                    <>
+                      <strong>{image.kind === 'video' ? 'Video' : image.kind === 'audio' ? 'Audio' : 'Attachment'}</strong>
+                      <span>{siteName} shows photos only. Open it on {post.domain}.</span>
+                    </>
+                  )}
                 </a>
               )}
               {neighbours.previousId && (

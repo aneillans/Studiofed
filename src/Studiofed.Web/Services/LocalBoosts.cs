@@ -181,7 +181,7 @@ public sealed class LocalBoosts(
             .Include(x => x.RemotePost!).ThenInclude(p => p.Media.OrderBy(m => m.Position))
             .Where(x => boosterIds.Contains(x.LocalUserId))
             .Where(x => x.RemotePost!.Visibility != RemotePostVisibility.FollowersOnly)
-            .Where(x => !db.BlockedDomains.Any(b => b.Domain.ToLower() == x.RemotePost!.RemoteActor!.Domain.ToLower()))
+            .Where(x => !db.BlockedDomains.Any(b => b.Severity == DomainBlockSeverity.Suspend && (x.RemotePost!.RemoteActor!.Domain.ToLower() == b.Domain.ToLower() || x.RemotePost!.RemoteActor!.Domain.ToLower().EndsWith("." + b.Domain.ToLower()))))
             .Where(x => !db.BlockedUsers.Any(b => b.RemoteActorId == x.RemotePost!.RemoteActor!.Uri));
         if (before is { } cursor)
         {
@@ -191,6 +191,7 @@ public sealed class LocalBoosts(
 
         var localBoosts = await local.OrderByDescending(x => x.CreatedUtc).Take(limit).ToListAsync(cancellationToken);
         var remoteBoosts = await remote.OrderByDescending(x => x.CreatedUtc).Take(limit).ToListAsync(cancellationToken);
+        await DomainBlocks.HideRejectedMediaAsync(db, remoteBoosts.Select(x => x.RemotePost), cancellationToken);
 
         return localBoosts.Select(x => new LocalBoost(x.LocalUser!, x.ActivityId, x.CreatedUtc, x.Post, null))
             .Concat(remoteBoosts.Select(x => new LocalBoost(x.LocalUser!, x.ActivityId, x.CreatedUtc, null, x.RemotePost)))

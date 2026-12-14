@@ -1,16 +1,18 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useAuth } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
-import { fetchPolicyPage, fetchRules } from '../api/policies';
+import { fetchDomainBlocks, fetchPolicyPage, fetchRules } from '../api/policies';
 import '../styles/policy-pages.css';
 
 function formatDay(value) {
   return new Date(value).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
 }
 
-// Links between the three pages, as on Mastodon's about pages.
+// Links between the pages, as on Mastodon's about pages.
 function PolicyNav({ current }) {
   const links = [
+    ['/about', 'About'],
     ['/rules', 'Server rules'],
     ['/privacy-policy', 'Privacy policy'],
     ['/terms-of-service', 'Terms of service'],
@@ -36,6 +38,70 @@ function PolicyLayout({ title, current, children }) {
         {children}
       </div>
     </main>
+  );
+}
+
+const SEVERITY_LABELS = { suspend: 'Suspended', silence: 'Limited' };
+
+// What the server is (the admin's about text) and, if the admin shows them, the servers it blocks.
+export function AboutPage() {
+  const [page, setPage] = useState(null);
+  const [blocks, setBlocks] = useState(null);
+  const [error, setError] = useState('');
+  const { token } = useAuth();
+  const { name: siteName } = useBranding();
+
+  useEffect(() => { document.title = `About · ${siteName}`; }, [siteName]);
+
+  useEffect(() => {
+    fetchPolicyPage('about').then(setPage).catch(err => setError(err.message));
+  }, []);
+
+  useEffect(() => {
+    fetchDomainBlocks(token).then(setBlocks);
+  }, [token]);
+
+  const withComments = blocks?.some(b => b.comment);
+
+  return (
+    <PolicyLayout title={`About ${siteName}`} current="/about">
+      {error && <div className="auth-error">{error}</div>}
+      {page === null && !error && <p className="muted">Loading…</p>}
+      {page && !page.html && <p className="muted">This server hasn&apos;t written about itself yet.</p>}
+      {page?.html && <article className="policy-page__body" dangerouslySetInnerHTML={{ __html: page.html }} />}
+      {blocks && (
+        <section className="about-blocks">
+          <h2>Moderated servers</h2>
+          <p className="muted">
+            You can usually see and interact with people on any server in the fediverse. These are the exceptions made here.
+            Limited servers are kept out of public timelines, though you can still follow people there; nothing is seen
+            from suspended servers, and nobody here can interact with them.
+          </p>
+          {blocks.length === 0 ? <p className="muted">No servers are blocked.</p> : (
+            <div className="about-blocks__wrap">
+              <table className="about-blocks__table">
+                <thead>
+                  <tr>
+                    <th>Server</th>
+                    <th>Severity</th>
+                    {withComments && <th>Reason</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {blocks.map(b => (
+                    <tr key={`${b.domain}-${b.severity}`}>
+                      <td>{b.domain}</td>
+                      <td>{SEVERITY_LABELS[b.severity] ?? b.severity}</td>
+                      {withComments && <td>{b.comment}</td>}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+    </PolicyLayout>
   );
 }
 

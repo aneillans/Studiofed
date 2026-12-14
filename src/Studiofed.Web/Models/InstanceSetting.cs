@@ -27,4 +27,10 @@ public static class InstanceSettingKeys
 
     public const string BrandingIntroHeadline = "branding.intro-headline";
     public const string BrandingIntroText = "branding.intro-text";
+
+    /// <summary>Who sees the list of blocked servers on the about page: one of <see cref="Services.DomainBlockVisibility"/>.</summary>
+    public const string DomainBlocksShow = "domain-blocks.show";
+
+    /// <summary>Who sees the public comments with that list: one of <see cref="Services.DomainBlockVisibility"/>.</summary>
+    public const string DomainBlocksShowRationale = "domain-blocks.show-rationale";
 }

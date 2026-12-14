@@ -173,7 +173,7 @@ public sealed partial class PixelfedImporter(
                 continue;
             }
 
-            Track(new BlockedDomain { Domain = domain, Reason = ImportedReason, Mode = DomainBlockMode.BlockAll });
+            Track(new BlockedDomain { Domain = domain, Reason = ImportedReason, Severity = DomainBlockSeverity.Suspend });
             Imported("blocked servers");
         }
 

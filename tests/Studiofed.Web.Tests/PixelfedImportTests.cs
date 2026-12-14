@@ -352,7 +352,7 @@ public sealed class PixelfedImportTests
 
         var block = await kit.Db.BlockedDomains.SingleAsync();
         Assert.Equal("bad.example", block.Domain);
-        Assert.Equal(DomainBlockMode.BlockAll, block.Mode);
+        Assert.Equal(DomainBlockSeverity.Suspend, block.Severity);
         Assert.False(await kit.Db.RemoteActors.AnyAsync(x => x.Domain == "bad.example"));
         Assert.False(await kit.Db.LikeActivities.AnyAsync(x => x.RemoteActorId!.Contains("bad.example")));
         Assert.Equal(1, report.Skipped["likes: account deleted, unknown or blocked"]);

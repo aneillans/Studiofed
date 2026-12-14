@@ -202,7 +202,6 @@ public sealed class AdminControllerTests
             new AllowAllOpsAuthService(),
             userRepository ?? new FakeUserRepository(),
             followRequestRepository ?? new FakeFollowRequestRepository(),
-            new FakeBlockedDomainRepository(),
             blockedUserRepository ?? new FakeBlockedUserRepository(),
             new FakeModerationRepository(),
             new FakeRelayService(),
@@ -296,21 +295,6 @@ public sealed class AdminControllerTests
 
         public Task<IReadOnlyList<FollowRequest>> ListApprovedForUserAsync(Guid localUserId, int limit, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<FollowRequest>>(new List<FollowRequest>());
-    }
-
-    private sealed class FakeBlockedDomainRepository : IBlockedDomainRepository
-    {
-        public Task<BlockedDomain> AddAsync(string domain, string reason, DomainBlockMode mode = DomainBlockMode.BlockAll, CancellationToken cancellationToken = default)
-            => Task.FromResult(new BlockedDomain { Domain = domain, Reason = reason, Mode = mode });
-
-        public Task<BlockedDomain?> FindAsync(string domain, CancellationToken cancellationToken = default)
-            => Task.FromResult<BlockedDomain?>(null);
-
-        public Task<bool> IsBlockedAsync(string domain, CancellationToken cancellationToken = default)
-            => Task.FromResult(false);
-
-        public Task<IReadOnlyList<BlockedDomain>> ListAsync(int limit, CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<BlockedDomain>>(new List<BlockedDomain>());
     }
 
     private sealed class FakeBlockedUserRepository : IBlockedUserRepository

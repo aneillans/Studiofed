@@ -14,10 +14,10 @@ public sealed class ServerRule
     public DateTimeOffset UpdatedUtc { get; set; } = DateTimeOffset.UtcNow;
 }
 
-/// <summary>An admin-written page in Markdown: the privacy policy or the terms of service.</summary>
+/// <summary>An admin-written page in Markdown: the about page, the privacy policy or the terms of service.</summary>
 public sealed class PolicyPage
 {
-    /// <summary><see cref="PolicyPages.PrivacyPolicy"/> or <see cref="PolicyPages.TermsOfService"/>.</summary>
+    /// <summary><see cref="PolicyPages.About"/>, <see cref="PolicyPages.PrivacyPolicy"/> or <see cref="PolicyPages.TermsOfService"/>.</summary>
     public string Slug { get; set; } = string.Empty;
     public string Markdown { get; set; } = string.Empty;
     public DateTimeOffset UpdatedUtc { get; set; } = DateTimeOffset.UtcNow;
@@ -37,7 +37,10 @@ public static class PolicyPages
     public const string PrivacyPolicy = "privacy-policy";
     public const string TermsOfService = "terms-of-service";
 
-    public static bool IsKnown(string? slug) => slug is PrivacyPolicy or TermsOfService;
+    /// <summary>The about page's text: what the server is and who runs it, as Mastodon's extended description.</summary>
+    public const string About = "about";
+
+    public static bool IsKnown(string? slug) => slug is PrivacyPolicy or TermsOfService or About;
 }
 
 public static class PolicyLimits

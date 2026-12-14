@@ -64,6 +64,10 @@ public sealed class InboxTrust(AppDbContext db, IOptions<FederationOptions> opti
     public Task<bool> IsRelayAsync(string? actorUri, CancellationToken cancellationToken = default)
         => actorUri is null ? Task.FromResult(false) : db.RelaySubscriptions.AnyAsync(x => x.RelayActorId == actorUri && x.Approved, cancellationToken);
 
+    /// <summary>Whether an activity's actor is on a suspended server, whose deliveries are refused with 403 as on Mastodon.</summary>
+    public Task<bool> IsSuspendedAsync(JsonElement activity, CancellationToken cancellationToken = default)
+        => DomainBlocks.IsSuspendedAsync(db, ActorOf(activity), cancellationToken);
+
     public static string? ActorOf(JsonElement activity)
     {
         if (!activity.TryGetProperty("actor", out var actor))

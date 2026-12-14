@@ -59,7 +59,7 @@ public sealed class OpsModerationControllerTests
     }
 
     private static OpsModerationController Build(AppDbContext db, bool authorized, bool? staff = null)
-        => new(new FixedOpsAuth(authorized, staff), db) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+        => new(new FixedOpsAuth(authorized, staff), db, TestDomainBlocks.For(db), new PublicUrls(InteractionKit.Options())) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
 
     private static AppDbContext NewDb()
         => new(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);

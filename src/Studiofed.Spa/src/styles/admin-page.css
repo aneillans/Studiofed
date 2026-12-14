@@ -317,3 +317,19 @@
 @media (max-width: 640px) {
   .admin-form__wide { grid-column: auto; }
 }
+
+/* Domain blocks: the import picker and the search above the list. */
+.admin-block-import {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.admin-block-search {
+  margin-top: 20px;
+}
+
+.admin-block-search .input {
+  width: auto;
+  min-width: 200px;
+}

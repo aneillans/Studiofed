@@ -21,7 +21,7 @@ public sealed class SignatureVerificationMiddleware(
 
     private static readonly TimeSpan MaxClockSkew = TimeSpan.FromMinutes(5);
 
-    public async Task InvokeAsync(HttpContext context, IRemoteActors remoteActors, Microsoft.Extensions.Options.IOptions<Options.FederationOptions> federationOptions)
+    public async Task InvokeAsync(HttpContext context, IRemoteActors remoteActors, Microsoft.Extensions.Options.IOptions<Options.FederationOptions> federationOptions, Data.AppDbContext? db = null)
     {
         if (!federationOptions.Value.VerifyInboundSignatures
             || context.Request.Method != HttpMethods.Post
@@ -83,6 +83,14 @@ public sealed class SignatureVerificationMiddleware(
             }
 
             var keyId = signature.KeyId;
+
+            // As Mastodon does: a key on a suspended server is refused with 403 before anything is fetched from there.
+            if (db is not null && await Services.DomainBlocks.IsSuspendedAsync(db, keyId, context.RequestAborted))
+            {
+                await RejectAsync(context, 403, "The signer's server is suspended here");
+                return;
+            }
+
             var signer = await remoteActors.GetByKeyIdAsync(keyId, refresh: false, context.RequestAborted);
             var signatureValid = signer?.PublicKeyPem is not null && signature.Verify(signer.PublicKeyPem);
             if (!signatureValid)

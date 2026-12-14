@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261213113637_UserRoles";
+    public override string LastMigrationId => "20261214090413_DomainBlockSeverity";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -255,6 +255,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .ValueGeneratedOnAdd()
                     .HasColumnType("uuid");
 
+                b.Property<string>("BaseUrl")
+                    .HasColumnType("text");
+
                 b.Property<DateTimeOffset>("CreatedUtc")
                     .HasColumnType("timestamp with time zone");
 
@@ -263,12 +266,28 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(255)
                     .HasColumnType("character varying(255)");
 
-                b.Property<int>("Mode")
-                    .HasColumnType("integer");
+                b.Property<bool>("Obfuscate")
+                    .HasColumnType("boolean");
+
+                b.Property<string>("PublicComment")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset?>("PurgedUtc")
+                    .HasColumnType("timestamp with time zone");
 
                 b.Property<string>("Reason")
                     .IsRequired()
                     .HasColumnType("text");
+
+                b.Property<bool>("RejectMedia")
+                    .HasColumnType("boolean");
+
+                b.Property<bool>("RejectReports")
+                    .HasColumnType("boolean");
+
+                b.Property<int>("Severity")
+                    .HasColumnType("integer");
 
                 b.HasKey("Id");
 

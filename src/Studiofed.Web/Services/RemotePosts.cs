@@ -783,8 +783,7 @@ public sealed class RemotePosts(
             return null;
         }
 
-        var domain = actor.Domain.ToLowerInvariant();
-        return await db.BlockedDomains.AnyAsync(x => x.Domain.ToLower() == domain, cancellationToken) ? null : actor;
+        return await DomainBlocks.IsSuspendedAsync(db, actor.Domain, cancellationToken) ? null : actor;
     }
 
     private bool AllowHttp => options.Value.AllowLocalNetwork;

@@ -140,6 +140,16 @@ internal static class TestBoosts
     }
 }
 
+internal static class TestDomainBlocks
+{
+    /// <summary>The real service over <paramref name="db"/>, for a server at https://studiofed.example.</summary>
+    public static DomainBlocks For(AppDbContext db)
+    {
+        var options = Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = "https://studiofed.example" });
+        return new DomainBlocks(db, new ActivityPubService(options), TestBoosts.For(db), new PublicUrls(options), Microsoft.Extensions.Logging.Abstractions.NullLogger<DomainBlocks>.Instance);
+    }
+}
+
 /// <summary>An ILocalBoosts that knows of no boosts, for tests without a database.</summary>
 internal sealed class NoBoosts : ILocalBoosts
 {

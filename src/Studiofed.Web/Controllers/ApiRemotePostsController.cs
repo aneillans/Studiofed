@@ -36,6 +36,7 @@ public sealed class ApiRemotePostsController(AppDbContext db, IAuthService authS
 
         var stats = await likes.ForRemotePostsAsync([post.Id], viewer?.Id, cancellationToken);
         var boostStats = await boosts.ForRemotePostsAsync([post.Id], viewer?.Id, cancellationToken);
+        await DomainBlocks.HideRejectedMediaAsync(db, [post], cancellationToken);
         return Ok(RemotePostResponses.ToResponse(post, stats.GetValueOrDefault(post.Id), boostStats.GetValueOrDefault(post.Id)));
     }
 
@@ -86,6 +87,7 @@ public sealed class ApiRemotePostsController(AppDbContext db, IAuthService authS
         var posts = await query.OrderByDescending(x => x.PublishedUtc).Take(Math.Clamp(limit, 1, 100)).ToListAsync(cancellationToken);
         var stats = await likes.ForRemotePostsAsync([.. posts.Select(p => p.Id)], viewer?.Id, cancellationToken);
         var boostStats = await boosts.ForRemotePostsAsync([.. posts.Select(p => p.Id)], viewer?.Id, cancellationToken);
+        await DomainBlocks.HideRejectedMediaAsync(db, posts, cancellationToken);
         return Ok(posts.Select(p => RemotePostResponses.ToResponse(p, stats.GetValueOrDefault(p.Id), boostStats.GetValueOrDefault(p.Id))).ToList());
     }
 
@@ -151,7 +153,8 @@ public sealed class ApiRemotePostsController(AppDbContext db, IAuthService authS
 
     /// <summary>
     /// Remote posts a viewer (or, with null, a signed-out visitor) may read: followed authors' posts, plus anyone's
-    /// public and unlisted posts unless <paramref name="followedOnly"/>. Blocked accounts and servers are left out.
+    /// public and unlisted posts unless <paramref name="followedOnly"/>. Blocked accounts and suspended servers (and
+    /// their subdomains) are left out.
     /// </summary>
     internal static IQueryable<RemotePost> VisibleTo(AppDbContext db, Guid? viewerId, bool followedOnly)
     {
@@ -165,7 +168,7 @@ public sealed class ApiRemotePostsController(AppDbContext db, IAuthService authS
             .Include(x => x.Media.OrderBy(m => m.Position))
             .Where(x => followed.Contains(x.RemoteActorId)
                 || (!followedOnly && x.Visibility != RemotePostVisibility.FollowersOnly))
-            .Where(x => !db.BlockedDomains.Any(b => b.Domain.ToLower() == x.RemoteActor!.Domain.ToLower()))
+            .Where(x => !db.BlockedDomains.Any(b => b.Severity == DomainBlockSeverity.Suspend && (x.RemoteActor!.Domain.ToLower() == b.Domain.ToLower() || x.RemoteActor!.Domain.ToLower().EndsWith("." + b.Domain.ToLower()))))
             .Where(x => !db.BlockedUsers.Any(b => b.RemoteActorId == x.RemoteActor!.Uri));
     }
 }

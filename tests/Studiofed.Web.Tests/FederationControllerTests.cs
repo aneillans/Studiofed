@@ -137,6 +137,48 @@ public sealed class FederationControllerTests
     }
 
     [Theory]
+    [InlineData("bad.example", true)]
+    [InlineData("sub.bad.example", true)]
+    [InlineData("notbad.example", false)]
+    public async Task Inboxes_RefuseActivitiesFromASuspendedServerAndItsSubdomains_With403(string host, bool refused)
+    {
+        var db = TestInbox.NewDb();
+        db.BlockedDomains.Add(new BlockedDomain { Domain = "bad.example", Severity = DomainBlockSeverity.Suspend });
+        db.BlockedDomains.Add(new BlockedDomain { Domain = "limited.example", Severity = DomainBlockSeverity.Silence });
+        await db.SaveChangesAsync();
+        var inbox = new FakeFederationInboxService();
+        var activity = $$"""{"id":"https://{{host}}/activities/1","type":"Follow","actor":"https://{{host}}/users/mod","object":"https://gallery.example/users/alice"}""";
+
+        foreach (var shared in new[] { false, true })
+        {
+            var controller = BuildController(federationInboxService: inbox, trust: TestInbox.Trust(db));
+            controller.HttpContext.Request.Body = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(activity));
+            controller.HttpContext.SignedBy($"https://{host}/users/mod");
+
+            var result = shared ? await controller.SharedInbox(CancellationToken.None) : await controller.Inbox("alice", CancellationToken.None);
+
+            Assert.Equal(refused, result is StatusCodeResult { StatusCode: 403 });
+        }
+
+        Assert.Equal(refused, inbox.Calls.Count == 0);
+    }
+
+    [Fact]
+    public async Task Inboxes_AcceptActivitiesFromALimitedServer()
+    {
+        var db = TestInbox.NewDb();
+        db.BlockedDomains.Add(new BlockedDomain { Domain = "limited.example", Severity = DomainBlockSeverity.Silence });
+        await db.SaveChangesAsync();
+        var inbox = new FakeFederationInboxService();
+        var controller = BuildController(federationInboxService: inbox, trust: TestInbox.Trust(db));
+        controller.HttpContext.Request.Body = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("""{"id":"https://limited.example/activities/1","type":"Follow","actor":"https://limited.example/users/mod","object":"https://gallery.example/users/alice"}"""));
+        controller.HttpContext.SignedBy("https://limited.example/users/mod");
+
+        Assert.IsType<AcceptedResult>(await controller.Inbox("alice", CancellationToken.None));
+        Assert.Single(inbox.Calls);
+    }
+
+    [Theory]
     [InlineData("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", true)]
     [InlineData("application/activity+json", false)]
     [InlineData("application/ld+json; profile=\"https://www.w3.org/ns/activitystreams\", text/html", false)]
@@ -186,7 +228,8 @@ public sealed class FederationControllerTests
         ILikes? likes = null,
         IAnnounceActivityRepository? announceRepository = null,
         int likeCount = 0,
-        int shareCount = 0)
+        int shareCount = 0,
+        InboxTrust? trust = null)
     {
         var options = Microsoft.Extensions.Options.Options.Create(federationOptions ?? new FederationOptions());
 
@@ -200,7 +243,7 @@ public sealed class FederationControllerTests
             likes ?? new FakeLikes { Count = likeCount },
             announceRepository ?? new FakeAnnounceRepository { Count = shareCount },
             new NoFollows(),
-            TestInbox.Trust(),
+            trust ?? TestInbox.Trust(),
             options);
 
         controller.ControllerContext = new ControllerContext

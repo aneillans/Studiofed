@@ -11,7 +11,6 @@ public sealed class OpsController(
     IOpsAuthService adminAuthService,
     IUserRepository userRepository,
     IFollowRequestRepository followRequestRepository,
-    IBlockedDomainRepository blockedDomainRepository,
     IBlockedUserRepository blockedUserRepository,
     IModerationRepository moderationRepository,
     IRelayService relayService,
@@ -214,35 +213,6 @@ public sealed class OpsController(
         }, cancellationToken);
 
         return Accepted(new { id, status = "undone" });
-    }
-
-    [HttpPost("moderation/blocked-domains")]
-    public async Task<IActionResult> BlockDomain([FromBody] BlockDomainRequest requestBody, CancellationToken cancellationToken)
-    {
-        if (!await adminAuthService.IsAuthorizedAsync(Request, cancellationToken))
-        {
-            return Unauthorized();
-        }
-
-        if (string.IsNullOrWhiteSpace(requestBody.Domain))
-        {
-            return ValidationProblem("domain is required.");
-        }
-
-        var row = await blockedDomainRepository.AddAsync(requestBody.Domain, requestBody.Reason, requestBody.Mode, cancellationToken);
-        return Ok(new { row.Id, row.Domain, row.Reason, row.Mode, row.CreatedUtc });
-    }
-
-    [HttpGet("moderation/blocked-domains")]
-    public async Task<IActionResult> ListBlockedDomains([FromQuery] int limit = 200, CancellationToken cancellationToken = default)
-    {
-        if (!await adminAuthService.IsAuthorizedAsync(Request, cancellationToken))
-        {
-            return Unauthorized();
-        }
-
-        var rows = await blockedDomainRepository.ListAsync(Math.Clamp(limit, 1, 500), cancellationToken);
-        return Ok(rows.Select(x => new { x.Id, x.Domain, x.Reason, x.Mode, x.CreatedUtc }));
     }
 
     [HttpPost("moderation/blocked-users")]
@@ -580,7 +550,6 @@ public sealed class OpsController(
 
 /// <summary>A new account. <see cref="Role"/> wins over the older <see cref="IsAdmin"/> flag when both are given.</summary>
 public sealed record CreateUserRequest(string Username, string DisplayName, string Summary, bool IsAdmin, bool AutoApproveFollows = true, string? Email = null, string? Password = null, UserRole? Role = null);
-public sealed record BlockDomainRequest(string Domain, string Reason, DomainBlockMode Mode = DomainBlockMode.BlockAll);
 public sealed record BlockUserRequest(string RemoteActorId, string Reason, bool ShadowSilence = false);
 public sealed record ModerationReportRequest(string ReporterUsername, string? TargetActorId, Guid? TargetPostId, string Reason);
 public sealed record RejectFollowRequest(string? Reason);

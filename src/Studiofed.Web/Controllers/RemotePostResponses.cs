@@ -7,7 +7,8 @@ namespace Studiofed.Web.Controllers;
 /// Remote posts in the same shape as local ones (see <see cref="ApiImagesController.ToResponse"/>), plus
 /// <c>remote</c>, <c>url</c>, <c>sensitive</c> and <c>contentWarning</c>. Image URLs point at the author's server.
 /// likeCount and boostCount only count likes and boosts from people here: other servers' aren't known. In the feed,
-/// a post there because someone boosted it has <c>boostedBy</c> (the booster) and <c>boostedUtc</c>.
+/// a post there because someone boosted it has <c>boostedBy</c> (the booster) and <c>boostedUtc</c>. A post from a
+/// server blocked with reject media has <c>mediaHidden</c> and no image URLs: the SPA links to <c>url</c> instead.
 /// </summary>
 internal static class RemotePostResponses
 {
@@ -15,6 +16,7 @@ internal static class RemotePostResponses
     {
         var actor = post.RemoteActor!;
         var cover = post.Cover;
+        var hidden = post.MediaHidden;
         return new
         {
             post.Id,
@@ -37,8 +39,9 @@ internal static class RemotePostResponses
             animated = cover?.Kind == RemoteMediaKind.Gif,
             mediaKind = cover?.Kind.ToString().ToLowerInvariant(),
             exif = (object?)null,
-            mediaUrl = cover?.Url,
+            mediaUrl = hidden ? null : cover?.Url,
             mediaCount = post.Media.Count,
+            mediaHidden = hidden,
             likeCount = likes.Count,
             likedByMe = likes.LikedByMe,
             boostCount = boosts.Count,
@@ -51,7 +54,7 @@ internal static class RemotePostResponses
             media = post.Ordered.Select(m => new
             {
                 m.Id,
-                m.Url,
+                Url = hidden ? null : m.Url,
                 m.Width,
                 m.Height,
                 m.BlurHash,

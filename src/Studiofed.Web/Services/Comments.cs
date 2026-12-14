@@ -387,7 +387,14 @@ public sealed class Comments(
 
         var blockedUsers = await db.BlockedUsers.Where(x => remote.Contains(x.RemoteActorId)).Select(x => x.RemoteActorId).ToListAsync(cancellationToken);
         var domains = remote.Select(InboundChecks.DomainOf).OfType<string>().Distinct().ToList();
-        var blockedDomains = await db.BlockedDomains.Where(x => domains.Contains(x.Domain.ToLower())).Select(x => x.Domain.ToLower()).ToListAsync(cancellationToken);
+        List<string> blockedDomains = [];
+        foreach (var domain in domains)
+        {
+            if (await DomainBlocks.IsSuspendedAsync(db, domain, cancellationToken))
+            {
+                blockedDomains.Add(domain);
+            }
+        }
 
         return comments
             .Where(x => x.RemoteActorId is null

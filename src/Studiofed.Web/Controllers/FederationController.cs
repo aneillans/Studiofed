@@ -459,6 +459,11 @@ public sealed class FederationController : ControllerBase
         }
 
         var root = document.RootElement;
+        if (await _inboxTrust.IsSuspendedAsync(root, cancellationToken))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden);
+        }
+
         var sender = await _inboxTrust.ClassifyAsync(HttpContext, root, cancellationToken);
         if (sender == InboxSender.Mismatch)
         {
@@ -529,6 +534,11 @@ public sealed class FederationController : ControllerBase
         }
 
         var root = document.RootElement;
+        if (await _inboxTrust.IsSuspendedAsync(root, cancellationToken))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden);
+        }
+
         var sender = await _inboxTrust.ClassifyAsync(HttpContext, root, cancellationToken);
         if (sender == InboxSender.Mismatch)
         {
