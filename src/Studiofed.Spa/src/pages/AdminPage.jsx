@@ -1369,6 +1369,8 @@ function BrandingForms() {
     landing: branding.landing,
     introHeadline: branding.introHeadline || '',
     introText: branding.introText || '',
+    contactUsername: branding.contactUsername || '',
+    contactEmail: branding.contactEmail || '',
   }));
   const [logo, setLogo] = useState(null);
   const [error, setError] = useState('');
@@ -1406,7 +1408,7 @@ function BrandingForms() {
 
   return (
     <>
-      <Section title="Name and home page" error={error}>
+      <Section title="Name, home page and contact" error={error}>
         {notice && <div className="auth-message">{notice}</div>}
         <form className="stack stack--sm" onSubmit={save}>
           <div className="field">
@@ -1436,6 +1438,19 @@ function BrandingForms() {
               </div>
             </>
           )}
+          <fieldset className="admin-fieldset">
+            <legend>Contact</legend>
+            <div className="field">
+              <label htmlFor="branding-contact-username">Contact username</label>
+              <input id="branding-contact-username" className="input" placeholder="username" autoComplete="off" value={form.contactUsername} onChange={set('contactUsername')} />
+              <span className="field-hint">An account on this server, shown on the about page as the server&apos;s admin.</span>
+            </div>
+            <div className="field">
+              <label htmlFor="branding-contact-email">Contact email</label>
+              <input id="branding-contact-email" className="input" type="email" maxLength={254} autoComplete="off" value={form.contactEmail} onChange={set('contactEmail')} />
+              <span className="field-hint">Shown publicly on the about page.</span>
+            </div>
+          </fieldset>
           <div>
             <button className="btn btn--primary" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save branding'}</button>
           </div>

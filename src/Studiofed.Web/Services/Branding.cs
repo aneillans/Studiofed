@@ -1,3 +1,4 @@
+using System.Net.Mail;
 using Microsoft.EntityFrameworkCore;
 using Studiofed.Web.Data;
 using Studiofed.Web.Models;
@@ -6,12 +7,29 @@ namespace Studiofed.Web.Services;
 
 /// <summary>
 /// How the server presents itself: its name, its logo (null for the built-in mark), and the home page's intro
-/// (<see cref="LandingModes"/>).
+/// (<see cref="LandingModes"/>), and, as Mastodon's about page shows them, who to contact: a local account's username
+/// and an email address.
 /// </summary>
-public sealed record BrandingView(string Name, string? LogoUrl, string Landing, string? IntroHeadline, string? IntroText);
+public sealed record BrandingView(
+    string Name,
+    string? LogoUrl,
+    string Landing,
+    string? IntroHeadline,
+    string? IntroText,
+    string? ContactUsername = null,
+    string? ContactEmail = null);
 
-/// <summary>An admin's edit. A blank name puts back the default; a blank headline or text is cleared.</summary>
-public sealed record BrandingEdit(string? Name, string? Landing, string? IntroHeadline, string? IntroText);
+/// <summary>
+/// An admin's edit. A blank name puts back the default; a blank headline, text or contact is cleared. The contact
+/// username must be a local account (a leading @ is fine).
+/// </summary>
+public sealed record BrandingEdit(
+    string? Name,
+    string? Landing,
+    string? IntroHeadline,
+    string? IntroText,
+    string? ContactUsername = null,
+    string? ContactEmail = null);
 
 public static class LandingModes
 {
@@ -32,6 +50,7 @@ public static class BrandingLimits
     public const int MaxNameLength = 50;
     public const int MaxHeadlineLength = 200;
     public const int MaxTextLength = 2_000;
+    public const int MaxEmailLength = 254;
 }
 
 /// <summary>
@@ -58,7 +77,9 @@ public sealed class Branding(AppDbContext db)
             logo is null ? null : LogoUrl(logo),
             LandingModes.IsKnown(landing) ? landing! : LandingModes.Default,
             Get(InstanceSettingKeys.BrandingIntroHeadline),
-            Get(InstanceSettingKeys.BrandingIntroText));
+            Get(InstanceSettingKeys.BrandingIntroText),
+            Get(InstanceSettingKeys.BrandingContactUsername),
+            Get(InstanceSettingKeys.BrandingContactEmail));
     }
 
     public async Task<string> NameAsync(CancellationToken cancellationToken = default) => (await GetAsync(cancellationToken)).Name;
@@ -85,6 +106,12 @@ public sealed class Branding(AppDbContext db)
             return $"The intro text can be at most {BrandingLimits.MaxTextLength} characters.";
         }
 
+        if (edit.ContactEmail?.Trim() is { Length: > 0 } email
+            && (email.Length > BrandingLimits.MaxEmailLength || !MailAddress.TryCreate(email, out var address) || address.Address != email))
+        {
+            return "The contact email isn't a valid address.";
+        }
+
         return edit.Landing == LandingModes.Custom && string.IsNullOrWhiteSpace(edit.IntroHeadline) && string.IsNullOrWhiteSpace(edit.IntroText)
             ? "A custom intro needs a headline or some text."
             : null;
@@ -98,10 +125,27 @@ public sealed class Branding(AppDbContext db)
             return (null, error);
         }
 
+        // Stored as the account spells it. Suspended and deleted accounts aren't found.
+        string? contact = null;
+        if (edit.ContactUsername?.Trim().TrimStart('@') is { Length: > 0 } wanted)
+        {
+            var lowered = wanted.ToLower();
+            contact = await db.LocalUsers.AsNoTracking()
+                .Where(x => x.Username.ToLower() == lowered)
+                .Select(x => x.Username)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (contact is null)
+            {
+                return (null, $"There's no account here called @{wanted}.");
+            }
+        }
+
         await SetAsync(InstanceSettingKeys.BrandingName, edit.Name, cancellationToken);
         await SetAsync(InstanceSettingKeys.BrandingLanding, edit.Landing, cancellationToken);
         await SetAsync(InstanceSettingKeys.BrandingIntroHeadline, edit.IntroHeadline, cancellationToken);
         await SetAsync(InstanceSettingKeys.BrandingIntroText, edit.IntroText, cancellationToken);
+        await SetAsync(InstanceSettingKeys.BrandingContactUsername, contact, cancellationToken);
+        await SetAsync(InstanceSettingKeys.BrandingContactEmail, edit.ContactEmail, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
         return (await GetAsync(cancellationToken), null);
     }

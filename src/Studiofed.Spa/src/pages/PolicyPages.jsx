@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { AccountCard } from '../components/AccountCard';
 import { useAuth } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
-import { fetchDomainBlocks, fetchPolicyPage, fetchRules } from '../api/policies';
+import { fetchContactAccount, fetchDomainBlocks, fetchPolicyPage, fetchRules } from '../api/policies';
 import '../styles/policy-pages.css';
+import '../styles/profile-page.css';
 
 function formatDay(value) {
   return new Date(value).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
@@ -43,6 +45,39 @@ function PolicyLayout({ title, current, children }) {
 
 const SEVERITY_LABELS = { suspend: 'Suspended', silence: 'Limited' };
 
+// Who runs the server and how to reach them, as on Mastodon's about page. Hidden until an admin sets either.
+function AboutContact() {
+  const { contactUsername, contactEmail } = useBranding();
+  const [account, setAccount] = useState(null);
+
+  useEffect(() => {
+    if (!contactUsername) return undefined;
+    let mounted = true;
+    fetchContactAccount(contactUsername).then(found => { if (mounted) setAccount(found); });
+    return () => { mounted = false; };
+  }, [contactUsername]);
+
+  // A card fetched for an earlier username isn't shown.
+  const admin = account?.username.toLowerCase() === contactUsername?.toLowerCase() ? account : null;
+  if (!admin && !contactEmail) return null;
+  return (
+    <section className="about-contact">
+      {admin && (
+        <div className="about-contact__item">
+          <h2>Administered by</h2>
+          <AccountCard account={admin} compact />
+        </div>
+      )}
+      {contactEmail && (
+        <div className="about-contact__item">
+          <h2>Contact</h2>
+          <a className="about-contact__email" href={`mailto:${contactEmail}`}>{contactEmail}</a>
+        </div>
+      )}
+    </section>
+  );
+}
+
 // What the server is (the admin's about text) and, if the admin shows them, the servers it blocks.
 export function AboutPage() {
   const [page, setPage] = useState(null);
@@ -65,6 +100,7 @@ export function AboutPage() {
 
   return (
     <PolicyLayout title={`About ${siteName}`} current="/about">
+      <AboutContact />
       {error && <div className="auth-error">{error}</div>}
       {page === null && !error && <p className="muted">Loading…</p>}
       {page && !page.html && <p className="muted">This server hasn&apos;t written about itself yet.</p>}

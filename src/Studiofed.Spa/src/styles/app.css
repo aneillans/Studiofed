@@ -256,6 +256,7 @@ h1, h2, h3, h4 {
 }
 
 .main {
+  position: relative;
   min-width: 0;
   height: 100vh;
   overflow-y: auto;

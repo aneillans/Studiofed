@@ -22,6 +22,16 @@ export async function fetchDomainBlocks(token) {
   }
 }
 
+// The admin's account as the about page shows it, or null when it isn't there (suspended, deleted or renamed).
+export async function fetchContactAccount(username) {
+  try {
+    const user = await get(`/users/${encodeURIComponent(username)}`);
+    return { ...user, kind: 'local', profileUrl: `/@${user.username}`, displayName: user.displayName || user.username };
+  } catch {
+    return null;
+  }
+}
+
 export const POLICY_PAGES = [
   { slug: 'about', title: 'About' },
   { slug: 'privacy-policy', title: 'Privacy Policy' },

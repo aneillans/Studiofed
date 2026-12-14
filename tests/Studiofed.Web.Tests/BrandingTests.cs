@@ -68,6 +68,66 @@ public sealed class BrandingTests
         => Assert.Equal(error, Branding.Validate(new BrandingEdit(new string('n', name), landing, new string('h', headline), new string('t', text))));
 
     [Fact]
+    public async Task Save_StoresTheContact_AsTheAccountSpellsIt_AndBlanksClearIt()
+    {
+        var db = NewDb();
+        db.LocalUsers.Add(new LocalUser { Username = "Andy" });
+        await db.SaveChangesAsync();
+        var branding = new Branding(db);
+
+        var (saved, error) = await branding.SaveAsync(new BrandingEdit("Fox Photos", LandingModes.Default, null, null, " @andy ", " admin@example.com "));
+
+        Assert.Null(error);
+        Assert.Equal(("Andy", "admin@example.com"), (saved!.ContactUsername, saved.ContactEmail));
+        Assert.Equal(saved, await new Branding(db).GetAsync());
+
+        (saved, error) = await branding.SaveAsync(new BrandingEdit("Fox Photos", LandingModes.Default, null, null, " ", ""));
+
+        Assert.Null(error);
+        Assert.Equal((null, null), (saved!.ContactUsername, saved.ContactEmail));
+        Assert.DoesNotContain(await db.InstanceSettings.Select(x => x.Key).ToListAsync(), k => k.StartsWith("branding.contact"));
+    }
+
+    [Theory]
+    [InlineData("nobody")]
+    [InlineData("suspended")]
+    [InlineData("deleted")]
+    public async Task Save_RefusesAContactWhoIsntAnActiveAccountHere_AndChangesNothing(string username)
+    {
+        var db = NewDb();
+        db.LocalUsers.AddRange(
+            new LocalUser { Username = "suspended", SuspendedUtc = DateTimeOffset.UtcNow },
+            new LocalUser { Username = "deleted", DeletedUtc = DateTimeOffset.UtcNow });
+        await db.SaveChangesAsync();
+
+        var (saved, error) = await new Branding(db).SaveAsync(new BrandingEdit("Fox Photos", LandingModes.Default, null, null, username, "admin@example.com"));
+
+        Assert.Null(saved);
+        Assert.Equal($"There's no account here called @{username}.", error);
+        Assert.Empty(await db.InstanceSettings.ToListAsync());
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("  ", null)]
+    [InlineData("admin@example.com", null)]
+    [InlineData(" admin@example.com ", null)]
+    [InlineData("admin", "The contact email isn't a valid address.")]
+    [InlineData("Admin <admin@example.com>", "The contact email isn't a valid address.")]
+    [InlineData("a@b.c, d@e.f", "The contact email isn't a valid address.")]
+    public void ContactEmail_IsValidated(string? email, string? error)
+        => Assert.Equal(error, Branding.Validate(new BrandingEdit("Fox Photos", LandingModes.Default, null, null, null, email)));
+
+    [Fact]
+    public void ContactEmail_CanBeAtMost254Characters()
+    {
+        string Email(int length) => new string('a', length - "@example.com".Length) + "@example.com";
+
+        Assert.Null(Branding.Validate(new BrandingEdit("Fox Photos", LandingModes.Default, null, null, null, Email(254))));
+        Assert.Equal("The contact email isn't a valid address.", Branding.Validate(new BrandingEdit("Fox Photos", LandingModes.Default, null, null, null, Email(255))));
+    }
+
+    [Fact]
     public async Task AnUnknownStoredLanding_ShowsTheDefault()
     {
         var db = NewDb();
@@ -99,6 +159,7 @@ public sealed class BrandingTests
         var ok = Assert.IsType<OkObjectResult>(await kit.Ops.Save(new BrandingEdit("Fox Photos", LandingModes.Default, null, null), default));
         Assert.Equal("Fox Photos", Assert.IsType<BrandingView>(ok.Value).Name);
         Assert.IsType<BadRequestObjectResult>(await kit.Ops.Save(new BrandingEdit("Fox Photos", "carousel", null, null), default));
+        Assert.IsType<BadRequestObjectResult>(await kit.Ops.Save(new BrandingEdit("Fox Photos", LandingModes.Default, null, null, "nobody"), default));
     }
 
     [Fact]
@@ -159,6 +220,19 @@ public sealed class BrandingTests
     }
 
     [Fact]
+    public async Task Get_IncludesTheContact()
+    {
+        var kit = new Kit();
+        kit.Db.LocalUsers.Add(new LocalUser { Username = "andy" });
+        await kit.Db.SaveChangesAsync();
+        await kit.Branding.SaveAsync(new BrandingEdit("Fox Photos", LandingModes.Default, null, null, "andy", "admin@example.com"));
+
+        var ok = Assert.IsType<OkObjectResult>(await kit.Public.Get(default));
+
+        Assert.Equal(new BrandingView("Fox Photos", null, LandingModes.Default, null, null, "andy", "admin@example.com"), ok.Value);
+    }
+
+    [Fact]
     public async Task Logo_ServesOnlyTheCurrentLogo_ForAYear()
     {
         var kit = new Kit();
@@ -190,7 +264,7 @@ public sealed class BrandingTests
     {
         public Kit(FakeImageProcessor? processor = null, bool authorized = true)
         {
-            Branding = new Branding(NewDb());
+            Branding = new Branding(Db);
             Ops = new OpsBrandingController(new FixedOps(authorized), Branding, Storage, NullLogger<OpsBrandingController>.Instance, processor ?? new FakeImageProcessor())
             {
                 ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
@@ -198,6 +272,7 @@ public sealed class BrandingTests
             Public = new BrandingController(Branding, Storage) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
         }
 
+        public AppDbContext Db { get; } = NewDb();
         public Branding Branding { get; }
         public InMemoryMediaStorage Storage { get; } = new();
         public OpsBrandingController Ops { get; }

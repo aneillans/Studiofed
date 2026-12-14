@@ -38,6 +38,12 @@ server {
     add_header Cache-Control "no-cache";
   }
 
+  # Written at container start (API address, version), so caches must not keep an old copy.
+  location = /env-config.js {
+    root /usr/share/nginx/html;
+    add_header Cache-Control "no-store";
+  }
+
   location /api/embed/head {
     internal;
     proxy_pass http://api;
