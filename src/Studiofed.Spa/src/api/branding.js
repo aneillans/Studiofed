@@ -1,6 +1,6 @@
 import { getAuthBase } from '../contexts/AuthContext';
 
-// { name, logoUrl, landing: 'default' | 'custom' | 'wall', introHeadline, introText }
+// { name, logoUrl, landing: 'default' | 'custom' | 'wall', introHeadline, introText, contactUsername, contactEmail }
 export async function fetchBranding() {
   const res = await fetch(`${getAuthBase()}/instance/branding`);
   if (!res.ok) throw new Error(`Request failed (${res.status})`);

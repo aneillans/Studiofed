@@ -28,6 +28,12 @@ public static class InstanceSettingKeys
     public const string BrandingIntroHeadline = "branding.intro-headline";
     public const string BrandingIntroText = "branding.intro-text";
 
+    /// <summary>The local account the about page names as the server's admin, as Mastodon's contact username.</summary>
+    public const string BrandingContactUsername = "branding.contact-username";
+
+    /// <summary>The address the about page gives for contacting the server, as Mastodon's contact email.</summary>
+    public const string BrandingContactEmail = "branding.contact-email";
+
     /// <summary>Who sees the list of blocked servers on the about page: one of <see cref="Services.DomainBlockVisibility"/>.</summary>
     public const string DomainBlocksShow = "domain-blocks.show";
 

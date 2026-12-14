@@ -14,7 +14,10 @@ public sealed class InstanceController(
     Branding? branding = null) : ControllerBase
 {
     // Container builds bake the release version into APP_VERSION; local runs fall back to a dev marker.
-    private string SoftwareVersion => configuration["APP_VERSION"] is { Length: > 0 } version ? version : "0.0.0-dev";
+    private string SoftwareVersion => SoftwareVersionFrom(configuration);
+
+    public static string SoftwareVersionFrom(IConfiguration configuration)
+        => configuration["APP_VERSION"] is { Length: > 0 } version ? version : "0.0.0-dev";
 
     /// <summary>The software and version this server runs, for the web app's footer.</summary>
     [HttpGet("/api/instance/version")]
@@ -22,6 +25,18 @@ public sealed class InstanceController(
     public IActionResult Version() => Ok(new { software = "studiofed", version = SoftwareVersion, source = SourceUrl });
 
     public const string SourceUrl = "https://github.com/aneillans/Studiofed";
+
+    /// <summary>The server as Mastodon's v2 instance entity, with its contact account and email (see <see cref="MastodonInstance"/>).</summary>
+    [HttpGet("/api/v2/instance")]
+    [AppScope(AppScopes.Read)]
+    public async Task<IActionResult> MastodonV2([FromServices] MastodonInstance instance, CancellationToken cancellationToken)
+        => Ok(await instance.V2Async(Request, cancellationToken));
+
+    /// <summary>The server as Mastodon's older v1 instance entity, which crawlers and apps still ask for.</summary>
+    [HttpGet("/api/v1/instance")]
+    [AppScope(AppScopes.Read)]
+    public async Task<IActionResult> MastodonV1([FromServices] MastodonInstance instance, CancellationToken cancellationToken)
+        => Ok(await instance.V1Async(Request, cancellationToken));
 
     [HttpGet("/.well-known/nodeinfo")]
     public IActionResult NodeInfoDiscovery()
