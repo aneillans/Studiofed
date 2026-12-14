@@ -451,6 +451,62 @@ function FollowRequests() {
 }
 
 // Server-wide domain blocks: one at a time, or a list imported in Mastodon's CSV format.
+// Who sees the blocked servers on the about page, and their reasons (Mastodon's "show domain blocks" settings).
+const VISIBILITIES = [
+  { value: 'disabled', label: 'Nobody' },
+  { value: 'users', label: 'Signed-in users' },
+  { value: 'all', label: 'Everyone' },
+];
+
+function DomainBlockVisibility() {
+  const ops = useOps();
+  const [form, setForm] = useState(null);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    ops('/moderation/domain-block-settings').then(setForm).catch(err => setError(err.message));
+  }, [ops]);
+
+  async function save(e) {
+    e.preventDefault();
+    setNotice('');
+    try {
+      setForm(await ops('/moderation/domain-block-settings', { method: 'PUT', body: form }));
+      setError('');
+      setNotice('Saved.');
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  return (
+    <Section title="Blocked servers on the about page" error={error}>
+      {notice && <div className="auth-message">{notice}</div>}
+      {!form ? <p className="admin-empty">Loading…</p> : (
+        <form className="admin-form" onSubmit={save}>
+          <div className="field">
+            <label htmlFor="blocks-show">Show the list to</label>
+            <select id="blocks-show" className="input" value={form.show} onChange={e => setForm(f => ({ ...f, show: e.target.value }))}>
+              {VISIBILITIES.map(v => <option key={v.value} value={v.value}>{v.label}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="blocks-rationale">Show public comments to</label>
+            <select id="blocks-rationale" className="input" value={form.showRationale} onChange={e => setForm(f => ({ ...f, showRationale: e.target.value }))}>
+              {VISIBILITIES.map(v => <option key={v.value} value={v.value}>{v.label}</option>)}
+            </select>
+          </div>
+          <button className="btn btn--primary" type="submit">Save</button>
+          <p className="field-hint admin-form__wide">
+            Suspended and limited servers are listed at <a href="/about" target="_blank" rel="noopener">/about</a>; private notes never are.
+          </p>
+        </form>
+      )}
+    </Section>
+  );
+}
+
 function DomainBlocksAdmin() {
   const ops = useOps();
   const [search, setSearch] = useState('');
@@ -643,6 +699,7 @@ function Moderation() {
       </Section>
 
       {/* Domain blocks are federation policy, which only admins manage. */}
+      {me?.isAdmin && <DomainBlockVisibility />}
       {me?.isAdmin && <DomainBlocksAdmin />}
 
       <Section title="Blocked remote users" error={users.error}>
@@ -1288,68 +1345,11 @@ function PolicyPageEditor({ slug, title }) {
   );
 }
 
-// Who sees the blocked servers on the about page, and their reasons (Mastodon's "show domain blocks" settings).
-const VISIBILITIES = [
-  { value: 'disabled', label: 'Nobody' },
-  { value: 'users', label: 'Signed-in users' },
-  { value: 'all', label: 'Everyone' },
-];
-
-function DomainBlockVisibility() {
-  const ops = useOps();
-  const [form, setForm] = useState(null);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-
-  useEffect(() => {
-    ops('/moderation/domain-block-settings').then(setForm).catch(err => setError(err.message));
-  }, [ops]);
-
-  async function save(e) {
-    e.preventDefault();
-    setNotice('');
-    try {
-      setForm(await ops('/moderation/domain-block-settings', { method: 'PUT', body: form }));
-      setError('');
-      setNotice('Saved.');
-    } catch (err) {
-      setError(err.message);
-    }
-  }
-
-  return (
-    <Section title="Blocked servers on the about page" error={error}>
-      {notice && <div className="auth-message">{notice}</div>}
-      {!form ? <p className="admin-empty">Loading…</p> : (
-        <form className="admin-form" onSubmit={save}>
-          <div className="field">
-            <label htmlFor="blocks-show">Show the list to</label>
-            <select id="blocks-show" className="input" value={form.show} onChange={e => setForm(f => ({ ...f, show: e.target.value }))}>
-              {VISIBILITIES.map(v => <option key={v.value} value={v.value}>{v.label}</option>)}
-            </select>
-          </div>
-          <div className="field">
-            <label htmlFor="blocks-rationale">Show public comments to</label>
-            <select id="blocks-rationale" className="input" value={form.showRationale} onChange={e => setForm(f => ({ ...f, showRationale: e.target.value }))}>
-              {VISIBILITIES.map(v => <option key={v.value} value={v.value}>{v.label}</option>)}
-            </select>
-          </div>
-          <button className="btn btn--primary" type="submit">Save</button>
-          <p className="field-hint admin-form__wide">
-            Suspended and limited servers are listed at <a href="/about" target="_blank" rel="noopener">/about</a>; private notes never are.
-          </p>
-        </form>
-      )}
-    </Section>
-  );
-}
-
 function PoliciesAdmin() {
   return (
     <>
       <RulesEditor />
       {POLICY_PAGES.map(p => <PolicyPageEditor key={p.slug} slug={p.slug} title={p.title} />)}
-      <DomainBlockVisibility />
     </>
   );
 }
