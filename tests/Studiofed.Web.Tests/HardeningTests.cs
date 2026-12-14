@@ -219,15 +219,78 @@ public sealed class HardeningTests
     }
 
     [Theory]
-    [InlineData("image/heic")]
-    [InlineData("image/tiff")]
+    [InlineData("image/jxl")]
+    [InlineData("image/svg+xml")]
+    [InlineData("application/octet-stream")]
     public async Task Upload_RefusesImagesBrowsersCantShow(string format)
     {
         var posting = new RecordingPosting();
         var controller = ImagesController(posting, new FakeImageProcessor { ContentType = format });
 
-        Assert.IsType<ObjectResult>(await controller.Upload("caption", File("p.png"), null, null, null, null, null, null, null, null, null, null, null, CancellationToken.None));
+        var result = await controller.Upload("caption", File("p.png"), null, null, null, null, null, null, null, null, null, null, null, CancellationToken.None);
+
+        Assert.Contains("isn't a JPEG", Assert.IsType<ValidationProblemDetails>(Assert.IsType<ObjectResult>(result).Value).Detail);
         Assert.Equal(0, posting.Calls);
+    }
+
+    [Theory]
+    [InlineData("image/heic")]
+    [InlineData("image/tiff")]
+    public async Task Upload_ConvertsHeicAndTiff_ToJpeg(string format)
+    {
+        var posting = new RecordingPosting();
+        var controller = ImagesController(posting, new FakeImageProcessor { ContentType = format, Converted = "jpeg"u8.ToArray() });
+
+        Assert.IsType<CreatedAtActionResult>(await controller.Upload("caption", File("IMG_0001.HEIC"), null, null, null, null, null, null, null, null, null, null, null, CancellationToken.None));
+
+        var media = Assert.Single(posting.Media);
+        Assert.Equal("image/jpeg", media.ContentType);
+        Assert.Equal("image/jpeg", media.File.ContentType);
+        Assert.Equal("IMG_0001.jpg", media.File.FileName);
+        using var stored = new MemoryStream();
+        await media.File.CopyToAsync(stored);
+        Assert.Equal("jpeg"u8.ToArray(), stored.ToArray());
+    }
+
+    [Fact]
+    public async Task Upload_RefusesAHeicThatCantBeConverted()
+    {
+        var posting = new RecordingPosting();
+        var controller = ImagesController(posting, new FakeImageProcessor { ContentType = "image/heic", Converted = null });
+
+        var result = await controller.Upload("caption", File("p.heic"), null, null, null, null, null, null, null, null, null, null, null, CancellationToken.None);
+
+        Assert.Contains("couldn't be converted", Assert.IsType<ValidationProblemDetails>(Assert.IsType<ObjectResult>(result).Value).Detail);
+        Assert.Equal(0, posting.Calls);
+    }
+
+    [Fact]
+    public async Task Upload_ChecksTheSizeLimit_AgainstTheConvertedJpeg()
+    {
+        // The HEIC is within the 100 byte limit; the JPEG made from it isn't.
+        var posting = new RecordingPosting();
+        var controller = ImagesController(posting, new FakeImageProcessor { ContentType = "image/heic", Converted = new byte[101] });
+
+        var result = await controller.Upload("caption", File("p.heic"), null, null, null, null, null, null, null, null, null, null, null, CancellationToken.None);
+
+        Assert.Contains("once converted to JPEG", Assert.IsType<ValidationProblemDetails>(Assert.IsType<ObjectResult>(result).Value).Detail);
+        Assert.Equal(0, posting.Calls);
+    }
+
+    [Fact]
+    public async Task Upload_ConvertsARealHeic_WithLibvips()
+    {
+        var posting = new RecordingPosting();
+        var heic = HeicSample.Bytes;
+        var controller = ImagesController(posting, new VipsImageProcessor(NullLogger<VipsImageProcessor>.Instance), maxFileBytes: 1_000_000);
+        var file = new FormFile(new MemoryStream(heic), 0, heic.Length, "file", "IMG_0001.HEIC") { Headers = new HeaderDictionary(), ContentType = "image/heic" };
+
+        Assert.IsType<CreatedAtActionResult>(await controller.Upload("caption", file, null, null, null, null, null, null, null, null, null, null, null, CancellationToken.None));
+
+        var media = Assert.Single(posting.Media);
+        Assert.Equal("image/jpeg", media.ContentType);
+        await using var stored = media.File.OpenReadStream();
+        Assert.Equal("image/jpeg", new VipsImageProcessor(NullLogger<VipsImageProcessor>.Instance).DetectContentType(stored));
     }
 
     [Fact]
@@ -434,9 +497,9 @@ public sealed class HardeningTests
         return context;
     }
 
-    private static ApiImagesController ImagesController(RecordingPosting posting, IImageProcessor processor)
+    private static ApiImagesController ImagesController(RecordingPosting posting, IImageProcessor processor, long maxFileBytes = 100)
         => new(null!, posting, null!, null!, new FixedViewer(new AuthUser(Guid.NewGuid(), "alice", null, UserRole.User, null)), new NoFollows(),
-            Microsoft.Extensions.Options.Options.Create(new PostOptions { MaxImagesPerPost = 3, MaxFileBytes = 100 }), null!, processor)
+            Microsoft.Extensions.Options.Options.Create(new PostOptions { MaxImagesPerPost = 3, MaxFileBytes = maxFileBytes }), null!, processor)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };

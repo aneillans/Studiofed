@@ -24,7 +24,12 @@ services:
     command: valkey-server --save "" --appendonly no --loglevel warning
 
   tests:
-    image: mcr.microsoft.com/dotnet/sdk:11.0
+    # The SDK with the libvips production uses (the test stage of the API Dockerfile).
+    build:
+      context: .
+      dockerfile: src/Studiofed.Web/Dockerfile
+      target: test
+    image: studiofed-api-tests:local
     working_dir: /workspace
     volumes:
       - ./:/workspace
@@ -51,4 +56,4 @@ services:
       valkey:
         condition: service_started
     command: >
-      bash -lc "dotnet test tests/Studiofed.Web.Tests/Studiofed.Web.Tests.csproj --configuration Release"
+      sh -c "dotnet test tests/Studiofed.Web.Tests/Studiofed.Web.Tests.csproj --configuration Release"

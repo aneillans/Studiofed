@@ -8,6 +8,8 @@ public sealed class VipsImageProcessor : IImageProcessor
     // libvips' coordinate limit: passing it as the height bound lets the width alone set the scale.
     private const int Unbounded = 10_000_000;
     private const int WebpQuality = 82;
+    // A converted upload becomes the stored original, so it stays close to the source.
+    private const int JpegQuality = 90;
 
     private readonly ILogger<VipsImageProcessor> _logger;
 
@@ -65,6 +67,29 @@ public sealed class VipsImageProcessor : IImageProcessor
         catch (Exception ex) when (ex is VipsException or TypeInitializationException or DllNotFoundException)
         {
             _logger.LogInformation(ex, "Upload isn't a decodable image");
+            return null;
+        }
+    }
+
+    public byte[]? ConvertToJpeg(byte[] image)
+    {
+        try
+        {
+            using var loaded = Image.NewFromBuffer(image);
+            using var upright = loaded.Autorot();
+            // CMYK goes through its own profile (or libvips' default) to sRGB, which replaces the profile. 16-bit and
+            // float images drop to 8 bits in their own colour space, so an embedded profile (Display P3 …) still applies.
+            using var colour = upright.Interpretation == Enums.Interpretation.Cmyk
+                ? upright.IccTransform("srgb", embedded: true)
+                : upright.Format == Enums.BandFormat.Uchar
+                    ? upright.Copy()
+                    : upright.Colourspace(upright.Interpretation is Enums.Interpretation.Grey16 or Enums.Interpretation.Bw ? Enums.Interpretation.Bw : Enums.Interpretation.Srgb);
+            using var flat = colour.HasAlpha() ? colour.Flatten(background: [255, 255, 255]) : colour.Copy();
+            return flat.JpegsaveBuffer(q: JpegQuality);
+        }
+        catch (Exception ex) when (ex is VipsException or TypeInitializationException or DllNotFoundException)
+        {
+            _logger.LogWarning(ex, "Could not convert an image to JPEG");
             return null;
         }
     }
