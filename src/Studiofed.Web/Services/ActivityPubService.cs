@@ -412,7 +412,7 @@ public sealed class ActivityPubService : IActivityPubService
             attributedTo = actorUrl,
             to,
             cc,
-            content = ActivityPubText.ToHtml(post.Caption, tag => BuildAbsoluteUrl(request, $"/explore?tag={Uri.EscapeDataString(tag)}")),
+            content = ActivityPubText.PostHtml(post.Caption, post.Tags, tag => BuildAbsoluteUrl(request, $"/explore?tag={Uri.EscapeDataString(tag)}")),
             // Mastodon and Pixelfed show summary as a content warning over the post, and blur its images when
             // sensitive is true.
             summary = post.ContentWarning,
