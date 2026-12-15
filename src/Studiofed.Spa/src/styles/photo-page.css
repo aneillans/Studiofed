@@ -1,3 +1,18 @@
+/* Photo page: the caption beside the image, and its posted date (full date and time on hover). */
+
+.photo-caption {
+  line-height: 1.6;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.photo-subline {
+  align-self: flex-start;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  cursor: help;
+}
+
 /* Photo page: the owner's "appreciated by" list, opened from the appreciation count. */
 
 .photo-likes__toggle {

@@ -22,7 +22,8 @@ function fittingWidth(shown, max) {
 // With a blurHash, its blurred picture shows behind the image until the image has loaded.
 // An animated image shows its first frame (the ordinary renditions) until `playing`, then its moving copy, which
 // only comes in two widths (ANIMATED_WIDTHS). With `video` (a GIF another server sent as an MP4) it's a LoopingVideo.
-export function MediaImage({ url, alt, restricted = false, token = '', loading, sizes = '100vw', width = 960, blurHash, playing = false, video = false }) {
+// `title` is the hover tooltip, usually the alt text; leave it out where the alt text should stay unseen.
+export function MediaImage({ url, alt, title, restricted = false, token = '', loading, sizes = '100vw', width = 960, blurHash, playing = false, video = false }) {
   const [blobUrl, setBlobUrl] = useState('');
   // The blob on screen stays until its replacement (the moving copy, say) has arrived, then is released.
   const shownBlob = useRef('');
@@ -67,20 +68,20 @@ export function MediaImage({ url, alt, restricted = false, token = '', loading, 
   }, []);
 
   if (!url) return null;
-  if (video) return <LoopingVideo url={url} alt={alt} playing={playing} blurHash={blurHash} lazy={lazy} />;
+  if (video) return <LoopingVideo url={url} alt={alt} title={title} playing={playing} blurHash={blurHash} lazy={lazy} />;
   const placeholder = loadedUrl === url ? null : blurHashUrl(blurHash);
   const style = placeholder ? { backgroundImage: `url(${placeholder})`, backgroundSize: '100% 100%' } : undefined;
   const onLoad = () => setLoadedUrl(url);
   if (!restricted && lazy && !near) return <img ref={setElement} src={placeholder || BLANK} alt="" aria-hidden="true" />;
   if (!restricted) {
     // Remote images: no srcset (there's one size), and no referrer sent to the other server.
-    if (isExternalUrl(url)) return <img src={url} alt={alt} loading={loading} decoding="async" referrerPolicy="no-referrer" style={style} onLoad={onLoad} />;
+    if (isExternalUrl(url)) return <img src={url} alt={alt} title={title} loading={loading} decoding="async" referrerPolicy="no-referrer" style={style} onLoad={onLoad} />;
     if (playing) {
       const moving = Math.min(width, ANIMATED_WIDTHS[ANIMATED_WIDTHS.length - 1]);
-      return <img src={animatedUrlAt(url, moving)} srcSet={animatedSrcSet(url)} sizes={sizes} alt={alt} decoding="async" style={style} onLoad={onLoad} />;
+      return <img src={animatedUrlAt(url, moving)} srcSet={animatedSrcSet(url)} sizes={sizes} alt={alt} title={title} decoding="async" style={style} onLoad={onLoad} />;
     }
-    return <img src={mediaUrlAt(url, width)} srcSet={mediaSrcSet(url)} sizes={sizes} alt={alt} loading={loading} decoding="async" style={style} onLoad={onLoad} />;
+    return <img src={mediaUrlAt(url, width)} srcSet={mediaSrcSet(url)} sizes={sizes} alt={alt} title={title} loading={loading} decoding="async" style={style} onLoad={onLoad} />;
   }
-  if (blobUrl) return <img src={blobUrl} alt={alt} decoding="async" style={style} onLoad={onLoad} />;
+  if (blobUrl) return <img src={blobUrl} alt={alt} title={title} decoding="async" style={style} onLoad={onLoad} />;
   return <img ref={setElement} src={placeholder || BLANK} alt="" aria-hidden="true" />;
 }

@@ -824,6 +824,8 @@ img.avatar { object-fit: cover; }
 .feed-card__caption {
   padding: 6px 16px 0;
   line-height: 1.5;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .feed-card__caption .name {
