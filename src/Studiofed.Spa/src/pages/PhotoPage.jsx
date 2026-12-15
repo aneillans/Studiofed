@@ -188,12 +188,12 @@ export function PhotoPage({ remote = false }) {
     }
   }
 
-  const postedAgo = post?.createdUtc
-    ? (() => {
-        const d = new Date(post.createdUtc);
-        return d.toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric' });
-      })()
-    : '';
+  // The date shown, with the full date and time (in the reader's own locale and zone) on hover.
+  const posted = post?.createdUtc ? new Date(post.createdUtc) : null;
+  const postedDate = posted?.toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric' }) ?? '';
+  const postedDetail = posted?.toLocaleString(undefined, {
+    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
+  }) ?? '';
 
   return (
     <main>
@@ -232,6 +232,7 @@ export function PhotoPage({ remote = false }) {
                     url={image.url}
                     blurHash={image.blurHash}
                     alt={image.altText || post.caption || 'Image'}
+                    title={sensitivity.hideText ? undefined : image.altText || undefined}
                     restricted={restricted}
                     token={token}
                     sizes={photoSizes(image)}
@@ -310,6 +311,7 @@ export function PhotoPage({ remote = false }) {
 
           {/* Right — meta */}
           <div className="photo-meta stack stack--md">
+            <h1 className="sr-only">Post by {post.displayName || post.username}</h1>
             {/* Author */}
             <div className="spread">
               <Link className="row author-link" to={`/@${post.username}`}>
@@ -380,21 +382,18 @@ export function PhotoPage({ remote = false }) {
                   <WarningNotice warning={sensitivity.warning} onReveal={sensitivity.reveal} />
                 )}
 
-                {/* Caption as title */}
+                {/* The caption, with its line breaks. The alt text belongs to the image (alt and hover title). */}
                 {post.caption && !sensitivity.hideText && (
                   <div className="stack stack--sm">
                     <WarningLabel warning={sensitivity.warning} />
-                    <h1 className="photo-title"><LinkedText text={post.caption} /></h1>
-                    {postedAgo && (
-                      <span className="photo-subline muted">
-                        {postedAgo}
-                      </span>
-                    )}
+                    <p className="photo-caption"><LinkedText text={post.caption} /></p>
                   </div>
                 )}
 
-                {image?.altText && !sensitivity.hideText && (
-                  <p className="photo-caption">{image.altText}</p>
+                {posted && (
+                  <time className="photo-subline muted" dateTime={post.createdUtc} title={postedDetail}>
+                    {postedDate}
+                  </time>
                 )}
 
                 {post.remote && post.url && (
@@ -615,21 +614,6 @@ export function PhotoPage({ remote = false }) {
         .photo-nav--prev { left: 12px; }
         .photo-nav--next { right: 12px; }
         .photo-meta { min-width: 0; }
-        .photo-title {
-          font-family: var(--font-display);
-          font-size: 38px;
-          font-weight: 600;
-          letter-spacing: -0.02em;
-          line-height: 1.05;
-        }
-        .photo-subline {
-          display: flex;
-          align-items: center;
-          gap: 6px;
-          font-family: var(--font-mono);
-          font-size: 13px;
-        }
-        .photo-caption { line-height: 1.6; max-width: 52ch; }
         .photo-likes {
           font-family: var(--font-mono);
           font-size: 13px;
@@ -640,7 +624,6 @@ export function PhotoPage({ remote = false }) {
         @media (max-width: 900px) {
           .photo-view { grid-template-columns: 1fr; gap: 20px; }
           .photo-stage { position: static; top: auto; }
-          .photo-title { font-size: 32px; }
         }
         @media (max-width: 699px) {
           .photo-view { padding: 16px; }
