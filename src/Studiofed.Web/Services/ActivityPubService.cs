@@ -398,6 +398,10 @@ public sealed class ActivityPubService : IActivityPubService
         // new licence sent in an Update makes other servers fetch the image again.
         var watermark = Watermarks.For(post, post.Owner, _urls.HandleDomain(request));
         var largest = MediaRenditionService.Widths[^1];
+        // The Note carries its own audience, as the activities around it do. Mastodon falls back to the activity's,
+        // but Iceshrimp (and Misskey forks) read only the Note's, and without one took every post as a direct
+        // message to nobody, kept out of every timeline. It also matters when the Note is fetched on its own.
+        var (to, cc) = BuildAddressing($"{actorUrl}/followers", post.Visibility);
 
         return new
         {
@@ -406,6 +410,8 @@ public sealed class ActivityPubService : IActivityPubService
             // and a link instead of the caption.
             type = "Note",
             attributedTo = actorUrl,
+            to,
+            cc,
             content = ActivityPubText.ToHtml(post.Caption, tag => BuildAbsoluteUrl(request, $"/explore?tag={Uri.EscapeDataString(tag)}")),
             // Mastodon and Pixelfed show summary as a content warning over the post, and blur its images when
             // sensitive is true.

@@ -10,10 +10,9 @@ import { fakeServer, json, noContent, post, route } from './fake-server.mjs';
 
 const client = (server, options = {}) => new Studiofed({ server: 'https://photos.example', accessToken: 'sfa_token', fetch: server.fetch, ...options });
 
-test('posts.create uploads every image with its alt text and options, then fetches the post', async () => {
+test('posts.create uploads every image with its alt text and options, and answers the post it gets back', async () => {
   const server = fakeServer([
-    route('POST', '/api/images', () => json({ id: 'p1' }, 201)),
-    route('GET', '/api/images/p1', () => json(post('p1'))),
+    route('POST', '/api/images', () => json(post('p1'), 201)),
   ]);
 
   const created = await client(server).posts.create({
@@ -40,6 +39,31 @@ test('posts.create uploads every image with its alt text and options, then fetch
   assert.equal(form.get('contentWarning'), 'Bright');
   assert.equal(form.get('license'), 'cc-by-nc');
   assert.equal(form.has('sensitive'), false);
+});
+
+// Regression: reading the post back needs the read scope, so a token with only write:posts failed after posting.
+test('posts.create makes one request when the server answers the post', async () => {
+  const server = fakeServer([
+    route('POST', '/api/images', () => json(post('p1'), 201)),
+    route('GET', '/api/images/p1', () => json({ error: 'insufficient_scope', scope: 'read' }, 403)),
+  ]);
+
+  const created = await client(server).posts.create({ images: [{ data: new Uint8Array([1]), filename: 'a.jpg' }] });
+
+  assert.equal(created.id, 'p1');
+  assert.equal(server.requests.length, 1);
+});
+
+test('posts.create reads the post back from an older server that answers only its id', async () => {
+  const server = fakeServer([
+    route('POST', '/api/images', () => json({ id: 'p1' }, 201)),
+    route('GET', '/api/images/p1', () => json(post('p1'))),
+  ]);
+
+  const created = await client(server).posts.create({ images: [{ data: new Uint8Array([1]), filename: 'a.jpg' }] });
+
+  assert.equal(created.caption, 'A caption');
+  assert.deepEqual(server.requests.map(r => r.method), ['POST', 'GET']);
 });
 
 test('posts.create needs an image', async () => {

@@ -302,6 +302,7 @@ public sealed class AppAuthorizationsTests
     [InlineData(typeof(ApiImagesController), nameof(ApiImagesController.List), "GET", AppScopes.Read)]
     [InlineData(typeof(ApiImagesController), nameof(ApiImagesController.Upload), "POST", AppScopes.WritePosts)]
     [InlineData(typeof(ApiImagesController), nameof(ApiImagesController.Limits), "GET", "read write:posts")]
+    [InlineData(typeof(ApiImagesController), nameof(ApiImagesController.GetById), "GET", "read write:posts")]
     [InlineData(typeof(ApiImagesController), nameof(ApiImagesController.Update), "PATCH", AppScopes.WritePosts)]
     [InlineData(typeof(ApiImagesController), nameof(ApiImagesController.Like), "POST", AppScopes.WriteLikes)]
     [InlineData(typeof(ApiImagesController), nameof(ApiImagesController.Boost), "POST", AppScopes.WriteBoosts)]
@@ -348,6 +349,59 @@ public sealed class AppAuthorizationsTests
         Assert.Contains("scope=\"read\"", neither.Headers.WWWAuthenticate.ToString());
         Assert.False((await RunFilterAsync(filter, typeof(OpsController), nameof(OpsController.CreateUser), "POST", poster)).Ran);
         Assert.NotNull((await h.Db.AppTokens.AsNoTracking().SingleAsync(x => x.Name == "reader")).LastUsedUtc);
+    }
+
+    // Regression: PostyFox's token (write:posts, no read) got insufficient_scope reading back the post it had just made.
+    [Fact]
+    public async Task GetById_APosterWithoutRead_SeesItsOwnPostsOnly()
+    {
+        var h = new Harness();
+        var bob = InteractionKit.AddUser(h.Db, "bob");
+        var own = InteractionKit.AddPost(h.Db, h.User);
+        var others = InteractionKit.AddPost(h.Db, bob);
+        var (_, poster) = await h.Apps.CreatePersonalAsync(h.User.Id, "poster", ["write:posts"]);
+        var (_, reader) = await h.Apps.CreatePersonalAsync(h.User.Id, "reader", ["read"]);
+
+        Assert.IsType<OkObjectResult>(await GetByIdAsync(h, poster, own.Id));
+        var refused = Assert.IsType<ObjectResult>(await GetByIdAsync(h, poster, others.Id));
+        Assert.Equal(403, refused.StatusCode);
+        Assert.Equal("{\"error\":\"insufficient_scope\",\"scope\":\"read\"}", JsonSerializer.Serialize(refused.Value));
+        Assert.IsType<OkObjectResult>(await GetByIdAsync(h, reader, others.Id));
+        // A signed-in session isn't held to scopes.
+        Assert.IsType<OkObjectResult>(await GetByIdAsync(h, null, others.Id));
+    }
+
+    // Runs the scope filter, then the action on the same request, as MVC does.
+    private static async Task<IActionResult?> GetByIdAsync(Harness h, string? token, Guid id)
+    {
+        var controller = new ApiImagesController(
+            new PostgresImageRepository(h.Db),
+            new InteractionKit.NoPosting(),
+            TestLikes.For(h.Db),
+            new PostgresAnnounceActivityRepository(h.Db),
+            token is null ? new InteractionKit.Viewers(h.User) : h.Auth,
+            InteractionKit.FollowsFor(h.Db),
+            Microsoft.Extensions.Options.Options.Create(new PostOptions()),
+            TestBoosts.For(h.Db))
+        {
+            ControllerContext = InteractionKit.Context()
+        };
+        var http = controller.HttpContext;
+        http.Request.Method = "GET";
+        if (token is not null)
+        {
+            http.Request.Headers.Authorization = $"Bearer {token}";
+        }
+
+        var actionContext = new ActionContext(http, new RouteData(), Descriptor(typeof(ApiImagesController), nameof(ApiImagesController.GetById)));
+        var context = new ActionExecutingContext(actionContext, [], new Dictionary<string, object?>(), controller);
+        IActionResult? result = null;
+        await new AppScopeFilter(h.Apps).OnActionExecutionAsync(context, async () =>
+        {
+            result = await controller.GetById(id, CancellationToken.None);
+            return new ActionExecutedContext(actionContext, [], controller);
+        });
+        return context.Result ?? result;
     }
 
     [Fact]

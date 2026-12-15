@@ -498,8 +498,8 @@ public sealed class HardeningTests
     }
 
     private static ApiImagesController ImagesController(RecordingPosting posting, IImageProcessor processor, long maxFileBytes = 100)
-        => new(null!, posting, null!, null!, new FixedViewer(new AuthUser(Guid.NewGuid(), "alice", null, UserRole.User, null)), new NoFollows(),
-            Microsoft.Extensions.Options.Options.Create(new PostOptions { MaxImagesPerPost = 3, MaxFileBytes = maxFileBytes }), null!, processor)
+        => new(null!, posting, new FakeLikes(), null!, new FixedViewer(new AuthUser(Guid.NewGuid(), "alice", null, UserRole.User, null)), new NoFollows(),
+            Microsoft.Extensions.Options.Options.Create(new PostOptions { MaxImagesPerPost = 3, MaxFileBytes = maxFileBytes }), new NoBoosts(), processor)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
