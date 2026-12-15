@@ -66,7 +66,12 @@ public sealed class ApiImagesController : ControllerBase
         PostLimits.MaxAltTextLength
     });
 
+    /// <summary>
+    /// One post. An app that may post but not read can still read back its user's own posts, as clients do after
+    /// posting; anyone else's needs the read scope.
+    /// </summary>
     [HttpGet("{id:guid}")]
+    [AppScope(AppScopes.Read, AppScopes.WritePosts)]
     public async Task<IActionResult> GetById(Guid id, CancellationToken cancellationToken)
     {
         var post = await _imageRepository.FindAsync(id, cancellationToken);
@@ -76,6 +81,11 @@ public sealed class ApiImagesController : ControllerBase
         }
 
         var viewer = await GetViewerAsync(cancellationToken);
+        if (!AppScopeFilter.Grants(HttpContext, AppScopes.Read) && post.OwnerId != viewer?.Id)
+        {
+            return AppScopeFilter.InsufficientScope(HttpContext, AppScopes.Read);
+        }
+
         if (!post.Visibility.IsLinkReadable()
             && !post.Visibility.CanOpen(await _follows.AudienceAsync(post.OwnerId, viewer?.Id, cancellationToken)))
         {
@@ -89,6 +99,7 @@ public sealed class ApiImagesController : ControllerBase
     /// Creates a post from one or more images. Send them as repeated <c>files</c> parts in display order (the first
     /// is the cover), with an <c>altTexts</c> part for each, in the same order. A single <c>file</c> with
     /// <c>altText</c> also works. Width, height and blurHash only apply to a single image.
+    /// Answers 201 with the post, as GET /api/images/{id} gives it.
     /// </summary>
     [HttpPost]
     [RequestSizeLimit(PostOptions.MaxRequestBytes)]
@@ -235,7 +246,8 @@ public sealed class ApiImagesController : ControllerBase
             // Left out, the licence is the author's default.
             parsedLicense,
             cancellationToken);
-        return CreatedAtAction(nameof(GetById), new { id = post.Id }, new { post.Id });
+        // The post as GET answers it, so a client needs no second request (nor the read scope) to show what it made.
+        return CreatedAtAction(nameof(GetById), new { id = post.Id }, await ToResponseAsync(post, authUser, cancellationToken));
     }
 
     // The JPEG stands in for the upload, under the same name with a .jpg extension. Null when it can't be decoded.

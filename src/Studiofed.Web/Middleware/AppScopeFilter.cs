@@ -37,6 +37,23 @@ public sealed class AppScopeAttribute(string scope, params string[] alternatives
 /// </summary>
 public sealed class AppScopeFilter(AppAuthorizations apps) : IAsyncActionFilter
 {
+    // The scopes the request's app token holds, for actions that answer differently by scope (see Grants).
+    private const string GrantedKey = "studiofed.app-scopes";
+
+    /// <summary>
+    /// Whether the request may do what <paramref name="scope"/> allows. Always true for session tokens and anyone signed
+    /// out: only an app or personal token is held to its scopes.
+    /// </summary>
+    public static bool Grants(HttpContext http, string scope) =>
+        http.Items[GrantedKey] is not string[] granted || Models.AppScopes.Grants(granted, scope);
+
+    /// <summary>The 403 a token gets for lacking <paramref name="scope"/> (RFC 6750 §3.1).</summary>
+    public static IActionResult InsufficientScope(HttpContext http, string scope)
+    {
+        http.Response.Headers.WWWAuthenticate = $"Bearer error=\"insufficient_scope\", scope=\"{scope}\"";
+        return new ObjectResult(new { error = "insufficient_scope", scope }) { StatusCode = StatusCodes.Status403Forbidden };
+    }
+
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
         var header = context.HttpContext.Request.Headers.Authorization.ToString();
@@ -64,11 +81,12 @@ public sealed class AppScopeFilter(AppAuthorizations apps) : IAsyncActionFilter
         var granted = Models.AppScopes.Split(token.Scopes);
         if (!accepted.Any(scope => Models.AppScopes.Grants(granted, scope)))
         {
-            // RFC 6750 §3.1. A scope list there means all of them, so name just the first of the alternatives.
-            context.HttpContext.Response.Headers.WWWAuthenticate = $"Bearer error=\"insufficient_scope\", scope=\"{accepted[0]}\"";
-            context.Result = new ObjectResult(new { error = "insufficient_scope", scope = accepted[0] }) { StatusCode = StatusCodes.Status403Forbidden };
+            // A scope list in the header means all of them, so name just the first of the alternatives.
+            context.Result = InsufficientScope(context.HttpContext, accepted[0]);
             return;
         }
+
+        context.HttpContext.Items[GrantedKey] = granted;
 
         await apps.TouchAsync(token, context.HttpContext.RequestAborted);
         await next();

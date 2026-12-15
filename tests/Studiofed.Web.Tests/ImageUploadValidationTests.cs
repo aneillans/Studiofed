@@ -60,12 +60,19 @@ public sealed class ImageUploadValidationTests
     }
 
     [Fact]
-    public async Task Upload_ReturnsCreatedIdOnly_NotStorageDetails()
+    public async Task Upload_ReturnsThePost_AsGetGivesIt_NotStorageDetails()
     {
+        // Regression: the 201 held only the id, so clients read the post back, which an app token without the read
+        // scope can't do for anyone else's post (PostyFox failed every delivery after posting).
         var result = await Build(new RecordingPosting()).Upload("c", File(10), null, null, null, null, null, null, null, null, null, null, null, CancellationToken.None);
 
         var created = Assert.IsType<CreatedAtActionResult>(result);
-        Assert.Equal(["Id"], created.Value!.GetType().GetProperties().Select(p => p.Name));
+        var names = created.Value!.GetType().GetProperties().Select(p => p.Name).ToList();
+        Assert.Contains("Id", names);
+        Assert.Contains("username", names);
+        Assert.Contains("media", names);
+        Assert.Contains("mediaUrl", names);
+        Assert.DoesNotContain(names, n => n.Contains("Storage", StringComparison.OrdinalIgnoreCase) || n.Contains("Key", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -133,7 +140,7 @@ public sealed class ImageUploadValidationTests
     private static string Detail(ObjectResult result) => Assert.IsType<ValidationProblemDetails>(result.Value).Detail ?? string.Empty;
 
     private static ApiImagesController Build(RecordingPosting posting, bool signedIn = true)
-        => new(new NoImages(), posting, null!, null!, new BearerAuth(signedIn ? Alice : null), new NoFollows(), Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.PostOptions { MaxImagesPerPost = 3, MaxFileBytes = 100 }), new NoBoosts())
+        => new(new NoImages(), posting, new FakeLikes(), null!, new BearerAuth(signedIn ? Alice : null), new NoFollows(), Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.PostOptions { MaxImagesPerPost = 3, MaxFileBytes = 100 }), new NoBoosts())
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };

@@ -170,6 +170,34 @@ public sealed class ActivityPubServiceTests
         Assert.Equal("https://gallery.example/@alice", page.GetProperty("href").GetString());
     }
 
+    // Regression: the Note had no to/cc, only the Create around it. Iceshrimp reads the Note's own audience, so it took
+    // every post as a direct message to nobody and kept it out of every timeline.
+    [Theory]
+    [InlineData(PostVisibility.Public, "https://www.w3.org/ns/activitystreams#Public", "https://gallery.example/users/alice/followers")]
+    [InlineData(PostVisibility.Unlisted, "https://gallery.example/users/alice/followers", "https://www.w3.org/ns/activitystreams#Public")]
+    [InlineData(PostVisibility.FollowersOnly, "https://gallery.example/users/alice/followers", null)]
+    public void BuildImageObject_AndTheCreateAroundIt_CarryTheSameAudience(PostVisibility visibility, string to, string? cc)
+    {
+        var post = new ImagePost
+        {
+            Owner = new LocalUser { Username = "alice", WatermarkLicense = false },
+            Caption = "hello",
+            Visibility = visibility,
+            Media = [new PostMedia { ObjectKey = "a", ContentType = "image/jpeg" }]
+        };
+        var service = new ActivityPubService();
+        var request = BuildHttpContext().Request;
+
+        var note = System.Text.Json.JsonSerializer.SerializeToElement(service.BuildImageObject(request, post, 0, 0, 0));
+        var create = System.Text.Json.JsonSerializer.SerializeToElement(service.BuildCreateActivity(request, post));
+
+        static string?[] Of(System.Text.Json.JsonElement e, string field) => [.. e.GetProperty(field).EnumerateArray().Select(x => x.GetString())];
+        Assert.Equal([to], Of(note, "to"));
+        Assert.Equal(cc is null ? [] : [cc], Of(note, "cc"));
+        Assert.Equal(Of(create, "to"), Of(create.GetProperty("object"), "to"));
+        Assert.Equal(Of(create, "cc"), Of(create.GetProperty("object"), "cc"));
+    }
+
     [Fact]
     public void BuildImageObject_IsANote_WithEveryImageInOrder()
     {

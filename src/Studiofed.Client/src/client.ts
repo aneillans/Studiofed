@@ -182,8 +182,10 @@ export class Posts {
     if (post.contentWarning) form.set('contentWarning', post.contentWarning);
     if (post.license) form.set('license', post.license);
 
-    const { id } = await this.client.request<{ id: string }>('/api/images', { method: 'POST', form });
-    return this.get(id);
+    // The server answers with the post itself, so a token with write:posts but not read can post. Servers before that
+    // answered only the id, which needs a read back.
+    const created = await this.client.request<Post | { id: string }>('/api/images', { method: 'POST', form });
+    return 'media' in created ? created : this.get(created.id);
   }
 
   get(id: string): Promise<Post> {
