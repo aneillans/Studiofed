@@ -34,12 +34,30 @@ public static partial class ActivityPubText
         foreach (Match match in PostTags.Hashtag().Matches(line))
         {
             var tag = match.Groups["tag"].Value;
-            html.Append(WebUtility.HtmlEncode(line[at..match.Index]))
-                .Append($"<a href=\"{WebUtility.HtmlEncode(tagHref(PostTags.Clean(tag)))}\" class=\"mention hashtag\" rel=\"tag\">#<span>{WebUtility.HtmlEncode(tag)}</span></a>");
+            html.Append(WebUtility.HtmlEncode(line[at..match.Index])).Append(HashtagLink(tag, tagHref(PostTags.Clean(tag))));
             at = match.Index + match.Length;
         }
 
         return html.Append(WebUtility.HtmlEncode(line[at..])).ToString();
+    }
+
+    /// <summary>A hashtag as Mastodon marks up its own: a link to the tag, shown as #tag.</summary>
+    public static string HashtagLink(string tag, string href)
+        => $"<a href=\"{WebUtility.HtmlEncode(href)}\" class=\"mention hashtag\" rel=\"tag\">#<span>{WebUtility.HtmlEncode(tag)}</span></a>";
+
+    /// <summary>
+    /// The caption as HTML, then, in a paragraph of their own, the post's tags it doesn't already mention. Tags given
+    /// beside the caption (PostyFox sends them so) otherwise exist only in the Note's tag list, which Mastodon shows
+    /// under the post but Iceshrimp and other Misskey forks neither show nor search.
+    /// </summary>
+    public static string PostHtml(string? caption, IEnumerable<string> tags, Func<string, string> tagHref)
+    {
+        var html = ToHtml(caption, tagHref);
+        var written = PostTags.InText(caption).Select(PostTags.Clean).ToHashSet();
+        var missing = tags.Where(t => !written.Contains(PostTags.Clean(t))).ToList();
+        return missing.Count == 0
+            ? html
+            : $"{html}<p>{string.Join(' ', missing.Select(t => HashtagLink(t, tagHref(PostTags.Clean(t)))))}</p>";
     }
 
     /// <summary>

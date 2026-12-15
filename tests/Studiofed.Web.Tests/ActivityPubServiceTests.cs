@@ -238,6 +238,40 @@ public sealed class ActivityPubServiceTests
         Assert.Equal($"https://gallery.example/api/media/{post.Id}/{post.Cover!.Id}", root.GetProperty("attachment")[0].GetProperty("url").GetString());
     }
 
+    // Regression: tags given beside the caption were only in the Note's tag list, so Iceshrimp neither showed nor
+    // searched them.
+    [Fact]
+    public void BuildImageObject_AddsTagsTheCaptionLacks_AsHashtagsAfterIt()
+    {
+        var post = new ImagePost
+        {
+            Owner = new LocalUser { Username = "alice", WatermarkLicense = false },
+            Caption = "Snowy walk #Fursuit\n\nSent using PostyFox",
+            Tags = ["fursuit", "furry", "ukfur"],
+            Media = [new PostMedia { ContentType = "image/jpeg" }]
+        };
+
+        var root = System.Text.Json.JsonSerializer.SerializeToElement(new ActivityPubService().BuildImageObject(BuildHttpContext().Request, post, 0, 0, 0));
+
+        static string Link(string shown, string tag) => $"<a href=\"https://gallery.example/explore?tag={tag}\" class=\"mention hashtag\" rel=\"tag\">#<span>{shown}</span></a>";
+        Assert.Equal(
+            $"<p>Snowy walk {Link("Fursuit", "fursuit")}</p><p>Sent using PostyFox</p><p>{Link("furry", "furry")} {Link("ukfur", "ukfur")}</p>",
+            root.GetProperty("content").GetString());
+        Assert.Equal(3, root.GetProperty("tag").GetArrayLength());
+    }
+
+    [Theory]
+    [InlineData("#a and #b", new[] { "a", "b" }, "<p>#a and #b</p>")]
+    [InlineData("#A", new[] { "a" }, "<p>#A</p>")]
+    [InlineData("#a", new[] { "a", "b" }, "<p>#a</p><p>#b</p>")]
+    [InlineData("", new[] { "solo" }, "<p>#solo</p>")]
+    [InlineData("plain", new string[0], "<p>plain</p>")]
+    public void PostHtml_OnlyAddsTagsNotAlreadyWritten(string caption, string[] tags, string expected)
+    {
+        var html = ActivityPubText.PostHtml(caption, tags, t => t);
+        Assert.Equal(expected, System.Text.RegularExpressions.Regex.Replace(html, "<a[^>]*>|</a>|</?span>", ""));
+    }
+
     [Theory]
     [InlineData(null, "")]
     [InlineData("   ", "")]
