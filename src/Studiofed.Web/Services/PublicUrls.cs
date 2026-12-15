@@ -128,6 +128,12 @@ public static class PublicUrlsServiceCollectionExtensions
         services.AddOptions<FederationOptions>()
             .Bind(configuration.GetSection(FederationOptions.SectionName))
             .Validate(options => PublicUrls.IsValidBaseUrl(options.PublicBaseUrl), PublicUrls.BaseUrlError)
+            .Validate(
+                options => options.DeliveryBatchSize is >= 1 and <= 500
+                    && options.DeliveryConcurrency is >= 1 and <= 64
+                    && options.DeliveryPerHostConcurrency is >= 1 and <= 16
+                    && options.DeliveryIdleSeconds is >= 1 and <= 300,
+                "Federation:DeliveryBatchSize must be 1-500, DeliveryConcurrency 1-64, DeliveryPerHostConcurrency 1-16 and DeliveryIdleSeconds 1-300.")
             .ValidateOnStart();
         services.AddSingleton<PublicUrls>();
         return services;

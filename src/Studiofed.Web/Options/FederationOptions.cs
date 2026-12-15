@@ -46,6 +46,24 @@ public sealed class FederationOptions
     /// (/i/web/…, /storage/…). Off by default; imported posts keep their Pixelfed ids either way.
     /// </summary>
     public bool PixelfedCompatibility { get; set; }
+
+    /// <summary>How many queued deliveries the worker takes at a time (1-500).</summary>
+    public int DeliveryBatchSize { get; set; } = 50;
+
+    /// <summary>How many deliveries are sent at once (1-64).</summary>
+    public int DeliveryConcurrency { get; set; } = 8;
+
+    /// <summary>
+    /// How many deliveries go to one server at once (1-16), so one slow server can't hold up the rest or be flooded.
+    /// Deliveries to the same inbox always go one at a time, in the order they were queued.
+    /// </summary>
+    public int DeliveryPerHostConcurrency { get; set; } = 2;
+
+    /// <summary>
+    /// Seconds the worker waits before looking again once the queue is empty (1-300). While a full batch was taken,
+    /// it goes straight on to the next.
+    /// </summary>
+    public int DeliveryIdleSeconds { get; set; } = 10;
 }
 
 public enum RemoteContentAccess
