@@ -23,6 +23,13 @@ internal sealed class NoFollows : IFollows
     public Task<bool> ApplyResponseAsync(Guid localUserId, string actorUri, string? followActivityId, bool accepted, CancellationToken cancellationToken = default) => Task.FromResult(false);
 }
 
+/// <summary>An IMentions that finds nobody.</summary>
+internal sealed class NoMentions : IMentions
+{
+    public Task<List<PostMention>> ResolveAsync(HttpRequest request, ImagePost post, IReadOnlyCollection<PostMention> known, CancellationToken cancellationToken = default) => Task.FromResult<List<PostMention>>([]);
+    public Task<List<PostMention>> ResolveAsync(HttpRequest request, string text, IReadOnlyCollection<PostMention> known, CancellationToken cancellationToken = default) => Task.FromResult<List<PostMention>>([]);
+}
+
 /// <summary>Knows every actor: each URL is an actor whose inbox is the URL plus /inbox.</summary>
 internal sealed class StubRemoteActors : IRemoteActors
 {

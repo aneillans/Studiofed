@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261214090413_DomainBlockSeverity";
+    public override string LastMigrationId => "20261220185339_BioMentions";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -346,6 +346,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<Guid?>("LocalUserId")
                     .HasColumnType("uuid");
 
+                b.Property<string>("Mentions")
+                    .IsRequired()
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("jsonb")
+                    .HasDefaultValueSql("'[]'::jsonb");
+
                 b.Property<Guid?>("PostId")
                     .HasColumnType("uuid");
 
@@ -600,6 +606,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasMaxLength(32)
                     .HasColumnType("character varying(32)");
+
+                b.Property<string>("Mentions")
+                    .IsRequired()
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("jsonb")
+                    .HasDefaultValueSql("'[]'::jsonb");
 
                 b.Property<Guid>("OwnerId")
                     .HasColumnType("uuid");
@@ -861,6 +873,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<string>("Summary")
                     .IsRequired()
                     .HasColumnType("text");
+
+                b.Property<string>("SummaryMentions")
+                    .IsRequired()
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("jsonb")
+                    .HasDefaultValueSql("'[]'::jsonb");
 
                 b.Property<DateTimeOffset?>("SuspendedUtc")
                     .HasColumnType("timestamp with time zone");

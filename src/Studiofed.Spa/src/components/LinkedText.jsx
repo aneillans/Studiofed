@@ -6,28 +6,51 @@ const HASHTAG = /(?<=^|[^\p{L}\p{N}_/#&)])#([\p{L}\p{N}_]*[\p{L}_][\p{L}\p{N}_]*
 // A bare web address. Trailing punctuation that usually ends a sentence is left out of the link.
 const URL_PATTERN = /\bhttps?:\/\/[^\s<>"]+[^\s<>".,;:!?'")\]]/gi;
 
-function linkHashtags(text, offset, parts) {
+// A full fediverse handle, @user@server. The server needs a dot, and a full stop ending the sentence stays out.
+// The same rule as the server's (Mentions.Pattern).
+const MENTION = /(?<![\p{L}\p{N}_/=.@-])@([a-z0-9_]+(?:[.-]+[a-z0-9_]+)*)@((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9])(?![\p{L}\p{N}_@])/giu;
+
+// A bare @name: someone on this server, when the text was written here.
+const LOCAL_MENTION = /(?<![\p{L}\p{N}_/=.@-])@([a-z0-9_]+)(?![\p{L}\p{N}_@]|[.-]+[\p{L}\p{N}_])/giu;
+
+const REMOTE_TEXT = new RegExp(`${HASHTAG.source}|${MENTION.source}`, 'giu');
+const LOCAL_TEXT = new RegExp(`${REMOTE_TEXT.source}|${LOCAL_MENTION.source}`, 'giu');
+
+// People here have their page at /@name; anyone else's is /@name@server.
+function profilePath(username, server) {
+  const host = server?.toLowerCase();
+  return !host || host === window.location.hostname ? `/@${username}` : `/@${username}@${host}`;
+}
+
+function linkTagsAndMentions(text, offset, parts, remote) {
   let at = 0;
-  for (const match of text.matchAll(HASHTAG)) {
+  for (const match of text.matchAll(remote ? REMOTE_TEXT : LOCAL_TEXT)) {
+    const [shown, tag, username, server, localName] = match;
     if (match.index > at) parts.push(text.slice(at, match.index));
     parts.push(
-      <Link key={`t${offset + match.index}`} className="hashtag-link" to={`/explore?tag=${encodeURIComponent(match[1].toLowerCase())}`}>
-        {match[0]}
+      <Link
+        key={`t${offset + match.index}`}
+        className="hashtag-link"
+        to={tag ? `/explore?tag=${encodeURIComponent(tag.toLowerCase())}` : profilePath(username ?? localName, server)}
+      >
+        {shown}
       </Link>
     );
-    at = match.index + match[0].length;
+    at = match.index + shown.length;
   }
   if (at < text.length) parts.push(text.slice(at));
 }
 
-// Plain text with its web addresses and hashtags linked, hashtags to their Explore page.
+// Plain text with its web addresses, hashtags and handles linked: hashtags to their Explore page, handles
+// to the person's profile page. With remote, the text came from another server, where a bare @name is someone there,
+// so only full handles are linked.
 // Line breaks are kept as text: the container decides whether they show (white-space: pre-line).
-export function LinkedText({ text }) {
+export function LinkedText({ text, remote = false }) {
   if (!text) return null;
   const parts = [];
   let at = 0;
   for (const match of text.matchAll(URL_PATTERN)) {
-    if (match.index > at) linkHashtags(text.slice(at, match.index), at, parts);
+    if (match.index > at) linkTagsAndMentions(text.slice(at, match.index), at, parts, remote);
     parts.push(
       <a key={`u${match.index}`} className="hashtag-link" href={match[0]} target="_blank" rel="noopener noreferrer nofollow ugc">
         {match[0]}
@@ -35,6 +58,6 @@ export function LinkedText({ text }) {
     );
     at = match.index + match[0].length;
   }
-  if (at < text.length) linkHashtags(text.slice(at), at, parts);
+  if (at < text.length) linkTagsAndMentions(text.slice(at), at, parts, remote);
   return <>{parts}</>;
 }

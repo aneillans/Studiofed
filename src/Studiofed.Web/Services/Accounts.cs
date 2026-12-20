@@ -298,6 +298,7 @@ public sealed class Accounts(
         user.PasswordHash = null;
         user.DisplayName = string.Empty;
         user.Summary = string.Empty;
+        user.SummaryMentions = [];
         user.RenditionSweepRequestedUtc = null;
         await EndSessionsAsync(user.Id, cancellationToken);
 
@@ -320,7 +321,8 @@ public sealed class Accounts(
         logger.LogInformation("Deleted account {Username}; telling {Count} inboxes", user.Username, inboxes.Count);
     }
 
-    // Mastodon's reach for a Delete of the actor: followers' inboxes and relays, then the inboxes of those it follows.
+    // Mastodon's reach for a Delete of the actor: followers' inboxes and relays, then the inboxes of those it follows
+    // and of those its posts and comments mention.
     private async Task<IReadOnlyList<string>> InboxesAsync(Guid userId, CancellationToken cancellationToken)
     {
         var followers = await db.FollowRequests
@@ -331,8 +333,18 @@ public sealed class Accounts(
             .Where(x => x.LocalUserId == userId)
             .Select(x => x.RemoteActor!.SharedInbox ?? x.RemoteActor.Inbox)
             .ToListAsync(cancellationToken);
+        var mentioned = (await db.ImagePosts.IgnoreQueryFilters().AsNoTracking()
+                .Where(x => x.OwnerId == userId)
+                .Select(x => x.Mentions)
+                .ToListAsync(cancellationToken))
+            .Concat(await db.Comments.IgnoreQueryFilters().AsNoTracking()
+                .Where(x => x.LocalUserId == userId)
+                .Select(x => x.Mentions)
+                .ToListAsync(cancellationToken))
+            .SelectMany(x => x)
+            .Select(x => x.Inbox ?? string.Empty);
         var relayInboxes = await relays.ListRelayInboxesAsync(cancellationToken);
-        return followers.Concat(relayInboxes).Concat(following)
+        return followers.Concat(relayInboxes).Concat(following).Concat(mentioned)
             .Where(x => !string.IsNullOrWhiteSpace(x))
             .Distinct(StringComparer.Ordinal)
             .ToList();

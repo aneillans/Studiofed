@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { resolveMediaUrl } from '../contexts/AuthContext';
+import { LinkedText } from './LinkedText';
 import { AVATAR_DECORATOR_CLASSES, getDecoratorClassBySeed } from '../config/photoPresentation';
 
 function joined(value) {
@@ -57,7 +58,7 @@ export function ProfileHeader({ profile, actions, children, aside }) {
           </p>
         )}
 
-        {profile.summary && <p className="profile-head__bio">{profile.summary}</p>}
+        {profile.summary && <p className="profile-head__bio"><LinkedText text={profile.summary} /></p>}
 
         <div className="stats">
           <div className="stat">

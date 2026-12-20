@@ -11,6 +11,9 @@ public sealed class LocalUser
     public string? PasswordHash { get; set; }
     public string DisplayName { get; set; } = string.Empty;
     public string Summary { get; set; } = string.Empty;
+
+    /// <summary>The accounts the bio mentions, linked in the federated one. As on Mastodon, a bio notifies nobody.</summary>
+    public List<PostMention> SummaryMentions { get; set; } = [];
     public string? IconUrl { get; set; }  // Avatar/profile picture
     public string? ImageUrl { get; set; }  // Banner/header image
     // Open by default, as on Mastodon; users who want to approve followers turn this off in Settings.

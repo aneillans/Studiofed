@@ -65,7 +65,7 @@ public sealed class ActivityPubService : IActivityPubService
             { "type", "Person" },
             { "preferredUsername", user.Username },
             { "name", string.IsNullOrWhiteSpace(user.DisplayName) ? user.Username : user.DisplayName },
-            { "summary", ActivityPubText.ToHtml(user.Summary) },
+            { "summary", ActivityPubText.ToHtml(user.Summary, mentions: user.SummaryMentions) },
             // The page people open: Mastodon links "view profile" here.
             { "url", BuildAbsoluteUrl(request, $"/@{user.Username}") },
             { "manuallyApprovesFollowers", !user.AutoApproveFollows },
@@ -160,7 +160,7 @@ public sealed class ActivityPubService : IActivityPubService
     {
         var actorUrl = BuildAbsoluteUrl(request, $"/users/{post.Owner!.Username}");
         var postUrl = _urls.PostId(request, post);
-        var (to, cc) = BuildAddressing($"{actorUrl}/followers", post.Visibility);
+        var (to, cc) = BuildAddressing($"{actorUrl}/followers", post);
 
         return ActivityPubJson.Document(new
         {
@@ -178,7 +178,7 @@ public sealed class ActivityPubService : IActivityPubService
     {
         var actorUrl = BuildAbsoluteUrl(request, $"/users/{post.Owner!.Username}");
         var postUrl = _urls.PostId(request, post);
-        var (to, cc) = BuildAddressing($"{actorUrl}/followers", post.Visibility);
+        var (to, cc) = BuildAddressing($"{actorUrl}/followers", post);
         var updated = post.UpdatedUtc ?? DateTimeOffset.UtcNow;
 
         return ActivityPubJson.Document(new
@@ -218,6 +218,16 @@ public sealed class ActivityPubService : IActivityPubService
             PostVisibility.FollowersOnly => ([followersUrl], []),
             _ => ([], [])
         };
+
+    // The people mentioned are addressed too, as Mastodon does. Those found for a followers-only post all follow its
+    // owner (see IMentions), and a private post has none.
+    private static (string[] To, string[] Cc) BuildAddressing(string followersUrl, ImagePost post)
+    {
+        var (to, cc) = BuildAddressing(followersUrl, post.Visibility);
+        return (to, [.. cc, .. Mentioned(post).Select(x => x.Uri)]);
+    }
+
+    private static IEnumerable<PostMention> Mentioned(ImagePost post) => post.Mentions.Where(x => !x.Former).DistinctBy(x => x.Uri);
 
     public object BuildUpdateActorActivity(HttpRequest request, LocalUser user)
     {
@@ -280,31 +290,33 @@ public sealed class ActivityPubService : IActivityPubService
     public object BuildCommentObject(HttpRequest request, string authorUsername, Comment comment, CommentParent parent)
     {
         var actorUrl = BuildAbsoluteUrl(request, $"/users/{authorUsername}");
-        var (to, cc) = CommentAddressing(actorUrl, parent);
+        var (to, cc) = CommentAddressing(actorUrl, parent, comment);
         return new
         {
             id = comment.Uri,
             type = "Note",
             attributedTo = actorUrl,
             inReplyTo = parent.Uri,
-            content = ActivityPubText.ToHtml(comment.Content),
+            content = ActivityPubText.ToHtml(comment.Content, mentions: comment.Mentions),
             summary = comment.ContentWarning,
             sensitive = comment.ContentWarning is not null,
             published = comment.CreatedUtc,
             url = parent.PageUrl,
             to,
             cc,
-            // Mentioning the post's author is what makes Mastodon notify them.
-            tag = parent.AuthorUri == actorUrl
-                ? []
-                : new object[] { new { type = "Mention", href = parent.AuthorUri, name = parent.AuthorHandle } }
+            // A Mention is what makes Mastodon notify someone: the post's author, and anyone the comment names.
+            tag = (parent.AuthorUri == actorUrl ? [] : new[] { (Uri: parent.AuthorUri, Handle: parent.AuthorHandle) })
+                .Concat(comment.Mentions.Select(x => (x.Uri, x.Handle)))
+                .DistinctBy(x => x.Uri)
+                .Select(x => new { type = "Mention", href = x.Uri, name = x.Handle })
+                .ToArray()
         };
     }
 
     public object BuildCreateCommentActivity(HttpRequest request, string authorUsername, Comment comment, CommentParent parent)
     {
         var actorUrl = BuildAbsoluteUrl(request, $"/users/{authorUsername}");
-        var (to, cc) = CommentAddressing(actorUrl, parent);
+        var (to, cc) = CommentAddressing(actorUrl, parent, comment);
         return ActivityPubJson.Document(new
         {
             id = $"{comment.Uri}#create",
@@ -320,7 +332,7 @@ public sealed class ActivityPubService : IActivityPubService
     public object BuildDeleteCommentActivity(HttpRequest request, string authorUsername, Comment comment, CommentParent parent)
     {
         var actorUrl = BuildAbsoluteUrl(request, $"/users/{authorUsername}");
-        var (to, cc) = CommentAddressing(actorUrl, parent);
+        var (to, cc) = CommentAddressing(actorUrl, parent, comment);
         return ActivityPubJson.Document(new
         {
             id = $"{comment.Uri}#delete",
@@ -332,16 +344,18 @@ public sealed class ActivityPubService : IActivityPubService
         });
     }
 
-    // A comment reaches the post's author and, on public and unlisted posts, the commenter's followers. It's public
+    // A comment reaches the post's author and, on public and unlisted posts, the commenter's followers and the people it
+    // mentions (it has none on other posts). It's public
     // or unlisted like the post; on a followers-only post it's addressed to the author alone.
-    private static (string[] To, string[] Cc) CommentAddressing(string actorUrl, CommentParent parent)
+    private static (string[] To, string[] Cc) CommentAddressing(string actorUrl, CommentParent parent, Comment comment)
     {
         var followers = $"{actorUrl}/followers";
         string[] author = parent.AuthorUri == actorUrl ? [] : [parent.AuthorUri];
+        string[] mentioned = [.. comment.Mentions.Select(x => x.Uri).Distinct().Where(x => x != parent.AuthorUri)];
         return parent.Visibility switch
         {
-            PostVisibility.Public => ([PublicAudience], [followers, .. author]),
-            PostVisibility.Unlisted => ([followers, .. author], [PublicAudience]),
+            PostVisibility.Public => ([PublicAudience], [followers, .. author, .. mentioned]),
+            PostVisibility.Unlisted => ([followers, .. author], [PublicAudience, .. mentioned]),
             PostVisibility.FollowersOnly => (author, []),
             _ => ([], [])
         };
@@ -401,7 +415,7 @@ public sealed class ActivityPubService : IActivityPubService
         // The Note carries its own audience, as the activities around it do. Mastodon falls back to the activity's,
         // but Iceshrimp (and Misskey forks) read only the Note's, and without one took every post as a direct
         // message to nobody, kept out of every timeline. It also matters when the Note is fetched on its own.
-        var (to, cc) = BuildAddressing($"{actorUrl}/followers", post.Visibility);
+        var (to, cc) = BuildAddressing($"{actorUrl}/followers", post);
 
         return new
         {
@@ -412,7 +426,7 @@ public sealed class ActivityPubService : IActivityPubService
             attributedTo = actorUrl,
             to,
             cc,
-            content = ActivityPubText.PostHtml(post.Caption, post.Tags, tag => BuildAbsoluteUrl(request, $"/explore?tag={Uri.EscapeDataString(tag)}")),
+            content = ActivityPubText.PostHtml(post.Caption, post.Tags, tag => BuildAbsoluteUrl(request, $"/explore?tag={Uri.EscapeDataString(tag)}"), post.Mentions),
             // Mastodon and Pixelfed show summary as a content warning over the post, and blur its images when
             // sensitive is true.
             summary = post.ContentWarning,
@@ -424,12 +438,11 @@ public sealed class ActivityPubService : IActivityPubService
             updated = post.UpdatedUtc,
             // The page people open from a remote server ("open original" on Mastodon).
             url = BuildAbsoluteUrl(request, $"/photo/{post.Id}"),
-            tag = post.Tags.Select(t => new
-            {
-                type = "Hashtag",
-                name = $"#{t}",
-                href = BuildAbsoluteUrl(request, $"/explore?tag={Uri.EscapeDataString(t)}")
-            }).ToArray(),
+            // A Mention is what makes the account's server notify them.
+            tag = post.Tags
+                .Select(t => new { type = "Hashtag", name = $"#{t}", href = BuildAbsoluteUrl(request, $"/explore?tag={Uri.EscapeDataString(t)}") })
+                .Concat(Mentioned(post).Select(m => new { type = "Mention", name = m.Handle, href = m.Uri }))
+                .ToArray(),
             // Every image in order. Servers that show fewer (Mastodon shows four) still link to the full post via url.
             attachment = post.Ordered.Select(m =>
             {

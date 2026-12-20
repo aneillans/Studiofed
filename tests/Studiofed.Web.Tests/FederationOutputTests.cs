@@ -412,7 +412,7 @@ public sealed class FederationOutputTests
             new NoFollows(),
             TestInbox.Trust(db),
             options,
-            comments: new Comments(db, new ActivityPubService(options), new PostgresActivityRepository(db), new PublicUrls(options), NullLogger<Comments>.Instance))
+            comments: new Comments(db, new ActivityPubService(options), new PostgresActivityRepository(db), new PublicUrls(options), new NoMentions(), NullLogger<Comments>.Instance))
         {
             ControllerContext = new ControllerContext { HttpContext = InternalContext() }
         };

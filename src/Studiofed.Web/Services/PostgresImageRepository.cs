@@ -80,6 +80,7 @@ public sealed class PostgresImageRepository(AppDbContext dbContext) : IImageRepo
         }
 
         stored.Tags = [.. post.Tags];
+        stored.Mentions = [.. post.Mentions];
         stored.Visibility = post.Visibility;
         stored.License = post.License;
         stored.SetSensitivity(post.Sensitive, post.ContentWarning);

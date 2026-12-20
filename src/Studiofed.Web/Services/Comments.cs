@@ -26,7 +26,8 @@ public sealed record CommentView(
 
 /// <summary>
 /// Comments on local posts and on posts kept from other servers. A local user's comment is a Note replying to the
-/// post, sent to its author's inbox (when remote) and, on public and unlisted posts, to the commenter's followers;
+/// post, sent to its author's inbox (when remote) and, on public and unlisted posts, to the commenter's followers and
+/// the people it mentions;
 /// removing it sends a Delete the same way. Replies from other servers are stored when they reply to a post here or
 /// a stored remote post.
 /// </summary>
@@ -67,6 +68,7 @@ public sealed class Comments(
     IActivityPubService activityPub,
     IActivityRepository activities,
     PublicUrls urls,
+    IMentions mentions,
     ILogger<Comments> logger) : IComments
 {
     /// <summary>A post shows at most this many comments.</summary>
@@ -74,14 +76,14 @@ public sealed class Comments(
 
     public async Task<CommentView> AddAsync(HttpRequest request, AuthUser author, ImagePost post, string content, string? contentWarning = null, CancellationToken cancellationToken = default)
     {
-        var comment = await SaveAsync(request, author, content, contentWarning, c => c.PostId = post.Id, cancellationToken);
+        var comment = await SaveAsync(request, author, content, contentWarning, c => c.PostId = post.Id, post.Visibility, cancellationToken);
         await QueueAsync(request, author.Username, author.Id, comment, ParentOf(request, post), delete: false, cancellationToken);
         return await LocalViewAsync(request, comment, author.Id, cancellationToken);
     }
 
     public async Task<CommentView> AddToRemoteAsync(HttpRequest request, AuthUser author, RemotePost post, string content, string? contentWarning = null, CancellationToken cancellationToken = default)
     {
-        var comment = await SaveAsync(request, author, content, contentWarning, c => c.RemotePostId = post.Id, cancellationToken);
+        var comment = await SaveAsync(request, author, content, contentWarning, c => c.RemotePostId = post.Id, VisibilityOf(post.Visibility), cancellationToken);
         await QueueAsync(request, author.Username, author.Id, comment, ParentOf(post), delete: false, cancellationToken);
         return await LocalViewAsync(request, comment, author.Id, cancellationToken);
     }
@@ -148,7 +150,7 @@ public sealed class Comments(
         }
     }
 
-    private async Task<Comment> SaveAsync(HttpRequest request, AuthUser author, string content, string? contentWarning, Action<Comment> attach, CancellationToken cancellationToken)
+    private async Task<Comment> SaveAsync(HttpRequest request, AuthUser author, string content, string? contentWarning, Action<Comment> attach, PostVisibility visibility, CancellationToken cancellationToken)
     {
         var comment = new Comment
         {
@@ -158,6 +160,12 @@ public sealed class Comments(
         };
         comment.Uri = urls.Absolute(request, $"/users/{author.Username}/comments/{comment.Id}");
         attach(comment);
+        // On a restricted post the comment goes to nobody but the post's author, so mentions stay plain text.
+        if (visibility.IsLinkReadable())
+        {
+            comment.Mentions = await mentions.ResolveAsync(request, comment.Content, [], cancellationToken);
+        }
+
         db.Comments.Add(comment);
         await db.SaveChangesAsync(cancellationToken);
         return comment;
@@ -188,7 +196,8 @@ public sealed class Comments(
         _ => PostVisibility.FollowersOnly
     };
 
-    // The remote post's author, and the commenter's remote followers when the post is public or unlisted.
+    // The remote post's author and the people mentioned, and the commenter's remote followers when the post is public or
+    // unlisted.
     private async Task QueueAsync(HttpRequest request, string username, Guid authorId, Comment comment, CommentParent parent, bool delete, CancellationToken cancellationToken)
     {
         var inboxes = new List<string>();
@@ -196,6 +205,8 @@ public sealed class Comments(
         {
             inboxes.Add(parent.AuthorInbox);
         }
+
+        inboxes.AddRange(comment.Mentions.Select(x => x.Inbox).OfType<string>());
 
         if (parent.Visibility is PostVisibility.Public or PostVisibility.Unlisted)
         {

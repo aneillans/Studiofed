@@ -109,7 +109,7 @@ function FeedCard({ post, index, token }) {
         <p className="feed-card__caption">
           <span className="name">@{post.username}</span>
           <WarningLabel warning={sensitivity.warning} />
-          <LinkedText text={post.caption} />
+          <LinkedText text={post.caption} remote={Boolean(post.remote)} />
         </p>
       )}
 

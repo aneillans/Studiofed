@@ -74,6 +74,9 @@ public sealed class ImagePost
     /// <summary>The post's images. Keep them in <see cref="PostMedia.Position"/> order; <see cref="Ordered"/> sorts them.</summary>
     public List<PostMedia> Media { get; set; } = [];
     public List<string> Tags { get; set; } = [];
+
+    /// <summary>The accounts the caption mentions, for the federated Note and its deliveries. Empty for private posts.</summary>
+    public List<PostMention> Mentions { get; set; } = [];
     public PostVisibility Visibility { get; set; } = PostVisibility.Public;
 
     /// <summary>The images are hidden until a viewer chooses to see them. Always true when there's a <see cref="ContentWarning"/>.</summary>

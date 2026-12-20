@@ -332,7 +332,8 @@ public sealed class LocalBoostsTests
             new FixedMetadataReader(PhotoExif.Empty),
             new RecordingRenditionQueue(),
             NullLogger<ImagePostingService>.Instance,
-            new PostgresAnnounceActivityRepository(db));
+            new PostgresAnnounceActivityRepository(db),
+            new NoMentions());
 
         await posting.DeletePostAsync(Request(), post);
 

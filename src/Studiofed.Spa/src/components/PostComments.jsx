@@ -5,6 +5,7 @@ import { MAX_COMMENT_LENGTH, MAX_CONTENT_WARNING_LENGTH } from '../config/postOp
 import { useSensitive } from '../hooks/useSensitive';
 import { WarningLabel, WarningNotice } from './SensitiveCover';
 import { Avatar } from './Avatar';
+import { LinkedText } from './LinkedText';
 
 export const COMMENT_INPUT_ID = 'comment-input';
 
@@ -31,7 +32,7 @@ function CommentText({ comment }) {
   return (
     <span className="comment__text">
       <WarningLabel warning={warning} />
-      {comment.content}
+      <LinkedText text={comment.content} remote={comment.kind === 'remote'} />
     </span>
   );
 }

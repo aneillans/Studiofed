@@ -97,6 +97,33 @@ public sealed class CommentsTests
         Assert.Empty(note.GetProperty("tag").EnumerateArray());
     }
 
+    [Fact]
+    public async Task Comment_MentioningPeople_TagsLinksAndReachesThem_AndSoDoesItsDelete()
+    {
+        var (db, comments) = New();
+        var alice = AddUser(db, "alice");
+        var bob = AddUser(db, "bob");
+        var post = await FindPost(db, AddPost(db, alice));
+
+        var view = await comments.AddAsync(Request(), Viewer(bob), post, "@alice look, @carol@remote.example and @nobody");
+
+        var sent = await db.FederatedActivities.SingleAsync();
+        Assert.Equal(("Create", $"{Carol}/inbox"), (sent.Type, sent.DestinationInbox));
+        var create = JsonDocument.Parse(sent.PayloadJson).RootElement;
+        var note = create.GetProperty("object");
+        // The post's author is mentioned once, though the comment names them too.
+        Assert.Equal(["@alice@studiofed.example", "@carol@remote.example"], note.GetProperty("tag").EnumerateArray().Select(x => x.GetProperty("name").GetString()!));
+        Assert.Equal([$"{Base}/users/bob/followers", $"{Base}/users/alice", Carol], Strings(note, "cc"));
+        Assert.Equal(Strings(note, "cc"), Strings(create, "cc"));
+        var content = note.GetProperty("content").GetString()!;
+        Assert.Contains($"<a href=\"{Carol}\" class=\"u-url mention\">@<span>carol@remote.example</span></a>", content);
+        Assert.Contains($"<a href=\"{Base}/@alice\" class=\"u-url mention\">", content);
+        Assert.EndsWith("and @nobody</p>", content);
+
+        await comments.DeleteAsync(Request(), (await comments.FindAsync(view.Id))!);
+        Assert.Equal($"{Carol}/inbox", (await db.FederatedActivities.SingleAsync(x => x.Type == "Delete")).DestinationInbox);
+    }
+
     [Theory]
     [InlineData(PostVisibility.FollowersOnly)]
     [InlineData(PostVisibility.Private)]
@@ -107,7 +134,7 @@ public sealed class CommentsTests
         AddRemoteFollower(db, alice, Carol);
         var post = await FindPost(db, AddPost(db, alice, visibility));
 
-        await comments.AddAsync(Request(), Viewer(alice), post, "Just for us");
+        await comments.AddAsync(Request(), Viewer(alice), post, "Just for us, @dave@other.example");
 
         Assert.Single(db.Comments);
         Assert.Empty(db.FederatedActivities);
