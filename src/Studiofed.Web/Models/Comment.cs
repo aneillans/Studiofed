@@ -29,6 +29,12 @@ public sealed class Comment
     /// <summary>The text, as plain text.</summary>
     public string Content { get; set; } = string.Empty;
 
+    /// <summary>
+    /// The accounts a local user's comment mentions, for its Note and its deliveries. Empty on posts that aren't public
+    /// or unlisted, and for remote comments.
+    /// </summary>
+    public List<PostMention> Mentions { get; set; } = [];
+
     /// <summary>Text shown in place of the comment until a viewer chooses to read it; null for none.</summary>
     public string? ContentWarning { get; set; }
     public DateTimeOffset CreatedUtc { get; set; } = DateTimeOffset.UtcNow;

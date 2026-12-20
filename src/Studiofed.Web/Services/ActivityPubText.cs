@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.RegularExpressions;
+using Studiofed.Web.Models;
 
 namespace Studiofed.Web.Services;
 
@@ -10,7 +11,8 @@ namespace Studiofed.Web.Services;
 public static partial class ActivityPubText
 {
     /// <param name="tagHref">When given, hashtags become links to it, marked up as Mastodon marks its own.</param>
-    public static string ToHtml(string? text, Func<string, string>? tagHref = null)
+    /// <param name="mentions">Handles among these become links to the account's profile page.</param>
+    public static string ToHtml(string? text, Func<string, string>? tagHref = null, IReadOnlyCollection<PostMention>? mentions = null)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -19,22 +21,30 @@ public static partial class ActivityPubText
 
         var paragraphs = BlankLines().Split(text.Replace("\r\n", "\n").Trim());
         return string.Concat(paragraphs.Select(p =>
-            $"<p>{string.Join("<br>", p.Split('\n').Select(line => Line(line.TrimEnd(), tagHref)))}</p>"));
+            $"<p>{string.Join("<br>", p.Split('\n').Select(line => Line(line.TrimEnd(), tagHref, mentions ?? [])))}</p>"));
     }
 
-    private static string Line(string line, Func<string, string>? tagHref)
+    private static string Line(string line, Func<string, string>? tagHref, IReadOnlyCollection<PostMention> mentions)
     {
-        if (tagHref is null)
+        var links = new List<(Match Match, string Html)>();
+        if (tagHref is not null)
         {
-            return WebUtility.HtmlEncode(line);
+            links.AddRange(PostTags.Hashtag().Matches(line).Select(m => (m, HashtagLink(m.Groups["tag"].Value, tagHref(PostTags.Clean(m.Groups["tag"].Value))))));
+        }
+
+        if (mentions.Count > 0)
+        {
+            links.AddRange(Mentions.Pattern().Matches(line)
+                .Select(m => (Match: m, Mention: mentions.FirstOrDefault(x => !x.Former && x.Written == Mentions.Written(m))))
+                .Where(x => x.Mention is not null)
+                .Select(x => (x.Match, MentionLink(x.Mention!))));
         }
 
         var html = new System.Text.StringBuilder();
         var at = 0;
-        foreach (Match match in PostTags.Hashtag().Matches(line))
+        foreach (var (match, link) in links.OrderBy(x => x.Match.Index))
         {
-            var tag = match.Groups["tag"].Value;
-            html.Append(WebUtility.HtmlEncode(line[at..match.Index])).Append(HashtagLink(tag, tagHref(PostTags.Clean(tag))));
+            html.Append(WebUtility.HtmlEncode(line[at..match.Index])).Append(link);
             at = match.Index + match.Length;
         }
 
@@ -46,13 +56,20 @@ public static partial class ActivityPubText
         => $"<a href=\"{WebUtility.HtmlEncode(href)}\" class=\"mention hashtag\" rel=\"tag\">#<span>{WebUtility.HtmlEncode(tag)}</span></a>";
 
     /// <summary>
+    /// A mention as Mastodon marks up its own, but with the full handle: servers that keep only the text, as this one
+    /// does, would otherwise lose which server the account is on.
+    /// </summary>
+    private static string MentionLink(PostMention mention)
+        => $"<span class=\"h-card\" translate=\"no\"><a href=\"{WebUtility.HtmlEncode(mention.Url)}\" class=\"u-url mention\">@<span>{WebUtility.HtmlEncode(mention.Handle.TrimStart('@'))}</span></a></span>";
+
+    /// <summary>
     /// The caption as HTML, then, in a paragraph of their own, the post's tags it doesn't already mention. Tags given
     /// beside the caption (PostyFox sends them so) otherwise exist only in the Note's tag list, which Mastodon shows
     /// under the post but Iceshrimp and other Misskey forks neither show nor search.
     /// </summary>
-    public static string PostHtml(string? caption, IEnumerable<string> tags, Func<string, string> tagHref)
+    public static string PostHtml(string? caption, IEnumerable<string> tags, Func<string, string> tagHref, IReadOnlyCollection<PostMention>? mentions = null)
     {
-        var html = ToHtml(caption, tagHref);
+        var html = ToHtml(caption, tagHref, mentions);
         var written = PostTags.InText(caption).Select(PostTags.Clean).ToHashSet();
         var missing = tags.Where(t => !written.Contains(PostTags.Clean(t))).ToList();
         return missing.Count == 0

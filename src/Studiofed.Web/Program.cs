@@ -130,6 +130,7 @@ builder.Services.AddScoped<IFederationMonitor, PostgresFederationMonitor>();
 builder.Services.AddScoped<IPublicProfiles, PostgresPublicProfiles>();
 builder.Services.AddScoped<IRemoteActors, RemoteActors>();
 builder.Services.AddScoped<IFollows, Follows>();
+builder.Services.AddScoped<IMentions, Mentions>();
 builder.Services.AddScoped<InboxTrust>();
 builder.Services.AddScoped<ForwardedActivities>();
 builder.Services.AddScoped<IInstanceActor, InstanceActor>();

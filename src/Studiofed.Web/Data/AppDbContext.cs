@@ -90,6 +90,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         modelBuilder.Entity<LocalUser>(entity =>
         {
             entity.Property(x => x.DefaultLicense).HasConversion<string>().HasMaxLength(32);
+            MapMentions(entity.Property(x => x.SummaryMentions));
             entity.Property(x => x.Role).HasConversion<string>().HasMaxLength(16);
             entity.Property(x => x.WatermarkPosition).HasConversion<string>().HasMaxLength(16);
             entity.Property(x => x.WatermarkStyle).HasConversion<string>().HasMaxLength(16);
@@ -319,6 +320,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.HasIndex(x => x.ImportedFrom).IsUnique();
             entity.Property(x => x.ImportedFrom).HasMaxLength(2048);
             entity.Property(x => x.ContentWarning).HasMaxLength(PostLimits.MaxContentWarningLength);
+            MapMentions(entity.Property(x => x.Mentions));
             entity.Ignore(x => x.Ordered);
             entity.Ignore(x => x.Cover);
             entity.HasMany(x => x.Media)
@@ -455,6 +457,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.HasIndex(x => x.RemoteActorId);
             entity.Property(x => x.Uri).HasMaxLength(2048);
             entity.Property(x => x.Content).HasMaxLength(PostLimits.RemoteCommentLength);
+            MapMentions(entity.Property(x => x.Mentions));
             entity.Property(x => x.ContentWarning).HasMaxLength(PostLimits.MaxContentWarningLength);
             entity.HasOne(x => x.Post)
                 .WithMany()
@@ -560,5 +563,13 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
                 .OnDelete(DeleteBehavior.Cascade);
         });
     }
-}
 
+    private static void MapMentions(Microsoft.EntityFrameworkCore.Metadata.Builders.PropertyBuilder<List<PostMention>> property)
+        => property
+            .HasColumnType("jsonb")
+            .HasDefaultValueSql("'[]'::jsonb")
+            .HasConversion(
+                mentions => JsonSerializer.Serialize(mentions, (JsonSerializerOptions?)null),
+                json => JsonSerializer.Deserialize<List<PostMention>>(json, (JsonSerializerOptions?)null) ?? new List<PostMention>(),
+                new ValueComparer<List<PostMention>>((a, b) => a!.SequenceEqual(b!), list => list.Count, list => list.ToList()));
+}

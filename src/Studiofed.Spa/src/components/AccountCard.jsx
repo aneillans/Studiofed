@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { Avatar } from './Avatar';
 import { FollowButton } from './FollowButton';
+import { LinkedText } from './LinkedText';
 
 // One account from /api/follows: picture, name, handle, bio and a follow button. Local people link to their
 // page here; remote people open their page on their own server.
@@ -25,7 +26,7 @@ export function AccountCard({ account, token, onChange, compact = false }) {
         {account.kind === 'local'
           ? <Link className="account-card__link" to={account.profileUrl}>{name}</Link>
           : <a className="account-card__link" href={account.profileUrl} target="_blank" rel="noreferrer noopener">{name}</a>}
-        {!compact && account.summary && <p className="account-card__bio">{account.summary}</p>}
+        {!compact && account.summary && <p className="account-card__bio"><LinkedText text={account.summary} remote={account.kind === 'remote'} /></p>}
       </div>
       {account.state && token && (
         <FollowButton token={token} handle={account.handle} state={account.state} size="sm" onChange={state => onChange?.({ ...account, state })} />

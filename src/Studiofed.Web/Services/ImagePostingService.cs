@@ -17,6 +17,7 @@ public sealed class ImagePostingService : IImagePostingService
     private readonly IRenditionQueue _renditionQueue;
     private readonly ILogger<ImagePostingService> _logger;
     private readonly IAnnounceActivityRepository _announces;
+    private readonly IMentions _mentions;
 
     public ImagePostingService(
         IMediaStorage mediaStorage,
@@ -30,8 +31,10 @@ public sealed class ImagePostingService : IImagePostingService
         IImageMetadataReader metadataReader,
         IRenditionQueue renditionQueue,
         ILogger<ImagePostingService> logger,
-        IAnnounceActivityRepository announces)
+        IAnnounceActivityRepository announces,
+        IMentions mentions)
     {
+        _mentions = mentions;
         _announces = announces;
         _mediaStorage = mediaStorage;
         _imageRepository = imageRepository;
@@ -102,6 +105,10 @@ public sealed class ImagePostingService : IImagePostingService
             License = license ?? user.DefaultLicense
         };
         post.SetSensitivity(sensitivity?.Sensitive ?? false, sensitivity?.ContentWarning);
+        if (visibility != PostVisibility.Private)
+        {
+            post.Mentions = await _mentions.ResolveAsync(request, post, [], cancellationToken);
+        }
 
         try
         {
@@ -126,6 +133,7 @@ public sealed class ImagePostingService : IImagePostingService
         }
 
         await QueueAsync(post, "Create", _activityPubService.BuildCreateActivity(request, post), AudienceFor(visibility), cancellationToken);
+        await QueueForMentionsAsync(post, "Create", _activityPubService.BuildCreateActivity(request, post), post.Mentions, cancellationToken);
         return post;
     }
 
@@ -235,6 +243,8 @@ public sealed class ImagePostingService : IImagePostingService
             post.SetSensitivity(edits.Sensitive ?? post.Sensitive, edits.ContentWarning ?? post.ContentWarning);
         }
 
+        var held = post.Mentions;
+        post.Mentions = await EditedMentionsAsync(request, post, held, cancellationToken);
         post.UpdatedUtc = DateTimeOffset.UtcNow;
         await _imageRepository.UpdateAsync(post, cancellationToken);
 
@@ -261,7 +271,31 @@ public sealed class ImagePostingService : IImagePostingService
         await QueueAsync(post, "Update", _activityPubService.BuildUpdateActivity(request, post), before & after & Inboxes, cancellationToken);
         await QueueAsync(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, previousVisibility), before & ~after & Inboxes, cancellationToken);
         await QueueAsync(post, "Create", _activityPubService.BuildCreateActivity(request, post), (after & ~before & Inboxes) | (after & Audience.Outbox), cancellationToken);
+
+        // The same for the people mentioned: those whose servers hold the post, lose it or newly get it.
+        var kept = post.Mentions.Where(x => held.Any(h => h.Uri == x.Uri)).ToList();
+        await QueueForMentionsAsync(post, "Update", _activityPubService.BuildUpdateActivity(request, post), kept, cancellationToken);
+        await QueueForMentionsAsync(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, previousVisibility), held.Where(x => kept.All(k => k.Uri != x.Uri)), cancellationToken);
+        await QueueForMentionsAsync(post, "Create", _activityPubService.BuildCreateActivity(request, post), post.Mentions.Except(kept), cancellationToken);
         return post;
+    }
+
+    // Someone edited out of the caption is kept as a former mention, since their server still holds the post. When the
+    // post becomes followers-only, people who don't follow the owner lose it instead.
+    private async Task<List<PostMention>> EditedMentionsAsync(HttpRequest request, ImagePost post, List<PostMention> held, CancellationToken cancellationToken)
+    {
+        if (post.Visibility == PostVisibility.Private)
+        {
+            return [];
+        }
+
+        var current = await _mentions.ResolveAsync(request, post, held, cancellationToken);
+        if (post.Visibility != PostVisibility.FollowersOnly)
+        {
+            current.AddRange(held.Where(x => x.Inbox is not null && current.All(c => c.Uri != x.Uri)).Select(x => x with { Former = true }).ToList());
+        }
+
+        return current;
     }
 
     public async Task DeletePostAsync(HttpRequest request, ImagePost post, CancellationToken cancellationToken = default)
@@ -279,6 +313,7 @@ public sealed class ImagePostingService : IImagePostingService
 
         await _activityRepository.RemoveOutboundAsync(OutboxActivityId(post.Id), cancellationToken);
         await QueueAsync(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, post.Visibility), AudienceFor(post.Visibility) & Inboxes, cancellationToken, boosters);
+        await QueueForMentionsAsync(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, post.Visibility), post.Mentions, cancellationToken);
 
         await DeleteObjectsAsync(post, cancellationToken);
     }
@@ -320,6 +355,41 @@ public sealed class ImagePostingService : IImagePostingService
             }
         }
     }
+
+    // To the inboxes of remote people mentioned, besides those who follow the owner: they get the post as followers.
+    private async Task QueueForMentionsAsync(ImagePost post, string type, object activity, IEnumerable<PostMention> mentions, CancellationToken cancellationToken)
+    {
+        var inboxes = mentions.Select(x => x.Inbox).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
+        if (inboxes.Count == 0)
+        {
+            return;
+        }
+
+        var followers = (await _followRequestRepository.ListApprovedForUserAsync(post.Owner!.Username, 1000, cancellationToken))
+            .Where(f => f.FollowerUserId is null && !string.IsNullOrWhiteSpace(f.RemoteInbox))
+            .Select(f => f.RemoteInbox)
+            .ToHashSet(StringComparer.Ordinal);
+        // A server keeps one copy of a post for everyone on it, so while followers keep the post, a Delete for someone
+        // else on their server would take it from them too.
+        var servers = type == "Delete" && post.Visibility == PostVisibility.FollowersOnly
+            ? followers.Select(ServerOf).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : [];
+        var payload = JsonSerializer.Serialize(activity);
+        foreach (var inbox in inboxes.Where(x => !followers.Contains(x) && !servers.Contains(ServerOf(x))))
+        {
+            await _activityRepository.AddOutboundAsync(new FederatedActivity
+            {
+                ActivityId = $"{post.Id}:{type.ToLowerInvariant()}:mention:{Guid.NewGuid():N}",
+                Username = post.Owner!.Username,
+                Type = type,
+                PayloadJson = payload,
+                DestinationInbox = inbox,
+                Direction = ActivityDirection.Outbound
+            }, cancellationToken);
+        }
+    }
+
+    private static string ServerOf(string inbox) => Uri.TryCreate(inbox, UriKind.Absolute, out var uri) ? uri.Authority : inbox;
 
     private async Task QueueAsync(ImagePost post, string type, object activity, Audience audience, CancellationToken cancellationToken, IReadOnlyList<Guid>? boosters = null)
     {

@@ -192,7 +192,7 @@ public sealed class MastodonInstance(
             url = profileUrl,
             uri = urls.Absolute(request, $"/users/{user.Username}"),
             display_name = profile.DisplayName,
-            note = ActivityPubText.ToHtml(profile.Summary),
+            note = ActivityPubText.ToHtml(profile.Summary, mentions: user.SummaryMentions),
             avatar,
             avatar_static = avatar,
             header,

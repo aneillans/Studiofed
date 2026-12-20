@@ -564,6 +564,35 @@ public sealed class ApiProfileControllerTests
         Assert.Equal(System.Text.Json.JsonValueKind.Null, rows[0].GetProperty("post").GetProperty("caption").ValueKind);
     }
 
+    [Fact]
+    public async Task Update_LinksAccountsTheBioMentions_AndTellsFollowersOnlyOfChanges()
+    {
+        var db = TestInbox.NewDb();
+        db.LocalUsers.Add(new LocalUser { Username = "Bob" });
+        await db.SaveChangesAsync();
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "alice@example.com", Summary = "With @bob, @carol@remote.example and @nobody" };
+        var activities = new FakeActivityRepository();
+        var urls = new PublicUrls(Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.FederationOptions()));
+        var controller = BuildController(
+            new FakeUserRepository(user),
+            activityRepo: activities,
+            authUser: new AuthUser(user.Id, "alice", null, UserRole.User, null),
+            mentions: new Mentions(db, new StubRemoteActors(), urls, NullLogger<Mentions>.Instance));
+
+        // Saved unchanged, as a bio from before mentions were looked up would be.
+        Assert.IsType<OkObjectResult>(await controller.Update(new UpdateProfileRequest(Summary: user.Summary), CancellationToken.None));
+
+        var actor = System.Text.Json.JsonSerializer.SerializeToElement(new ActivityPubService().BuildActor(controller.Request, user));
+        Assert.Equal(
+            "<p>With <span class=\"h-card\" translate=\"no\"><a href=\"https://gallery.example/@Bob\" class=\"u-url mention\">@<span>Bob@gallery.example</span></a></span>, "
+            + "<span class=\"h-card\" translate=\"no\"><a href=\"https://remote.example/users/carol\" class=\"u-url mention\">@<span>carol@remote.example</span></a></span> and @nobody</p>",
+            actor.GetProperty("summary").GetString());
+        Assert.Single(activities.Outbound);
+
+        await controller.Update(new UpdateProfileRequest(Summary: user.Summary), CancellationToken.None);
+        Assert.Single(activities.Outbound);
+    }
+
     private static ApiProfileController BuildController(
         IUserRepository? userRepo = null,
         IFollowRequestRepository? followRepo = null,
@@ -571,7 +600,8 @@ public sealed class ApiProfileControllerTests
         IMediaStorage? mediaStorage = null,
         AuthUser? authUser = null,
         IImageProcessor? imageProcessor = null,
-        Studiofed.Web.Data.AppDbContext? db = null)
+        Studiofed.Web.Data.AppDbContext? db = null,
+        IMentions? mentions = null)
     {
         var controller = new ApiProfileController(
             new FakeAuthService(authUser),
@@ -582,7 +612,8 @@ public sealed class ApiProfileControllerTests
             activityRepo ?? new FakeActivityRepository(),
             NullLogger<ApiProfileController>.Instance,
             imageProcessor,
-            db);
+            db,
+            mentions);
 
         controller.ControllerContext = new ControllerContext
         {

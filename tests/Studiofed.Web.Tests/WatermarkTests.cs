@@ -559,7 +559,8 @@ public sealed class WatermarkTests
             new FixedMetadataReader(PhotoExif.Empty),
             queue,
             NullLogger<ImagePostingService>.Instance,
-            new PostgresAnnounceActivityRepository(db));
+            new PostgresAnnounceActivityRepository(db),
+            new NoMentions());
         return (service, queue, storage);
     }
 

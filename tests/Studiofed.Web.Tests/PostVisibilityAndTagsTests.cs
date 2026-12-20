@@ -825,7 +825,8 @@ public sealed class PostVisibilityAndTagsTests
                 new FixedMetadataReader(exif ?? PhotoExif.Empty),
                 Renditions,
                 NullLogger<ImagePostingService>.Instance,
-                new FakeAnnounces());
+                new FakeAnnounces(),
+                new NoMentions());
         }
     }
 

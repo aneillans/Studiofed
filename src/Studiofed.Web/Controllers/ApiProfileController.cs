@@ -20,7 +20,8 @@ public sealed class ApiProfileController(
     IActivityRepository activityRepository,
     ILogger<ApiProfileController> logger,
     IImageProcessor? imageProcessor = null,
-    Data.AppDbContext? db = null) : ControllerBase
+    Data.AppDbContext? db = null,
+    IMentions? mentions = null) : ControllerBase
 {
     [HttpGet]
     public async Task<IActionResult> Get(CancellationToken cancellationToken)
@@ -103,10 +104,16 @@ public sealed class ApiProfileController(
             return ValidationProblem(sizeError);
         }
 
+        // Looked up even when the bio is unchanged, so saving again finds accounts that couldn't be reached before.
+        var summaryMentions = summary is null || mentions is null
+            ? user.SummaryMentions
+            : await mentions.ResolveAsync(Request, summary, user.SummaryMentions, cancellationToken);
+
         var wasManual = !user.AutoApproveFollows;
         var previousLook = (user.WatermarkLicense, user.WatermarkHandle, user.WatermarkPosition, user.WatermarkStyle, user.WatermarkSize);
         var federatedChange = (displayName is not null && displayName != user.DisplayName)
             || (summary is not null && summary != user.Summary)
+            || !summaryMentions.SequenceEqual(user.SummaryMentions)
             || (requestBody.ManuallyApprovesFollowers is { } manual && manual != wasManual)
             || (defaultLicense is { } license && license != user.DefaultLicense);
 
@@ -130,6 +137,7 @@ public sealed class ApiProfileController(
         user.Email = normalizedEmail ?? user.Email;
         user.DisplayName = displayName ?? user.DisplayName;
         user.Summary = summary ?? user.Summary;
+        user.SummaryMentions = summaryMentions;
         if (requestBody.ManuallyApprovesFollowers is { } manuallyApproves)
         {
             user.AutoApproveFollows = !manuallyApproves;
