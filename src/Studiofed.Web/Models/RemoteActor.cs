@@ -17,6 +17,13 @@ public sealed class RemoteActor : IEmojiText
 
     /// <summary>The bio as plain text (remote bios are HTML).</summary>
     public string Summary { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The people the actor's tags mention, so the handles in <see cref="Summary"/> can be linked (see
+    /// <see cref="Services.RemoteMentions"/>).
+    /// </summary>
+    public List<PostMention> SummaryMentions { get; set; } = [];
+
     public string? AvatarUrl { get; set; }
 
     /// <summary>The wide picture across the top of their profile: the actor's <c>image</c>, as Mastodon names it.</summary>

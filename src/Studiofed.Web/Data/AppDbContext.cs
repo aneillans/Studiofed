@@ -318,6 +318,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         modelBuilder.Entity<RemotePost>(entity =>
         {
             entity.Property(x => x.License).HasConversion<string>().HasMaxLength(32);
+            MapMentions(entity.Property(x => x.Mentions));
             entity.HasIndex(x => x.Uri).IsUnique();
             entity.HasIndex(x => new { x.RemoteActorId, x.PublishedUtc });
             entity.HasIndex(x => x.PublishedUtc);
@@ -400,6 +401,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
 
         modelBuilder.Entity<RemoteActor>(entity =>
         {
+            MapMentions(entity.Property(x => x.SummaryMentions));
             entity.HasIndex(x => x.Uri).IsUnique();
             entity.HasIndex(x => x.PublicKeyId);
             entity.HasIndex(x => new { x.Username, x.Domain });

@@ -34,7 +34,7 @@ function CommentText({ comment }) {
   return (
     <span className="comment__text">
       <WarningLabel warning={warning} emojis={comment.emojis} />
-      <LinkedText text={comment.content} remote={comment.kind === 'remote'} emojis={comment.emojis} />
+      <LinkedText text={comment.content} remote={comment.kind === 'remote'} emojis={comment.emojis} mentions={comment.mentions} />
     </span>
   );
 }

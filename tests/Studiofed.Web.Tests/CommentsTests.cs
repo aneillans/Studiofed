@@ -277,6 +277,22 @@ public sealed class CommentsTests
     }
 
     [Fact]
+    public async Task InboundReply_KeepsItsMentions_ForLinkingTheText()
+    {
+        var (db, comments) = New();
+        var post = AddPost(db, AddUser(db, "alice"));
+        var reply = JsonNode.Parse(Reply(Carol, PostUri(post), "https://remote.example/notes/m", content: "<p>@ann look</p>").GetRawText())!.AsObject();
+        var note = reply["object"]!.AsObject();
+        note["tag"] = new JsonArray(new JsonObject { ["type"] = "Mention", ["name"] = "@ann", ["href"] = "https://remote.example/users/ann" });
+
+        await comments.HandleAsync(Request(), JsonDocument.Parse(reply.ToJsonString()).RootElement);
+
+        var stored = await db.Comments.SingleAsync();
+        Assert.Equal([("ann", "@ann@remote.example")], stored.Mentions.Select(x => (x.Written, x.Handle)));
+        Assert.Equal([("ann", "@ann@remote.example")], (await comments.ListAsync(Request(), post.Id)).Single().Mentions!.Select(x => (x.Written, x.Handle)));
+    }
+
+    [Fact]
     public async Task InboundReply_ToAStoredRemotePost_IsStored()
     {
         var (db, comments) = New();

@@ -27,6 +27,8 @@ internal static class RemotePostResponses
             domain = actor.Domain,
             url = post.Url ?? post.Uri,
             caption = post.Content,
+            // Handles in the caption and who they are, since a bare @name there is someone on the author's server.
+            mentions = RemoteMentions.View(post.Mentions),
             altText = cover?.AltText,
             visibility = post.Visibility.ToString(),
             post.Tags,

@@ -80,6 +80,191 @@ public sealed class RemotePostsTests
     }
 
     [Fact]
+    public async Task Create_KeepsItsMentions_NamingBareOnesOnTheAuthorsHandleDomain_AndAnEditReplacesThem()
+    {
+        var (db, posts) = New();
+        Follow(db, true);
+        // The handle's domain can differ from the server's host name (WebFinger), so the actor's is used.
+        var carol = await db.RemoteActors.SingleAsync();
+        carol.Domain = "carol.social";
+        await db.SaveChangesAsync();
+        static System.Text.Json.Nodes.JsonObject Mention(string name, string href) => new() { ["type"] = "Mention", ["name"] = name, ["href"] = href };
+        // As Mastodon sends them: the text shows every mention bare, the tag names someone elsewhere in full.
+        var note = Note("m", content: "<p>With @ann, @zed and @dave@other.example</p>");
+        var tags = note["tag"]!.AsArray();
+        tags.Add(Mention("@ann", "https://remote.example/users/ann"));
+        tags.Add(Mention("@zed@other.example", "https://other.example/users/zed"));
+        tags.Add(Mention("@Dave@other.example", Dave));
+        tags.Add(Mention("@ann", "https://remote.example/users/ann"));
+        tags.Add(Mention("@bad", "javascript:alert(1)"));
+        tags.Add(Mention("", "https://remote.example/users/nameless"));
+
+        await posts.HandleAsync(Activity("Create", Carol, note), forwardedByRelay: false);
+
+        var stored = await db.RemotePosts.AsNoTracking().SingleAsync();
+        Assert.Equal(
+            [("ann", "@ann@carol.social", "https://remote.example/users/ann"), ("zed", "@zed@other.example", "https://other.example/users/zed"), ("dave@other.example", "@dave@other.example", Dave)],
+            stored.Mentions.Select(x => (x.Written, x.Handle, x.Uri)));
+
+        var edited = Note("m", content: "<p>Just @zed now</p>");
+        edited["tag"]!.AsArray().Add(Mention("@zed@other.example", "https://other.example/users/zed"));
+        edited["updated"] = DateTimeOffset.UtcNow.ToString("O");
+        await posts.HandleAsync(Activity("Update", Carol, edited), forwardedByRelay: false);
+
+        Assert.Equal(["zed"], (await db.RemotePosts.AsNoTracking().SingleAsync()).Mentions.Select(x => x.Written));
+    }
+
+    [Fact]
+    public async Task Refresh_AppliesThePostAsItsServerHasItNow()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1", content: "<p>With @ann</p>")), forwardedByRelay: false);
+        Assert.Empty((await db.RemotePosts.AsNoTracking().SingleAsync()).Mentions);
+        var now = Note("1", content: "<p>With @ann</p>", tags: ["sea"]);
+        now["tag"]!.AsArray().Add(new System.Text.Json.Nodes.JsonObject { ["type"] = "Mention", ["name"] = "@ann", ["href"] = "https://remote.example/users/ann" });
+        remote.Objects["https://remote.example/notes/1"] = now.ToJsonString();
+
+        var result = await posts.RefreshAsync("https://remote.example/notes/1");
+
+        Assert.Equal(RefreshPostOutcome.Refreshed, result.Outcome);
+        var stored = await db.RemotePosts.AsNoTracking().SingleAsync();
+        Assert.Equal(["ann"], stored.Mentions.Select(x => x.Written));
+        Assert.Equal(["sea"], stored.Tags);
+        Assert.Equal(RefreshPostOutcome.NotStored, (await posts.RefreshAsync("https://remote.example/notes/other")).Outcome);
+    }
+
+    [Fact]
+    public async Task Create_MatchesMentionsOfTheSameNameOnTwoServers_OnlyInFull()
+    {
+        var (db, posts) = New();
+        Follow(db, true);
+        var note = Note("same", content: "<p>@sam and @sam</p>");
+        note["tag"]!.AsArray().Add(new System.Text.Json.Nodes.JsonObject { ["type"] = "Mention", ["name"] = "@sam@one.example", ["href"] = "https://one.example/users/sam" });
+        note["tag"]!.AsArray().Add(new System.Text.Json.Nodes.JsonObject { ["type"] = "Mention", ["name"] = "@sam@two.example", ["href"] = "https://two.example/users/sam" });
+
+        await posts.HandleAsync(Activity("Create", Carol, note), forwardedByRelay: false);
+
+        // A bare @sam could be either, so neither is linked from it.
+        Assert.Equal(["sam@one.example", "sam@two.example"], (await db.RemotePosts.AsNoTracking().SingleAsync()).Mentions.Select(x => x.Written));
+    }
+
+    [Fact]
+    public async Task Refresh_KeepsThePostsOwnEditTime()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), forwardedByRelay: false);
+        remote.Objects["https://remote.example/notes/1"] = Note("1").ToJsonString();
+
+        await posts.RefreshAsync("https://remote.example/notes/1");
+        Assert.Null((await db.RemotePosts.AsNoTracking().SingleAsync()).UpdatedUtc);
+
+        var edited = Note("1");
+        edited["updated"] = "2026-12-01T10:00:00Z";
+        remote.Objects["https://remote.example/notes/1"] = edited.ToJsonString();
+        await posts.RefreshAsync("https://remote.example/notes/1");
+        Assert.Equal(DateTimeOffset.Parse("2026-12-01T10:00:00Z"), (await db.RemotePosts.AsNoTracking().SingleAsync()).UpdatedUtc);
+    }
+
+    [Fact]
+    public async Task Refresh_KeepsPostsItCantJudge_FollowersOnly_UnaddressedOrAnUncheckedGif()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Note("private", to: [CarolFollowers], cc: [])), forwardedByRelay: false);
+        await posts.HandleAsync(Activity("Create", Carol, Note("bare")), forwardedByRelay: false);
+        await posts.HandleAsync(Activity("Create", Carol, Note("video")), forwardedByRelay: false);
+        Assert.Equal(RemotePostVisibility.FollowersOnly, (await db.RemotePosts.AsNoTracking().SingleAsync(x => x.Uri.EndsWith("/private"))).Visibility);
+
+        // Mastodon answers 404 for a followers-only post to someone not following.
+        remote.Gone.Add("https://remote.example/notes/private");
+        var bare = Note("bare");
+        bare.Remove("to");
+        bare.Remove("cc");
+        remote.Objects["https://remote.example/notes/bare"] = bare.ToJsonString();
+        // Its video is its GIF, but the check couldn't say (no GIF checker here).
+        remote.Objects["https://remote.example/notes/video"] = Note("video", images: 0, extra: [Attachment("https://media.remote.example/v.mp4", "video/mp4")]).ToJsonString();
+
+        Assert.Equal(RefreshPostOutcome.Failed, (await posts.RefreshAsync("https://remote.example/notes/private")).Outcome);
+        Assert.Equal(RefreshPostOutcome.Failed, (await posts.RefreshAsync("https://remote.example/notes/bare")).Outcome);
+        Assert.Equal(RefreshPostOutcome.Failed, (await posts.RefreshAsync("https://remote.example/notes/video")).Outcome);
+        Assert.Equal(3, await db.RemotePosts.CountAsync());
+    }
+
+    [Fact]
+    public async Task Refresh_RemovesAPostNowDirect()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), forwardedByRelay: false);
+        remote.Objects["https://remote.example/notes/1"] = Note("1", to: ["https://studiofed.example/users/alice"], cc: []).ToJsonString();
+
+        var result = await posts.RefreshAsync("https://remote.example/notes/1");
+
+        Assert.Equal((RefreshPostOutcome.Removed, "now a direct message"), (result.Outcome, result.Reason));
+        Assert.Empty(db.RemotePosts);
+    }
+
+    [Fact]
+    public async Task Refresh_RemovesAPostThatsGone_OrNoLongerAPhoto_AndLeavesOneThatCantBeFetched()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        Follow(db, true);
+        foreach (var slug in new[] { "gone", "text", "down", "forged" })
+        {
+            await posts.HandleAsync(Activity("Create", Carol, Note(slug)), forwardedByRelay: false);
+        }
+
+        remote.Gone.Add("https://remote.example/notes/gone");
+        remote.Objects["https://remote.example/notes/text"] = Note("text", images: 0).ToJsonString();
+        remote.Objects["https://remote.example/notes/forged"] = Note("forged", attributedTo: Dave).ToJsonString();
+
+        Assert.Equal(RefreshPostOutcome.Removed, (await posts.RefreshAsync("https://remote.example/notes/gone")).Outcome);
+        Assert.Equal(RefreshPostOutcome.Removed, (await posts.RefreshAsync("https://remote.example/notes/text")).Outcome);
+        Assert.Equal(RefreshPostOutcome.Failed, (await posts.RefreshAsync("https://remote.example/notes/down")).Outcome);
+        Assert.Equal(RefreshPostOutcome.Failed, (await posts.RefreshAsync("https://remote.example/notes/forged")).Outcome);
+        Assert.Equal(["https://remote.example/notes/down", "https://remote.example/notes/forged"], await db.RemotePosts.Select(x => x.Uri).OrderBy(x => x).ToListAsync());
+    }
+
+    [Fact]
+    public async Task RefreshCommand_RefreshesTheChosenPosts_AndSkipsSuspendedServers()
+    {
+        var name = Guid.NewGuid().ToString();
+        AppDbContext NewDb() => new(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(name).Options);
+        var remote = new StubRemoteActors();
+        var options = Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = "https://studiofed.example" });
+        var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+        Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped(services, _ => NewDb());
+        Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<IRemotePosts>(services,
+            x => new RemotePosts(Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<AppDbContext>(x), remote, options, NullLogger<RemotePosts>.Instance));
+        using var provider = Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions.BuildServiceProvider(services);
+        using (var db = NewDb())
+        {
+            Follow(db, true);
+            var dave = new RemoteActor { Uri = Dave, Username = "dave", Domain = "other.example", Inbox = $"{Dave}/inbox" };
+            db.RemoteActors.Add(dave);
+            db.BlockedDomains.Add(new BlockedDomain { Domain = "other.example", Severity = DomainBlockSeverity.Suspend });
+            await db.SaveChangesAsync();
+            var carol = await db.RemoteActors.SingleAsync(x => x.Uri == Carol);
+            db.RemotePosts.Add(new RemotePost { Uri = "https://remote.example/notes/1", RemoteActorId = carol.Id, Content = "old", Visibility = RemotePostVisibility.Public, PublishedUtc = DateTimeOffset.UtcNow });
+            db.RemotePosts.Add(new RemotePost { Uri = "https://other.example/notes/2", RemoteActorId = dave.Id, Content = "old", Visibility = RemotePostVisibility.Public, PublishedUtc = DateTimeOffset.UtcNow });
+            await db.SaveChangesAsync();
+        }
+
+        remote.Objects["https://remote.example/notes/1"] = Note("1").ToJsonString();
+
+        Assert.Equal(0, await Studiofed.Web.Commands.RefreshRemotePostsCommand.RunAsync(provider, ["--all"]));
+
+        using var check = NewDb();
+        Assert.Equal("Golden hour\nat the pier", (await check.RemotePosts.SingleAsync(x => x.Uri == "https://remote.example/notes/1")).Content);
+        Assert.Equal("old", (await check.RemotePosts.SingleAsync(x => x.Uri == "https://other.example/notes/2")).Content);
+        Assert.DoesNotContain("https://other.example/notes/2", remote.Fetched);
+        Assert.Equal(1, await Studiofed.Web.Commands.RefreshRemotePostsCommand.RunAsync(provider, ["--post", "https://remote.example/notes/missing"]));
+        Assert.Equal(2, await Studiofed.Web.Commands.RefreshRemotePostsCommand.RunAsync(provider, []));
+    }
+
+    [Fact]
     public async Task Create_SkipsPostsWithoutAnImage_ButKeepsOtherAttachmentsAlongsideOne()
     {
         var (db, posts) = New();

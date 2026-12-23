@@ -356,6 +356,22 @@ public sealed class FollowsTests
     }
 
     [Fact]
+    public void ParseActor_KeepsTheMentionsInItsBio_FromItsLinks()
+    {
+        // As Mastodon sends a bio: mention links, bare whoever's server they're on, and no Mention tags.
+        var actor = RemoteActors.Parse(Json("""
+        {"id":"https://remote.example/users/dan","type":"Person","inbox":"https://remote.example/users/dan/inbox",
+         "summary":"<p>Partner of <span class=\"h-card\"><a href=\"https://remote.example/@ann\" class=\"u-url mention\">@<span>ann</span></a></span>, friend of <a href=\"https://other.example/@zed\" class=\"u-url mention\">@<span>zed</span></a>. <a href=\"https://remote.example/tags/cats\" class=\"mention hashtag\" rel=\"tag\">#<span>cats</span></a></p>",
+         "tag":[{"type":"Emoji","name":":owo:"}]}
+        """), new Uri("https://remote.example/users/dan"))!;
+
+        Assert.Equal("Partner of @ann, friend of @zed. #cats", actor.Summary);
+        Assert.Equal(
+            [("ann", "@ann@remote.example", "https://remote.example/@ann"), ("zed", "@zed@other.example", "https://other.example/@zed")],
+            actor.SummaryMentions.Select(x => (x.Written, x.Handle, x.Url)));
+    }
+
+    [Fact]
     public void ParseActor_RefusesAnActorFromAnotherHost()
         => Assert.Null(RemoteActors.Parse(Json("""{"id":"https://victim.example/users/bob","type":"Person","inbox":"https://evil.example/inbox"}"""), new Uri("https://evil.example/users/bob")));
 

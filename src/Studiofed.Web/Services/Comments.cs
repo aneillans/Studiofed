@@ -24,7 +24,8 @@ public sealed record CommentView(
     DateTimeOffset CreatedUtc,
     string? ContentWarning = null,
     IReadOnlyList<EmojiView>? Emojis = null,
-    PostVisibility Visibility = PostVisibility.Public);
+    PostVisibility Visibility = PostVisibility.Public,
+    IReadOnlyList<PostMention>? Mentions = null);
 
 /// <summary>
 /// Comments on local posts and on posts kept from other servers. Each has its own visibility, as a Mastodon reply does
@@ -290,7 +291,8 @@ public sealed class Comments(
             ContentWarning = WarningOf(obj),
             CreatedUtc = InboundChecks.TimeOr(obj, "published", now),
             Visibility = visibility,
-            AddressedUserIds = addressed
+            AddressedUserIds = addressed,
+            Mentions = RemoteMentions.Of(obj, actor, await ActorDomainAsync(actor, cancellationToken), HtmlOf(obj), content)
         };
 
         if (await InboundChecks.LocalPostIdAsync(db, urls, inReplyTo, request, cancellationToken) is { } postId)
@@ -358,6 +360,11 @@ public sealed class Comments(
         return (visibility, await LocalUserIdsAsync(request, to.Concat(cc).Concat(mentioned), cancellationToken));
     }
 
+    // The domain in the actor's handle, which can differ from its server's host name; the host when it isn't stored.
+    private async Task<string> ActorDomainAsync(string actor, CancellationToken cancellationToken)
+        => await db.RemoteActors.AsNoTracking().Where(x => x.Uri == actor).Select(x => x.Domain).FirstOrDefaultAsync(cancellationToken)
+           ?? CustomEmojis.DomainOf(actor);
+
     private Task<bool> FollowedHereAsync(string actor, CancellationToken cancellationToken)
         => db.RemoteFollows.AnyAsync(x => x.State == RemoteFollowState.Accepted && x.RemoteActor!.Uri == actor, cancellationToken);
 
@@ -392,6 +399,7 @@ public sealed class Comments(
 
         comment.Content = content;
         comment.ContentWarning = WarningOf(obj);
+        comment.Mentions = RemoteMentions.Of(obj, actor, await ActorDomainAsync(actor, cancellationToken), HtmlOf(obj), content);
         comment.UpdatedUtc = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
         await CustomEmojis.KeepAsync(db, CustomEmojis.DomainOf(actor), CustomEmojis.TagsOf(obj), cancellationToken);
@@ -413,13 +421,15 @@ public sealed class Comments(
         await db.SaveChangesAsync(cancellationToken);
     }
 
-    private static string ContentOf(JsonElement obj)
-    {
-        var html = InboundChecks.Text(obj, "content")
+    private static string? HtmlOf(JsonElement obj)
+        => InboundChecks.Text(obj, "content")
             ?? (obj.TryGetProperty("contentMap", out var map) && map.ValueKind == JsonValueKind.Object
                 ? map.EnumerateObject().Select(p => p.Value).FirstOrDefault(v => v.ValueKind == JsonValueKind.String).GetString()
                 : null);
-        var text = ActivityPubText.FromHtml(html).Trim();
+
+    private static string ContentOf(JsonElement obj)
+    {
+        var text = ActivityPubText.FromHtml(HtmlOf(obj)).Trim();
         return text.Length <= PostLimits.RemoteCommentLength ? text : text[..PostLimits.RemoteCommentLength];
     }
 
@@ -488,7 +498,8 @@ public sealed class Comments(
                 c.CreatedUtc,
                 c.ContentWarning,
                 EmojiView.From(c.Emojis, c.LocalUser?.Emojis ?? actors.GetValueOrDefault(c.RemoteActorId ?? string.Empty)?.Emojis),
-                c.Visibility))
+                c.Visibility,
+                c.Mentions))
             .ToList();
     }
 
@@ -496,6 +507,6 @@ public sealed class Comments(
     {
         var author = await db.LocalUsers.AsNoTracking().FirstAsync(x => x.Id == authorId, cancellationToken);
         await CustomEmojis.AttachAsync(db, [author], cancellationToken);
-        return new CommentView(comment.Id, AccountSummary.Local(author, urls.HandleDomain(request)), authorId, comment.Content, null, comment.CreatedUtc, comment.ContentWarning, EmojiView.From(comment.Emojis, author.Emojis), comment.Visibility);
+        return new CommentView(comment.Id, AccountSummary.Local(author, urls.HandleDomain(request)), authorId, comment.Content, null, comment.CreatedUtc, comment.ContentWarning, EmojiView.From(comment.Emojis, author.Emojis), comment.Visibility, comment.Mentions);
     }
 }
