@@ -116,7 +116,8 @@ public sealed partial class RemoteActors(
         // As Mastodon does: only a 410 says the account was deleted. A 404 can be a server set up wrongly.
         if (known is not null && status == System.Net.HttpStatusCode.Gone)
         {
-            await RemoveAsync(known, cancellationToken);
+            await RemoveAsync(db, known, cancellationToken);
+            logger.LogInformation("Removed {Actor}: its server says it's gone", known.Uri);
             return null;
         }
 
@@ -328,8 +329,11 @@ public sealed partial class RemoteActors(
 
     private bool AllowedScheme(Uri uri) => uri.Scheme == Uri.UriSchemeHttps || (options.Value.AllowLocalNetwork && uri.Scheme == Uri.UriSchemeHttp);
 
-    // Blocks and reports of the account stay.
-    private async Task RemoveAsync(RemoteActor actor, CancellationToken cancellationToken)
+    /// <summary>
+    /// Removes a stored actor with everything of theirs: posts, boosts, follows in either direction, comments and
+    /// likes. Blocks and reports of the account stay.
+    /// </summary>
+    public static async Task RemoveAsync(AppDbContext db, RemoteActor actor, CancellationToken cancellationToken = default)
     {
         await RemotePosts.ForgetAccountAsync(db, actor.Uri, cancellationToken);
         db.Comments.RemoveRange(db.Comments.Where(x => x.RemoteActorId == actor.Uri));
@@ -337,7 +341,6 @@ public sealed partial class RemoteActors(
         db.AnnounceActivities.RemoveRange(db.AnnounceActivities.Where(x => x.RemoteActorId == actor.Uri));
         db.RemoteActors.Remove(actor);
         await db.SaveChangesAsync(cancellationToken);
-        logger.LogInformation("Removed {Actor}: its server says it's gone", actor.Uri);
     }
 
     private async Task<JsonDocument?> FetchJsonAsync(string url, string accept, bool signed, CancellationToken cancellationToken)
