@@ -183,6 +183,83 @@ public sealed class RefreshRemoteProfilesTests
     public async Task BadOptions_Exit2(params string[] args)
         => Assert.Equal(2, await new Kit().RunAsync(args));
 
+    // ---- prune-remote-account ----
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.Gone)]
+    public async Task Prune_RemovesOnlyTheNamedAccount_WhenItsServerNoLongerHasIt(HttpStatusCode status)
+    {
+        var kit = new Kit();
+        kit.Store("Bob", "red.example");
+        kit.Store("ann", "red.example");
+        kit.Http.Refuse("Bob", "red.example", status);
+        await using (var before = kit.NewDb())
+        {
+            var bob = await before.RemoteActors.SingleAsync(x => x.Username == "Bob");
+            before.AddRange(
+                new RemotePost { Uri = $"{bob.Uri}/1", RemoteActorId = bob.Id },
+                new BlockedUser { RemoteActorId = bob.Uri });
+            await before.SaveChangesAsync();
+        }
+
+        Assert.Equal(0, await kit.PruneAsync("--account", "@bob@RED.example"));
+
+        await using var db = kit.NewDb();
+        Assert.Equal("ann", (await db.RemoteActors.SingleAsync()).Username);
+        Assert.Empty(await db.RemotePosts.ToListAsync());
+        Assert.Single(await db.BlockedUsers.ToListAsync());
+        Assert.Equal(["https://red.example/users/Bob"], kit.Http.Requested);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.BadGateway)]
+    public async Task Prune_KeepsAnAccount_ItsServerDoesntSayIsGone(HttpStatusCode status)
+    {
+        var kit = new Kit();
+        kit.Store("bob", "red.example");
+        kit.Store("ann", "red.example");
+        if (status == HttpStatusCode.OK)
+        {
+            kit.Http.Serve("bob", "red.example", "Bob");
+        }
+        else
+        {
+            kit.Http.Refuse("bob", "red.example", status);
+        }
+
+        // Ann is gone, and still removed.
+        Assert.Equal(1, await kit.PruneAsync("--account", "bob@red.example", "--account", "ann@red.example"));
+
+        await using var db = kit.NewDb();
+        Assert.Equal("bob", (await db.RemoteActors.SingleAsync()).Username);
+    }
+
+    [Fact]
+    public async Task Prune_DryRun_RemovesNothing()
+    {
+        var kit = new Kit();
+        kit.Store("bob", "red.example");
+
+        Assert.Equal(0, await kit.PruneAsync("--account", "bob@red.example", "--dry-run"));
+
+        Assert.NotNull(await kit.ActorAsync("bob"));
+    }
+
+    [Fact]
+    public async Task Prune_AnAccountNotStoredHere_Exits1()
+        => Assert.Equal(1, await new Kit().PruneAsync("--account", "nobody@red.example"));
+
+    [Theory]
+    [InlineData]
+    [InlineData("--dry-run")]
+    [InlineData("--account")]
+    [InlineData("--all")]
+    public async Task Prune_BadOptions_Exit2(params string[] args)
+        => Assert.Equal(2, await new Kit().PruneAsync(args));
+
     private sealed class Kit
     {
         private readonly string _name = Guid.NewGuid().ToString();
@@ -206,6 +283,8 @@ public sealed class RefreshRemoteProfilesTests
         public AppDbContext NewDb() => new(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(_name).Options);
 
         public Task<int> RunAsync(params string[] args) => RefreshRemoteProfilesCommand.RunAsync(_services, args);
+
+        public Task<int> PruneAsync(params string[] args) => PruneRemoteAccountCommand.RunAsync(_services, args);
 
         public async Task<RemoteActor?> ResolveAsync(string username, string domain)
         {
