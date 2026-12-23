@@ -42,6 +42,13 @@ public sealed class RemotePost : IEmojiText
     /// <summary>The licence the author gave it (the Note's FEP-6757 license), when it's one Studiofed knows.</summary>
     public PhotoLicense? License { get; set; }
     public List<string> Tags { get; set; } = [];
+
+    /// <summary>
+    /// The people its Note's tags mention, so the handles in <see cref="Content"/> can be linked (see
+    /// <see cref="Services.RemoteMentions"/>).
+    /// </summary>
+    public List<PostMention> Mentions { get; set; } = [];
+
     public RemotePostVisibility Visibility { get; set; }
 
     /// <summary>When the author's server says it was published, but never later than when it arrived.</summary>

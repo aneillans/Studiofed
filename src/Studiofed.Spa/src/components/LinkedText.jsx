@@ -24,17 +24,24 @@ function profilePath(username, server) {
   return !host || host === window.location.hostname ? `/@${username}` : `/@${username}@${host}`;
 }
 
-function linkTagsAndMentions(text, offset, parts, remote) {
+// Where a bare @name in remote text goes: the account its Mention tag named (handle @user@server), if any.
+function mentionedPath(localName, mentions) {
+  const handle = mentions?.find(m => m.written === localName.toLowerCase())?.handle;
+  const [, username, server] = handle?.match(/^@?([^@]+)@(.+)$/) || [];
+  return username ? profilePath(username, server) : null;
+}
+
+function linkTagsAndMentions(text, offset, parts, remote, mentions) {
   let at = 0;
-  for (const match of text.matchAll(remote ? REMOTE_TEXT : LOCAL_TEXT)) {
+  for (const match of text.matchAll(remote && !mentions?.length ? REMOTE_TEXT : LOCAL_TEXT)) {
     const [shown, tag, username, server, localName] = match;
+    const to = tag
+      ? `/explore?tag=${encodeURIComponent(tag.toLowerCase())}`
+      : localName && remote ? mentionedPath(localName, mentions) : profilePath(username ?? localName, server);
+    if (!to) continue;
     if (match.index > at) parts.push(text.slice(at, match.index));
     parts.push(
-      <Link
-        key={`t${offset + match.index}`}
-        className="hashtag-link"
-        to={tag ? `/explore?tag=${encodeURIComponent(tag.toLowerCase())}` : profilePath(username ?? localName, server)}
-      >
+      <Link key={`t${offset + match.index}`} className="hashtag-link" to={to}>
         {shown}
       </Link>
     );
@@ -45,15 +52,15 @@ function linkTagsAndMentions(text, offset, parts, remote) {
 
 // Plain text with its web addresses, hashtags and handles linked: hashtags to their Explore page, handles
 // to the person's profile page. With remote, the text came from another server, where a bare @name is someone there,
-// so only full handles are linked.
+// so only full handles are linked, and bare names its Mention tags say who they are (`mentions`: { written, handle }).
 // Line breaks are kept as text: the container decides whether they show (white-space: pre-line).
 // `emojis` are the custom emoji the text uses (see EmojiText).
-export function LinkedText({ text, remote = false, emojis }) {
+export function LinkedText({ text, remote = false, emojis, mentions }) {
   if (!text) return null;
   const parts = [];
   let at = 0;
   for (const match of text.matchAll(URL_PATTERN)) {
-    if (match.index > at) linkTagsAndMentions(text.slice(at, match.index), at, parts, remote);
+    if (match.index > at) linkTagsAndMentions(text.slice(at, match.index), at, parts, remote, mentions);
     parts.push(
       <a key={`u${match.index}`} className="hashtag-link" href={match[0]} target="_blank" rel="noopener noreferrer nofollow ugc">
         {match[0]}
@@ -61,6 +68,6 @@ export function LinkedText({ text, remote = false, emojis }) {
     );
     at = match.index + match[0].length;
   }
-  if (at < text.length) linkTagsAndMentions(text.slice(at), at, parts, remote);
+  if (at < text.length) linkTagsAndMentions(text.slice(at), at, parts, remote, mentions);
   return <>{parts.map((part, i) => (typeof part === 'string' ? <Fragment key={`s${i}`}><EmojiText text={part} emojis={emojis} /></Fragment> : part))}</>;
 }

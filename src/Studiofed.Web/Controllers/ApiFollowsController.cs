@@ -104,6 +104,8 @@ public sealed class ApiFollowsController(
                 ? (string.IsNullOrWhiteSpace(local.DisplayName) ? local.Username : local.DisplayName)
                 : remote!.DisplayName,
             summary = local?.Summary ?? remote!.Summary,
+            // Handles in the bio and who they are, since a bare @name in a remote bio is someone on that server.
+            mentions = RemoteMentions.View(local?.SummaryMentions ?? remote!.SummaryMentions),
             // The custom emoji in the name and bio.
             emojis = EmojiView.From(local?.Emojis ?? remote!.Emojis),
             avatarUrl = local is not null ? MediaUrls.ResolveAvatarUrl(local.Username, local.IconUrl) : remote!.AvatarUrl,

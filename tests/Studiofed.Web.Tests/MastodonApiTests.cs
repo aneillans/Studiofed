@@ -361,6 +361,27 @@ public sealed class MastodonApiTests
     }
 
     [Fact]
+    public async Task RemoteAccount_LinksTheMentionsInTheirBio()
+    {
+        var db = TestInbox.NewDb();
+        var actor = new RemoteActor
+        {
+            Uri = "https://remote.example/users/carol",
+            Username = "carol",
+            Domain = "remote.example",
+            Inbox = "https://remote.example/inbox",
+            Summary = "Partner of @ann",
+            SummaryMentions = [new PostMention("ann", "@ann@remote.example", "https://remote.example/users/ann", "https://remote.example/users/ann", null)]
+        };
+        db.RemoteActors.Add(actor);
+        await db.SaveChangesAsync();
+
+        var account = JsonSerializer.SerializeToElement(await Entities(db).AccountAsync(Request(), new AccountRef(null, actor, actor.Uri)));
+
+        Assert.Contains("@<span>ann@remote.example</span></a>", account.GetProperty("note").GetString());
+    }
+
+    [Fact]
     public async Task Lookup_FetchesUnknownRemoteAccounts_OnlyForSignedInPeople()
     {
         var db = TestInbox.NewDb();
@@ -552,6 +573,23 @@ public sealed class MastodonApiTests
         Assert.Equal("carol@remote.example", carol.GetProperty("acct").GetString());
         var carols = JsonArray(await Accounts(db, null).Statuses(remote.RemoteActorId, cancellationToken: default));
         Assert.Equal(remote.Id.ToString(), carols.Single().GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task RemoteStatus_LinksTheMentionsItsTagsNamed()
+    {
+        var db = TestInbox.NewDb();
+        var alice = AddUser(db, "alice");
+        var remote = AddRemotePost(db);
+        remote.Content = "With @ann";
+        remote.Mentions = [new PostMention("ann", "@ann@remote.example", "https://remote.example/users/ann", "https://remote.example/users/ann", null)];
+        await db.SaveChangesAsync();
+
+        var status = Json(await Statuses(db, alice).Get(remote.Id, default));
+
+        Assert.Contains("<a href=\"https://remote.example/users/ann\" class=\"u-url mention\">@<span>ann@remote.example</span></a>", status.GetProperty("content").GetString());
+        var mention = status.GetProperty("mentions").EnumerateArray().Single();
+        Assert.Equal(("ann", "ann@remote.example"), (mention.GetProperty("username").GetString(), mention.GetProperty("acct").GetString()));
     }
 
     [Fact]

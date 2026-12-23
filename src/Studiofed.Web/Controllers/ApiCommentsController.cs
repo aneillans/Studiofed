@@ -188,6 +188,8 @@ public sealed class ApiCommentsController(
         comment.CreatedUtc,
         // Public, Unlisted, FollowersOnly or Private, as posts give theirs.
         visibility = comment.Visibility.ToString(),
+        // Handles in the text and who they are, since a bare @name in a remote comment is someone on its author's server.
+        mentions = RemoteMentions.View(comment.Mentions ?? []),
         canDelete = CanDelete(comment.AuthorUserId, postOwnerId, viewer)
     };
 }

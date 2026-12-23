@@ -200,6 +200,7 @@ public sealed partial class RemoteActors(
         }
 
         var username = Text(root, "preferredUsername") ?? idUri.Segments.LastOrDefault()?.Trim('/') ?? "unknown";
+        var summary = Limit(ActivityPubText.FromHtml(Text(root, "summary")), 2000) ?? string.Empty;
         return new RemoteActor
         {
             Uri = id,
@@ -207,7 +208,9 @@ public sealed partial class RemoteActors(
             Username = username,
             Domain = idUri.Authority.ToLowerInvariant(),
             DisplayName = Limit(Text(root, "name"), 200) is { Length: > 0 } name ? name : username,
-            Summary = Limit(ActivityPubText.FromHtml(Text(root, "summary")), 2000) ?? string.Empty,
+            Summary = summary,
+            // Actors have no Mention tags (Mastodon's carry only emoji), so the bio's mention links say who's meant.
+            SummaryMentions = RemoteMentions.Of(root, id, idUri.Authority.ToLowerInvariant(), Text(root, "summary"), summary),
             AvatarUrl = HttpsUrl(LinkUrl(root, "icon")),
             HeaderUrl = HttpsUrl(LinkUrl(root, "image")),
             ProfileUrl = HttpsUrl(LinkUrl(root, "url")) ?? id,
@@ -404,6 +407,7 @@ public sealed partial class RemoteActors(
         to.Domain = from.Domain;
         to.DisplayName = from.DisplayName;
         to.Summary = from.Summary;
+        to.SummaryMentions = from.SummaryMentions;
         to.AvatarUrl = from.AvatarUrl;
         to.HeaderUrl = from.HeaderUrl;
         to.ProfileUrl = from.ProfileUrl;

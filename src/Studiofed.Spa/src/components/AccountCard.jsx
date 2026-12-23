@@ -27,7 +27,7 @@ export function AccountCard({ account, token, onChange, compact = false }) {
         {account.kind === 'local'
           ? <Link className="account-card__link" to={account.profileUrl}>{name}</Link>
           : <a className="account-card__link" href={account.profileUrl} target="_blank" rel="noreferrer noopener">{name}</a>}
-        {!compact && account.summary && <p className="account-card__bio"><LinkedText text={account.summary} remote={account.kind === 'remote'} emojis={account.emojis} /></p>}
+        {!compact && account.summary && <p className="account-card__bio"><LinkedText text={account.summary} remote={account.kind === 'remote'} emojis={account.emojis} mentions={account.mentions} /></p>}
       </div>
       {account.state && token && (
         <FollowButton token={token} handle={account.handle} state={account.state} size="sm" onChange={state => onChange?.({ ...account, state })} />

@@ -152,7 +152,7 @@ public sealed class MastodonEntities(AppDbContext db, PublicUrls urls, ILikes li
             url = actor.ProfileUrl ?? actor.Uri,
             uri = actor.Uri,
             display_name = string.IsNullOrWhiteSpace(actor.DisplayName) ? actor.Username : actor.DisplayName,
-            note = ActivityPubText.ToHtml(actor.Summary),
+            note = ActivityPubText.ToHtml(actor.Summary, mentions: actor.SummaryMentions),
             avatar = actor.AvatarUrl ?? placeholder,
             avatar_static = actor.AvatarUrl ?? placeholder,
             header = actor.HeaderUrl ?? placeholder,
@@ -245,7 +245,7 @@ public sealed class MastodonEntities(AppDbContext db, PublicUrls urls, ILikes li
             context.Accounts[key] = account;
         }
 
-        var mentioned = sources.SelectMany(s => s.Post?.Mentions ?? s.Comment?.Mentions ?? []).Select(m => m.Uri).Distinct().ToList();
+        var mentioned = sources.SelectMany(s => s.Post?.Mentions ?? s.RemotePost?.Mentions ?? s.Comment?.Mentions ?? []).Select(m => m.Uri).Distinct().ToList();
         foreach (var (uri, id) in await MentionIdsAsync(request, mentioned, cancellationToken))
         {
             context.MentionIds[uri] = id;
@@ -374,7 +374,7 @@ public sealed class MastodonEntities(AppDbContext db, PublicUrls urls, ILikes li
             editedUtc: post.UpdatedUtc,
             favourited: likeStats.LikedByMe,
             reblogged: boostStats.BoostedByMe,
-            content: ActivityPubText.PostHtml(post.Content, post.Tags, tag => TagUrl(request, tag)),
+            content: ActivityPubText.PostHtml(post.Content, post.Tags, tag => TagUrl(request, tag), post.Mentions),
             account: context.Accounts[Key(new AccountRef(Remote: post.RemoteActor))],
             // A server blocked with reject media has its images left out.
             media: post.MediaHidden ? [] : post.Ordered.Select(m =>
@@ -389,7 +389,7 @@ public sealed class MastodonEntities(AppDbContext db, PublicUrls urls, ILikes li
                 };
                 return Attachment(m.Id, type, m.Url, m.Kind == RemoteMediaKind.Image ? m.Url : null, m.Url, m.Width, m.Height, m.AltText, m.BlurHash);
             }),
-            mentions: [],
+            mentions: Mentions(post.Mentions, context),
             tags: post.Tags.Select(t => Tag(request, t)),
             emojis: Emojis(request, post.Emojis));
     }

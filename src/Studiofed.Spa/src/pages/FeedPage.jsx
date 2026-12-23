@@ -110,7 +110,7 @@ function FeedCard({ post, index, token }) {
         <p className="feed-card__caption">
           <span className="name">@{post.username}</span>
           <WarningLabel warning={sensitivity.warning} emojis={post.emojis} />
-          <LinkedText text={post.caption} remote={Boolean(post.remote)} emojis={post.emojis} />
+          <LinkedText text={post.caption} remote={Boolean(post.remote)} emojis={post.emojis} mentions={post.mentions} />
         </p>
       )}
 

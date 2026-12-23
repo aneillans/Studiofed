@@ -387,7 +387,7 @@ export function PhotoPage({ remote = false }) {
                 {post.caption && !sensitivity.hideText && (
                   <div className="stack stack--sm">
                     <WarningLabel warning={sensitivity.warning} emojis={post.emojis} />
-                    <p className="photo-caption"><LinkedText text={post.caption} remote={Boolean(post.remote)} emojis={post.emojis} /></p>
+                    <p className="photo-caption"><LinkedText text={post.caption} remote={Boolean(post.remote)} emojis={post.emojis} mentions={post.mentions} /></p>
                   </div>
                 )}
 

@@ -43,6 +43,13 @@ public interface IRemotePosts
     Task<FetchPostResult> FetchAsync(string objectId, bool dryRun, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Fetches a stored post from its own server again and applies it as an edit, for posts stored before something
+    /// new was kept from them, or stored wrong. One its server says is gone, or that's no longer a photo post it can
+    /// show, is removed; one that can't be fetched is left as it is.
+    /// </summary>
+    Task<RefreshPostResult> RefreshAsync(string objectId, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Reads the outboxes of up to <paramref name="maxActors"/> followed accounts not read yet and keeps their recent
     /// photo posts, so following someone shows more than what they post next. Returns how many accounts it read.
     /// </summary>
@@ -363,6 +370,81 @@ public sealed class RemotePosts(
             db.ChangeTracker.Clear();
             return new FetchPostResult(FetchPostOutcome.Failed, ex.GetBaseException().Message, post);
         }
+    }
+
+    public async Task<RefreshPostResult> RefreshAsync(string objectId, CancellationToken cancellationToken = default)
+    {
+        var stored = await db.RemotePosts.Include(x => x.RemoteActor).Include(x => x.Media).FirstOrDefaultAsync(x => x.Uri == objectId, cancellationToken);
+        if (stored is null)
+        {
+            return new RefreshPostResult(RefreshPostOutcome.NotStored, null);
+        }
+
+        using var fetched = await remoteActors.FetchObjectAsync(objectId, cancellationToken);
+        if (fetched is null)
+        {
+            // Mastodon answers 404 for a followers-only post to anyone not following, as this server's own actor isn't,
+            // so for those not being able to fetch it says nothing about whether it's gone.
+            if (stored.Visibility == RemotePostVisibility.FollowersOnly)
+            {
+                return new RefreshPostResult(RefreshPostOutcome.Failed, "couldn't be fetched; followers-only posts can't be checked");
+            }
+
+            if (!await remoteActors.IsGoneAsync(objectId, cancellationToken))
+            {
+                return new RefreshPostResult(RefreshPostOutcome.Failed, "couldn't be fetched from its server");
+            }
+
+            db.RemotePosts.Remove(stored);
+            await db.SaveChangesAsync(cancellationToken);
+            return new RefreshPostResult(RefreshPostOutcome.Removed, "gone from its server");
+        }
+
+        var obj = fetched.RootElement;
+        if (Text(obj, "type") == "Tombstone")
+        {
+            db.RemotePosts.Remove(stored);
+            await db.SaveChangesAsync(cancellationToken);
+            return new RefreshPostResult(RefreshPostOutcome.Removed, "deleted on its server");
+        }
+
+        var problem = Text(obj, "id") != objectId ? $"its server gives a different id ({Text(obj, "id")})"
+            : IdOf(obj, "attributedTo") != stored.RemoteActor!.Uri ? "its server gives another author"
+            : null;
+        if (problem is not null)
+        {
+            return new RefreshPostResult(RefreshPostOutcome.Failed, problem);
+        }
+
+        // Not an edit: it keeps the time it was last edited on its server, so refreshing doesn't mark it edited now.
+        var updated = Text(obj, "updated") is null ? stored.UpdatedUtc : InboundChecks.TimeOr(obj, "updated", DateTimeOffset.UtcNow);
+        var parsed = Parse(obj, null, stored.RemoteActor!, AllowHttp, await GifsAsync(obj, cancellationToken));
+        var reason = parsed is null ? WhyNotShown(obj, stored.RemoteActor!) : null;
+        if (parsed is null && reason is null)
+        {
+            // Nothing says it changed: a GIF check that failed, or addressing given only on its Create.
+            return new RefreshPostResult(RefreshPostOutcome.Failed, "couldn't be read as a photo post; left as it is");
+        }
+
+        await SaveEditAsync(stored, parsed, updated, cancellationToken);
+        return parsed is null
+            ? new RefreshPostResult(RefreshPostOutcome.Removed, reason)
+            : new RefreshPostResult(RefreshPostOutcome.Refreshed, null);
+    }
+
+    // Why a post that no longer parses is clearly not one to keep: addressed to no audience it can be shown to, or with
+    // no photo or video left (a video may be a GIF). Null when it isn't clear.
+    private string? WhyNotShown(JsonElement obj, RemoteActor author)
+    {
+        var addressed = obj.TryGetProperty("to", out _) || obj.TryGetProperty("cc", out _);
+        if (addressed && VisibilityOf(obj, null, author) is null)
+        {
+            return "now a direct message";
+        }
+
+        return Attachments(obj, AllowHttp).Any(x => x.Kind is RemoteMediaKind.Image or RemoteMediaKind.Gif or RemoteMediaKind.Video)
+            ? null
+            : "no longer has photos";
     }
 
     // A post fetched from its own server and parsed, unsaved, or why it can't be kept. What delivered the pointer
@@ -707,8 +789,11 @@ public sealed class RemotePosts(
     }
 
     private async Task ApplyEditAsync(RemotePost stored, JsonElement obj, JsonElement? activity, CancellationToken cancellationToken)
+        => await SaveEditAsync(stored, Parse(obj, activity, stored.RemoteActor!, AllowHttp, await GifsAsync(obj, cancellationToken)), DateTimeOffset.UtcNow, cancellationToken);
+
+    // Null removes it. updatedUtc is when it counts as edited: now for an Update, the Note's own time for a refresh.
+    private async Task SaveEditAsync(RemotePost stored, RemotePost? edited, DateTimeOffset? updatedUtc, CancellationToken cancellationToken)
     {
-        var edited = Parse(obj, activity, stored.RemoteActor!, AllowHttp, await GifsAsync(obj, cancellationToken));
         if (edited is null)
         {
             // Edited down to no images, or into something we don't keep.
@@ -722,7 +807,8 @@ public sealed class RemotePosts(
             stored.Sensitive = edited.Sensitive;
             stored.License = edited.License;
             stored.Tags = edited.Tags;
-            stored.UpdatedUtc = DateTimeOffset.UtcNow;
+            stored.Mentions = edited.Mentions;
+            stored.UpdatedUtc = updatedUtc;
             db.RemotePostMedia.RemoveRange(stored.Media);
             foreach (var media in edited.Media)
             {
@@ -858,17 +944,19 @@ public sealed class RemotePosts(
         var now = DateTimeOffset.UtcNow;
         var published = InboundChecks.TimeOr(obj, "published", now);
         var warning = Text(obj, "summary") is { } summary ? ActivityPubText.FromHtml(summary) : null;
+        var text = Truncate(ActivityPubText.FromHtml(content), MaxContentLength);
 
         return new RemotePost
         {
             Uri = Text(obj, "id")!,
             RemoteActorId = author.Id,
             Url = UrlOf(obj, allowHttp),
-            Content = Truncate(ActivityPubText.FromHtml(content), MaxContentLength),
+            Content = text,
             ContentWarning = string.IsNullOrWhiteSpace(warning) ? null : Truncate(warning.Trim(), PostLimits.MaxContentWarningLength),
             Sensitive = obj.TryGetProperty("sensitive", out var s) && s.ValueKind == JsonValueKind.True,
             License = PhotoLicenses.FromActivityPub(obj),
             Tags = HashtagsOf(obj),
+            Mentions = RemoteMentions.Of(obj, author.Uri, author.Domain, content, text),
             Visibility = visibility.Value,
             PublishedUtc = published,
             Media = media,
@@ -1096,3 +1184,14 @@ public enum FetchPostOutcome
 
 /// <summary>What <see cref="IRemotePosts.FetchAsync"/> did: <c>Reason</c> says why for Rejected and Failed.</summary>
 public sealed record FetchPostResult(FetchPostOutcome Outcome, string? Reason, RemotePost? Post);
+
+public enum RefreshPostOutcome
+{
+    Refreshed,
+    Removed,
+    NotStored,
+    Failed
+}
+
+/// <summary>What <see cref="IRemotePosts.RefreshAsync"/> did: <c>Reason</c> says why for Removed and Failed.</summary>
+public sealed record RefreshPostResult(RefreshPostOutcome Outcome, string? Reason);
