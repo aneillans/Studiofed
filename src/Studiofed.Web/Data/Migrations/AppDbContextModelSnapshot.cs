@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261223184936_Announcements";
+    public override string LastMigrationId => "20261223205200_CommentVisibility";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -382,6 +382,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .ValueGeneratedOnAdd()
                     .HasColumnType("uuid");
 
+                b.PrimitiveCollection<List<Guid>>("AddressedUserIds")
+                    .IsRequired()
+                    .HasColumnType("uuid[]");
+
                 b.Property<string>("Content")
                     .IsRequired()
                     .HasMaxLength(5000)
@@ -422,6 +426,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<string>("Url")
                     .HasColumnType("text");
+
+                b.Property<string>("Visibility")
+                    .IsRequired()
+                    .HasMaxLength(20)
+                    .HasColumnType("character varying(20)");
 
                 b.HasKey("Id");
 
@@ -1123,6 +1132,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(500)
                     .HasColumnType("character varying(500)");
 
+                b.Property<bool>("TokensDoNotExpire")
+                    .HasColumnType("boolean");
+
                 b.Property<string>("Website")
                     .HasMaxLength(2000)
                     .HasColumnType("character varying(2000)");
@@ -1256,6 +1268,54 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("PasswordResetTokens");
+            });
+
+        modelBuilder.Entity("Studiofed.Web.Models.PendingMedia", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<string>("BlurHash")
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.Property<string>("ContentType")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.Property<DateTimeOffset>("CreatedUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Description")
+                    .HasMaxLength(1500)
+                    .HasColumnType("character varying(1500)");
+
+                b.Property<string>("FileName")
+                    .IsRequired()
+                    .HasMaxLength(255)
+                    .HasColumnType("character varying(255)");
+
+                b.Property<int?>("Height")
+                    .HasColumnType("integer");
+
+                b.Property<Guid>("LocalUserId")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("ObjectKey")
+                    .IsRequired()
+                    .HasMaxLength(500)
+                    .HasColumnType("character varying(500)");
+
+                b.Property<int?>("Width")
+                    .HasColumnType("integer");
+
+                b.HasKey("Id");
+
+                b.HasIndex("LocalUserId", "CreatedUtc");
+
+                b.ToTable("PendingMedia");
             });
 
         modelBuilder.Entity("Studiofed.Web.Models.PolicyPage", b =>
@@ -1422,6 +1482,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("timestamp with time zone");
 
                 b.Property<string>("FollowersUrl")
+                    .HasColumnType("text");
+
+                b.Property<string>("HeaderUrl")
                     .HasColumnType("text");
 
                 b.Property<string>("Inbox")
@@ -2193,6 +2256,17 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
             });
 
         modelBuilder.Entity("Studiofed.Web.Models.PasswordResetToken", b =>
+            {
+                b.HasOne("Studiofed.Web.Models.LocalUser", "LocalUser")
+                    .WithMany()
+                    .HasForeignKey("LocalUserId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("LocalUser");
+            });
+
+        modelBuilder.Entity("Studiofed.Web.Models.PendingMedia", b =>
             {
                 b.HasOne("Studiofed.Web.Models.LocalUser", "LocalUser")
                     .WithMany()

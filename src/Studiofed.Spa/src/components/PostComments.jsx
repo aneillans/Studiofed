@@ -39,6 +39,22 @@ function CommentText({ comment }) {
   );
 }
 
+// Who a comment can be for, widest first; a comment is never wider than its post.
+const COMMENT_AUDIENCES = [
+  { value: 'Public', label: 'Public', hint: 'Anyone who can see the post' },
+  { value: 'Unlisted', label: 'Unlisted', hint: 'Anyone who can see the post, kept out of public timelines' },
+  { value: 'FollowersOnly', label: 'Followers', hint: 'Your followers, the post\'s author and anyone you mention' },
+  { value: 'Private', label: 'Mentioned only', hint: 'Only the post\'s author and anyone you mention' },
+];
+
+const AUDIENCE_PARAM = { Public: 'public', Unlisted: 'unlisted', FollowersOnly: 'followers', Private: 'private' };
+
+// The audiences no wider than the post's. Remote posts and unknown visibilities offer them all; the server narrows.
+function audiencesFor(post) {
+  const widest = COMMENT_AUDIENCES.findIndex(x => x.value === post.visibility);
+  return widest < 0 ? COMMENT_AUDIENCES : COMMENT_AUDIENCES.slice(widest);
+}
+
 // A post's comments, oldest first, with a box to add one. Comments by you, and any on your own post, can be removed.
 export function PostComments({ post, token, user }) {
   const [comments, setComments] = useState({ postId: null, items: [] });
@@ -46,6 +62,8 @@ export function PostComments({ post, token, user }) {
   const [draft, setDraft] = useState('');
   const [warningOpen, setWarningOpen] = useState(false);
   const [warning, setWarning] = useState('');
+  // Empty means as visible as the post.
+  const [audience, setAudience] = useState('');
   const [posting, setPosting] = useState(false);
   const [confirmingId, setConfirmingId] = useState(null);
 
@@ -65,7 +83,7 @@ export function PostComments({ post, token, user }) {
     setPosting(true);
     setError('');
     try {
-      const created = await addComment(token, post, content, warningOpen ? warning.trim() : '');
+      const created = await addComment(token, post, content, warningOpen ? warning.trim() : '', AUDIENCE_PARAM[audience] || '');
       setComments(c => ({ ...c, items: [...c.items, created] }));
       setDraft('');
       setWarning('');
@@ -104,6 +122,11 @@ export function PostComments({ post, token, user }) {
                 <CommentText comment={comment} />
                 <div className="comment__foot">
                   <time dateTime={comment.createdUtc} title={new Date(comment.createdUtc).toLocaleString()}>{ago(comment.createdUtc)}</time>
+                  {comment.visibility && comment.visibility !== 'Public' && (
+                    <span className="comment__audience" title={COMMENT_AUDIENCES.find(x => x.value === comment.visibility)?.hint}>
+                      {COMMENT_AUDIENCES.find(x => x.value === comment.visibility)?.label || comment.visibility}
+                    </span>
+                  )}
                   {comment.kind === 'remote' && comment.url && (
                     <a href={comment.url} target="_blank" rel="noreferrer noopener">original</a>
                   )}
@@ -163,6 +186,20 @@ export function PostComments({ post, token, user }) {
           {posting ? 'Posting…' : 'Post'}
         </button>
       </form>
+      <label className="comment-form__audience">
+        <span>Visible to</span>
+        <select
+          className="input"
+          value={audience}
+          onChange={e => setAudience(e.target.value)}
+        >
+          <option value="">Same as the post</option>
+          {audiencesFor(post).map(x => <option key={x.value} value={x.value}>{x.label}</option>)}
+        </select>
+        <span className="comment-form__audience-hint">
+          {COMMENT_AUDIENCES.find(x => x.value === audience)?.hint || 'Whoever can see the post'}
+        </span>
+      </label>
     </div>
   );
 }

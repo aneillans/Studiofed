@@ -27,7 +27,7 @@ const TABS = ['Gallery', 'Albums', 'Settings', 'Followers', 'Following'];
 const TAB_PARAMS = { albums: 'Albums', settings: 'Settings', followers: 'Followers', following: 'Following' };
 
 export function ProfilePage() {
-  const { user, token, logout, updateProfile, updateProfileImage } = useAuth();
+  const { user, token, logout, updateProfile, updateProfileImage, updateProfileHeader } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const authBase = useMemo(() => getAuthBase(), []);
@@ -166,6 +166,33 @@ export function ProfilePage() {
       setProfileMessage('Profile image updated.');
     } catch (error) {
       setProfileError(error.message || 'Could not update image.');
+    } finally {
+      setProfileSaving(false);
+    }
+  }
+
+  const [pendingHeader, setPendingHeader] = useState(null);
+
+  // Uploads the chosen header, or removes the current one when `remove` is set.
+  async function handleHeader(event, remove = false) {
+    event.preventDefault();
+    if (!remove && !pendingHeader) {
+      setProfileError('Choose an image first.');
+      return;
+    }
+
+    setProfileSaving(true);
+    setProfileError('');
+    setProfileMessage('');
+
+    try {
+      await updateProfileHeader(remove ? null : pendingHeader);
+      setPendingHeader(null);
+      event.target.closest('form')?.reset();
+      setProfileVersion(v => v + 1);
+      setProfileMessage(remove ? 'Header removed.' : 'Header updated.');
+    } catch (error) {
+      setProfileError(error.message || 'Could not update the header.');
     } finally {
       setProfileSaving(false);
     }
@@ -497,6 +524,31 @@ export function ProfilePage() {
                 <button className="btn" type="submit" disabled={profileSaving || !pendingImage}>
                   {profileSaving ? 'Uploading…' : 'Upload picture'}
                 </button>
+              </form>
+
+              <form className="stack stack--md" onSubmit={event => handleHeader(event)}>
+                <span className="eyebrow">Header</span>
+                <div className="field">
+                  <label htmlFor="profile-header">Image file</label>
+                  <input
+                    className="input"
+                    id="profile-header"
+                    type="file"
+                    accept="image/*"
+                    onChange={event => setPendingHeader(event.target.files?.[0] || null)}
+                  />
+                  <span className="field-hint">Shown across the top of your profile, here and in Mastodon apps. Wide pictures work best (3:1, such as 1500×500).</span>
+                </div>
+                <div className="row">
+                  <button className="btn" type="submit" disabled={profileSaving || !pendingHeader}>
+                    {profileSaving ? 'Uploading…' : 'Upload header'}
+                  </button>
+                  {user?.headerUrl && (
+                    <button className="btn" type="button" disabled={profileSaving} onClick={event => handleHeader(event, true)}>
+                      Remove header
+                    </button>
+                  )}
+                </div>
               </form>
 
               <PasswordChange />

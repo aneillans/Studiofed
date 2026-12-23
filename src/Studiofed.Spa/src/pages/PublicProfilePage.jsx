@@ -109,6 +109,11 @@ function RemoteAccount({ username, remoteHost, token }) {
       {result.status === 'loading' && <p className="profile-login-empty__text">Looking up {handle}…</p>}
       {result.status === 'ready' && (
         <div className="remote-account stack stack--md">
+          {result.account.headerUrl && (
+            <div className="profile-banner">
+              <img className="profile-banner__image" src={result.account.headerUrl} alt="" referrerPolicy="no-referrer" decoding="async" />
+            </div>
+          )}
           <AccountCard account={result.account} token={token} onChange={account => setResult(current => ({ ...current, account }))} />
           {shownPosts.length > 0 ? (
             <p className="field-hint">Photo posts kept here, below. Everything else is on {host || remoteHost}.</p>

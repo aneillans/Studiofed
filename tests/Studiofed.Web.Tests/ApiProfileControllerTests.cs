@@ -465,6 +465,92 @@ public sealed class ApiProfileControllerTests
     }
 
     [Fact]
+    public async Task UploadHeader_KeepsOneWideCopy_ReplacesTheOld_AndTellsFollowers()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "alice@example.com", ImageUrl = "old.header.webp" };
+        var userRepo = new FakeUserRepository(user);
+        var activityRepo = new FakeActivityRepository();
+        var media = new InMemoryMediaStorage();
+        media.Objects["old.header.webp"] = ([1], "image/webp");
+        var processor = new FakeImageProcessor { Dimensions = (4000, 1000) };
+        var controller = BuildController(userRepo: userRepo, mediaStorage: media, activityRepo: activityRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null), imageProcessor: processor);
+
+        var bytes = new byte[] { 1, 2, 3, 4 };
+        await using var stream = new MemoryStream(bytes);
+        var file = new FormFile(stream, 0, bytes.Length, "file", "header.jpg") { Headers = new HeaderDictionary(), ContentType = "image/jpeg" };
+
+        var ok = Assert.IsType<OkObjectResult>(await controller.UploadHeader(file, CancellationToken.None));
+
+        var key = userRepo.User.ImageUrl!;
+        Assert.EndsWith(".header.webp", key);
+        Assert.Equal([key], media.Objects.Keys);
+        Assert.Equal([ProfileHeaders.Width], processor.RenderedWidths);
+        Assert.Contains("/api/users/alice/header?v=", System.Text.Json.JsonSerializer.Serialize(ok.Value));
+        Assert.Equal("ProfileUpdateFanout", Assert.Single(activityRepo.Outbound).Type);
+    }
+
+    [Fact]
+    public async Task UploadHeader_KeepsAStill_OfAnAnimationThatCantStayAnimated()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "alice@example.com" };
+        var userRepo = new FakeUserRepository(user);
+        var processor = new FakeImageProcessor { Animated = true, TooManyFrames = true };
+        var controller = BuildController(userRepo: userRepo, mediaStorage: new InMemoryMediaStorage(), authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null), imageProcessor: processor);
+
+        var bytes = new byte[] { 1, 2, 3 };
+        await using var stream = new MemoryStream(bytes);
+        var file = new FormFile(stream, 0, bytes.Length, "file", "long.gif") { Headers = new HeaderDictionary(), ContentType = "image/gif" };
+
+        Assert.IsType<OkObjectResult>(await controller.UploadHeader(file, CancellationToken.None));
+        Assert.Equal([ProfileHeaders.Width], processor.RenderedWidths);
+    }
+
+    [Fact]
+    public async Task UploadHeader_AndAvatar_TrustTheFile_NotTheDeclaredType_WhenTheyCanReadIt()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "alice@example.com" };
+        var userRepo = new FakeUserRepository(user);
+        var controller = BuildController(userRepo: userRepo, mediaStorage: new InMemoryMediaStorage(), authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null), imageProcessor: new FakeImageProcessor());
+
+        FormFile Untyped(string name) => new(new MemoryStream([1, 2, 3]), 0, 3, "file", name) { Headers = new HeaderDictionary(), ContentType = "application/octet-stream" };
+
+        Assert.IsType<OkObjectResult>(await controller.UploadHeader(Untyped("banner.jpg"), CancellationToken.None));
+        Assert.IsType<OkObjectResult>(await controller.UploadProfileImage(Untyped("me.jpg"), CancellationToken.None));
+        Assert.NotNull(userRepo.User.ImageUrl);
+        Assert.NotNull(userRepo.User.IconUrl);
+    }
+
+    [Fact]
+    public async Task UploadHeader_RefusesWhatIsntAnImage()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "alice@example.com" };
+        var userRepo = new FakeUserRepository(user);
+        var controller = BuildController(userRepo: userRepo, mediaStorage: new InMemoryMediaStorage(), authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null), imageProcessor: new FakeImageProcessor { Undecodable = true });
+
+        var bytes = new byte[] { 1, 2 };
+        await using var stream = new MemoryStream(bytes);
+        var file = new FormFile(stream, 0, bytes.Length, "file", "header.png") { Headers = new HeaderDictionary(), ContentType = "image/png" };
+
+        Assert.IsNotType<OkObjectResult>(await controller.UploadHeader(file, CancellationToken.None));
+        Assert.Null(userRepo.User.ImageUrl);
+    }
+
+    [Fact]
+    public async Task RemoveHeader_DeletesTheFile_AndClearsIt()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "alice@example.com", ImageUrl = "old.header.webp" };
+        var userRepo = new FakeUserRepository(user);
+        var media = new InMemoryMediaStorage();
+        media.Objects["old.header.webp"] = ([1], "image/webp");
+        var controller = BuildController(userRepo: userRepo, mediaStorage: media, authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null));
+
+        Assert.IsType<OkObjectResult>(await controller.RemoveHeader(CancellationToken.None));
+
+        Assert.Null(userRepo.User.ImageUrl);
+        Assert.Empty(media.Objects);
+    }
+
+    [Fact]
     public async Task UploadProfileImage_QueuesProfileFanoutJob()
     {
         var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "alice@example.com" };

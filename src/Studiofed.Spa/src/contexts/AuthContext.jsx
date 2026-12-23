@@ -215,8 +215,14 @@ export function AuthProvider({ children }) {
 
     const payload = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(payload.error || payload.detail || 'Profile update failed');
-    setUser(payload.user);
+    mergeUser(payload.user);
     return payload.user;
+  }
+
+  // The profile endpoints answer with the profile, which lacks parts of the signed-in user (movedToUri,
+  // twoFactorRequired...), so it updates the user rather than replacing it.
+  function mergeUser(profile) {
+    setUser((current) => (current ? { ...current, ...profile } : profile));
   }
 
   async function updateProfileImage(file) {
@@ -232,12 +238,33 @@ export function AuthProvider({ children }) {
 
     const payload = await res.json();
     if (!res.ok) throw new Error(payload.error || 'Profile image update failed');
-    setUser(payload.user);
+    mergeUser(payload.user);
+    return payload.user;
+  }
+
+  // Sets the profile header from a file, or removes it when file is null.
+  async function updateProfileHeader(file) {
+    if (!token) throw new Error('Authentication required');
+
+    let body;
+    if (file) {
+      body = new FormData();
+      body.append('file', file);
+    }
+    const res = await fetch(`${authBase}/profile/header`, {
+      method: file ? 'POST' : 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+      body,
+    });
+
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(payload.error || payload.detail || 'Header update failed');
+    mergeUser(payload.user);
     return payload.user;
   }
 
   return (
-    <AuthContext.Provider value={{ token, user, authLoading, login, register, startSession, logout, forgotPassword, resetPassword, refreshUser, updateProfile, updateProfileImage }}>
+    <AuthContext.Provider value={{ token, user, authLoading, login, register, startSession, logout, forgotPassword, resetPassword, refreshUser, updateProfile, updateProfileImage, updateProfileHeader }}>
       {children}
     </AuthContext.Provider>
   );

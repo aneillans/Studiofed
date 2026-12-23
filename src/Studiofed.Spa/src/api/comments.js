@@ -20,9 +20,13 @@ async function call(token, path, options = {}) {
   return payload;
 }
 
-// Oldest first; each with the author (kind, handle, username, displayName, avatarUrl, profileUrl), content,
-// contentWarning (null for none), createdUtc and canDelete.
+// Oldest first, only those the viewer can read; each with the author (kind, handle, username, displayName,
+// avatarUrl, profileUrl), content, contentWarning (null for none), visibility, createdUtc and canDelete.
 export const listComments = (token, post) => call(token, commentsPath(post));
-export const addComment = (token, post, content, contentWarning = '') =>
-  call(token, commentsPath(post), { method: 'POST', body: JSON.stringify({ content, contentWarning: contentWarning || null }) });
+// visibility: public, unlisted, followers or private; empty for the post's own, which it's never wider than.
+export const addComment = (token, post, content, contentWarning = '', visibility = '') =>
+  call(token, commentsPath(post), {
+    method: 'POST',
+    body: JSON.stringify({ content, contentWarning: contentWarning || null, visibility: visibility || null }),
+  });
 export const deleteComment = (token, id) => call(token, `/comments/${id}`, { method: 'DELETE' });

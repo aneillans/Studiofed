@@ -277,7 +277,7 @@ public sealed class FederationController : ControllerBase
         };
     }
 
-    /// <summary>A local user's comment as a Note, when the post it replies to is public or unlisted.</summary>
+    /// <summary>A local user's comment as a Note, when it and the post it replies to are public or unlisted.</summary>
     [HttpGet("/users/{username}/comments/{id:guid}")]
     public async Task<IActionResult> Comment(string username, Guid id, CancellationToken cancellationToken)
     {
@@ -288,7 +288,7 @@ public sealed class FederationController : ControllerBase
         }
 
         var parent = _comments!.ParentOf(Request, comment);
-        if (parent.Visibility is not (PostVisibility.Public or PostVisibility.Unlisted))
+        if (parent.Visibility is not (PostVisibility.Public or PostVisibility.Unlisted) || !comment.IsOpen())
         {
             return NotFound();
         }

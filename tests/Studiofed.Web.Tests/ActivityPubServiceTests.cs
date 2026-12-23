@@ -50,6 +50,24 @@ public sealed class ActivityPubServiceTests
     }
 
     [Fact]
+    public void BuildActor_PointsTheImageAtTheServedHeader_NotTheStorageKey()
+    {
+        var context = BuildHttpContext();
+
+        var payload = new ActivityPubService().BuildActor(context.Request, new LocalUser
+        {
+            Username = "alice",
+            PublicKeyPem = "key",
+            ImageUrl = "abc.header.webp"
+        });
+        var image = System.Text.Json.JsonSerializer.SerializeToElement(payload).GetProperty("image").GetProperty("url").GetString();
+
+        Assert.StartsWith("https://", image);
+        Assert.Contains("/api/users/alice/header?v=", image);
+        Assert.DoesNotContain("abc.header.webp", image);
+    }
+
+    [Fact]
     public void BuildWebFinger_IncludesAliases()
     {
         var service = new ActivityPubService();

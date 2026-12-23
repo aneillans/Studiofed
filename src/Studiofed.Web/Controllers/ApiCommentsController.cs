@@ -9,13 +9,16 @@ using Microsoft.Extensions.Options;
 
 namespace Studiofed.Web.Controllers;
 
-/// <summary>Body of POST .../comments.</summary>
-/// <summary>A new comment, with an optional content warning shown in its place until a viewer opens it.</summary>
-public sealed record NewCommentRequest(string? Content, string? ContentWarning = null);
+/// <summary>
+/// A new comment, with an optional content warning shown in its place until a viewer opens it, and who can read it:
+/// public, unlisted, followers (the commenter's) or private (only the post's author and the people it mentions).
+/// Left out, it's as visible as the post; it's never wider than the post.
+/// </summary>
+public sealed record NewCommentRequest(string? Content, string? ContentWarning = null, string? Visibility = null);
 
 /// <summary>
-/// Comments on posts here and on posts kept from other servers, readable by whoever can open the post. Adding one
-/// needs sign-in. Authors remove their own comments; owners of posts here remove any.
+/// Comments on posts here and on posts kept from other servers. A public or unlisted comment is readable by whoever
+/// can open the post; a narrower one as <see cref="CommentAudience"/> says. Adding one needs sign-in. Authors remove their own comments; owners of posts here remove any.
 /// </summary>
 [AppScopes(Read = AppScopes.Read, Write = AppScopes.WriteComments)]
 [ApiController]
@@ -37,7 +40,7 @@ public sealed class ApiCommentsController(
             return NotFound();
         }
 
-        var list = await comments.ListAsync(Request, id, cancellationToken);
+        var list = await comments.ListAsync(Request, id, viewer?.Id, cancellationToken);
         return Ok(list.Select(c => ToResponse(c, viewer, post.OwnerId)).ToList());
     }
 
@@ -62,7 +65,7 @@ public sealed class ApiCommentsController(
             return NotFound();
         }
 
-        var comment = await comments.AddAsync(Request, viewer, post, body.Content!, body.ContentWarning, cancellationToken);
+        var comment = await comments.AddAsync(Request, viewer, post, body.Content!, body.ContentWarning, VisibilityOf(body), cancellationToken);
         return StatusCode(StatusCodes.Status201Created, ToResponse(comment, viewer, post.OwnerId));
     }
 
@@ -80,7 +83,7 @@ public sealed class ApiCommentsController(
             return NotFound();
         }
 
-        var list = await comments.ListForRemoteAsync(Request, id, cancellationToken);
+        var list = await comments.ListForRemoteAsync(Request, id, viewer?.Id, cancellationToken);
         return Ok(list.Select(c => ToResponse(c, viewer, postOwnerId: null)).ToList());
     }
 
@@ -105,7 +108,7 @@ public sealed class ApiCommentsController(
             return NotFound();
         }
 
-        var comment = await comments.AddToRemoteAsync(Request, viewer, post, body.Content!, body.ContentWarning, cancellationToken);
+        var comment = await comments.AddToRemoteAsync(Request, viewer, post, body.Content!, body.ContentWarning, VisibilityOf(body), cancellationToken);
         return StatusCode(StatusCodes.Status201Created, ToResponse(comment, viewer, postOwnerId: null));
     }
 
@@ -151,10 +154,19 @@ public sealed class ApiCommentsController(
             return $"content must be at most {PostLimits.MaxCommentLength} characters.";
         }
 
-        return body.ContentWarning?.Trim().Length > PostLimits.MaxContentWarningLength
-            ? $"contentWarning must be at most {PostLimits.MaxContentWarningLength} characters."
-            : null;
+        if (body.ContentWarning?.Trim().Length > PostLimits.MaxContentWarningLength)
+        {
+            return $"contentWarning must be at most {PostLimits.MaxContentWarningLength} characters.";
+        }
+
+        return string.IsNullOrWhiteSpace(body.Visibility) || PostVisibilityParser.TryParse(body.Visibility, out _)
+            ? null
+            : "visibility must be public, unlisted, followers or private.";
     }
+
+    // Left out, the comment takes the post's visibility.
+    private static PostVisibility? VisibilityOf(NewCommentRequest body)
+        => !string.IsNullOrWhiteSpace(body.Visibility) && PostVisibilityParser.TryParse(body.Visibility, out var parsed) ? parsed : null;
 
     private static bool CanDelete(Guid? authorUserId, Guid? postOwnerId, AuthUser? viewer)
         => viewer is not null && (authorUserId == viewer.Id || postOwnerId == viewer.Id);
@@ -174,6 +186,8 @@ public sealed class ApiCommentsController(
         emojis = comment.Emojis ?? [],
         comment.Url,
         comment.CreatedUtc,
+        // Public, Unlisted, FollowersOnly or Private, as posts give theirs.
+        visibility = comment.Visibility.ToString(),
         canDelete = CanDelete(comment.AuthorUserId, postOwnerId, viewer)
     };
 }

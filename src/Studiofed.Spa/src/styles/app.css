@@ -1793,6 +1793,9 @@ span.sensitive__cover { cursor: inherit; }
 .comment__warning { margin-top: 4px; padding: 6px 10px; font-size: 13px; }
 .comment-form .comment-form__cw { flex: none; font-family: var(--font-mono); }
 .comment-form__cw.is-on { border-color: var(--accent, var(--fg)); }
+.comment-form__audience { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--faint); }
+.comment-form__audience .input { width: auto; height: 30px; padding: 0 8px; font-size: 12px; }
+.comment__audience { font-family: var(--font-mono); text-transform: uppercase; letter-spacing: 0.04em; }
 .comment-form__warning { display: flex; align-items: center; gap: 10px; }
 .comment-form__warning .input { flex: 1; height: 40px; }
 

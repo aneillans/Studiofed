@@ -45,6 +45,7 @@ public sealed class ApiUsersController(
             profile.Summary,
             Emojis = EmojiView.From(user.Emojis),
             profile.AvatarUrl,
+            HeaderUrl = MediaUrls.ResolveHeaderUrl(user.Username, user.ImageUrl),
             profile.CreatedUtc,
             profile.Posts,
             profile.Followers,

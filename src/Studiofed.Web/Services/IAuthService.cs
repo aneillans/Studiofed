@@ -34,7 +34,8 @@ public sealed record AuthUser(
     string DefaultLicense = "all-rights-reserved",
     string? MovedToUri = null,
     bool AutoPlayAnimations = false,
-    bool TwoFactorEnabled = false)
+    bool TwoFactorEnabled = false,
+    string? HeaderUrl = null)
 {
     public bool IsAdmin => Role == UserRole.Admin;
 

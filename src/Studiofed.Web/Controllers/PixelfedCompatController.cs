@@ -72,7 +72,7 @@ public sealed class PixelfedCompatController(
         }
 
         var parent = comments.ParentOf(Request, comment);
-        if (!parent.Visibility.IsLinkReadable())
+        if (!parent.Visibility.IsLinkReadable() || !comment.IsOpen())
         {
             return NotFound();
         }

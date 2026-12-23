@@ -154,40 +154,13 @@ public sealed class ApiImagesController : ControllerBase
         var contentTypes = new List<string?>(uploads.Count);
         for (var i = 0; i < uploads.Count; i++)
         {
-            var upload = uploads[i];
-            if (_imageProcessor is null)
+            var (prepared, detected, error) = await PrepareImageAsync(uploads[i], _imageProcessor, _postOptions, cancellationToken);
+            if (error is not null)
             {
-                contentTypes.Add(null);
-                continue;
+                return ValidationProblem(error);
             }
 
-            string? detected;
-            await using (var header = upload.OpenReadStream())
-            {
-                detected = _imageProcessor.DetectContentType(header);
-            }
-
-            if (detected is not null && ImageFormats.Convertible.Contains(detected))
-            {
-                if (await ConvertToJpegAsync(upload, cancellationToken) is not { } converted)
-                {
-                    return ValidationProblem($"{upload.FileName} couldn't be converted to JPEG.");
-                }
-
-                if (converted.Length > _postOptions.MaxFileBytes)
-                {
-                    return ValidationProblem($"{upload.FileName} is larger than {_postOptions.MaxFileBytes / 1_000_000} MB once converted to JPEG.");
-                }
-
-                uploads[i] = converted;
-                detected = "image/jpeg";
-            }
-
-            if (detected is null || !ImageFormats.Web.Contains(detected))
-            {
-                return ValidationProblem($"{upload.FileName} isn't a JPEG, PNG, GIF, WebP, AVIF, HEIC or TIFF image.");
-            }
-
+            uploads[i] = prepared!;
             contentTypes.Add(detected);
         }
 
@@ -250,12 +223,57 @@ public sealed class ApiImagesController : ControllerBase
         return CreatedAtAction(nameof(GetById), new { id = post.Id }, await ToResponseAsync(post, authUser, cancellationToken));
     }
 
+    /// <summary>
+    /// Checks an uploaded image by its bytes, whatever it claimed to be: anything that isn't a web image is refused.
+    /// HEIC (iPhone photos) and TIFF are converted to JPEG, and the JPEG is what's kept and federated. Answers the
+    /// file to store and its content type (null without an image processor), or why it was refused.
+    /// </summary>
+    internal static async Task<(IFormFile? File, string? ContentType, string? Error)> PrepareImageAsync(
+        IFormFile upload, IImageProcessor? imageProcessor, PostOptions postOptions, CancellationToken cancellationToken)
+    {
+        if (upload.Length > postOptions.MaxFileBytes)
+        {
+            return (null, null, $"{upload.FileName} is larger than {postOptions.MaxFileBytes / 1_000_000} MB.");
+        }
+
+        if (imageProcessor is null)
+        {
+            return (upload, null, null);
+        }
+
+        string? detected;
+        await using (var header = upload.OpenReadStream())
+        {
+            detected = imageProcessor.DetectContentType(header);
+        }
+
+        if (detected is not null && ImageFormats.Convertible.Contains(detected))
+        {
+            if (await ConvertToJpegAsync(imageProcessor, upload, cancellationToken) is not { } converted)
+            {
+                return (null, null, $"{upload.FileName} couldn't be converted to JPEG.");
+            }
+
+            if (converted.Length > postOptions.MaxFileBytes)
+            {
+                return (null, null, $"{upload.FileName} is larger than {postOptions.MaxFileBytes / 1_000_000} MB once converted to JPEG.");
+            }
+
+            upload = converted;
+            detected = "image/jpeg";
+        }
+
+        return detected is null || !ImageFormats.Web.Contains(detected)
+            ? (null, null, $"{upload.FileName} isn't a JPEG, PNG, GIF, WebP, AVIF, HEIC or TIFF image.")
+            : (upload, detected, null);
+    }
+
     // The JPEG stands in for the upload, under the same name with a .jpg extension. Null when it can't be decoded.
-    private async Task<IFormFile?> ConvertToJpegAsync(IFormFile upload, CancellationToken cancellationToken)
+    private static async Task<IFormFile?> ConvertToJpegAsync(IImageProcessor imageProcessor, IFormFile upload, CancellationToken cancellationToken)
     {
         using var buffer = new MemoryStream();
         await upload.CopyToAsync(buffer, cancellationToken);
-        if (_imageProcessor!.ConvertToJpeg(buffer.ToArray()) is not { } jpeg)
+        if (imageProcessor.ConvertToJpeg(buffer.ToArray()) is not { } jpeg)
         {
             return null;
         }
@@ -546,7 +564,7 @@ public sealed class ApiImagesController : ControllerBase
         return post is null || post.OwnerId != viewer.Id ? (null, NotFound()) : (post, null);
     }
 
-    private static string? ValidateText(string? caption, string? altText)
+    internal static string? ValidateText(string? caption, string? altText)
     {
         if (caption?.Trim().Length > PostLimits.MaxCaptionLength)
         {
@@ -560,7 +578,7 @@ public sealed class ApiImagesController : ControllerBase
 
     private static readonly string LicenseError = $"license must be one of: {string.Join(", ", PhotoLicenses.All.Select(x => x.Code))}.";
 
-    private static string? ValidateWarning(string? contentWarning)
+    internal static string? ValidateWarning(string? contentWarning)
         => contentWarning?.Trim().Length > PostLimits.MaxContentWarningLength
             ? $"contentWarning must be at most {PostLimits.MaxContentWarningLength} characters."
             : null;

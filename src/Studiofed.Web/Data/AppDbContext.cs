@@ -81,6 +81,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<PolicyPage> PolicyPages => Set<PolicyPage>();
     public DbSet<InstanceSetting> InstanceSettings => Set<InstanceSetting>();
     public DbSet<CustomEmoji> CustomEmojis => Set<CustomEmoji>();
+    public DbSet<PendingMedia> PendingMedia => Set<PendingMedia>();
     public DbSet<Announcement> Announcements => Set<Announcement>();
     public DbSet<AnnouncementDismissal> AnnouncementDismissals => Set<AnnouncementDismissal>();
 
@@ -142,6 +143,18 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.Property(x => x.ImageKey).HasMaxLength(100);
             entity.Property(x => x.StaticKey).HasMaxLength(100);
             entity.Property(x => x.RemoteImageUrl).HasMaxLength(2048);
+        });
+
+        modelBuilder.Entity<PendingMedia>(entity =>
+        {
+            entity.HasQueryFilter(x => x.LocalUser != null);
+            entity.HasIndex(x => new { x.LocalUserId, x.CreatedUtc });
+            entity.Property(x => x.ObjectKey).HasMaxLength(500);
+            entity.Property(x => x.ContentType).HasMaxLength(100);
+            entity.Property(x => x.FileName).HasMaxLength(255);
+            entity.Property(x => x.Description).HasMaxLength(PostLimits.MaxAltTextLength);
+            entity.Property(x => x.BlurHash).HasMaxLength(100);
+            entity.HasOne(x => x.LocalUser).WithMany().HasForeignKey(x => x.LocalUserId).OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<Announcement>(entity =>
@@ -489,6 +502,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.Property(x => x.Uri).HasMaxLength(2048);
             entity.Property(x => x.Content).HasMaxLength(PostLimits.RemoteCommentLength);
             MapMentions(entity.Property(x => x.Mentions));
+            entity.Property(x => x.Visibility).HasConversion<string>().HasMaxLength(20);
             entity.Property(x => x.ContentWarning).HasMaxLength(PostLimits.MaxContentWarningLength);
             entity.HasOne(x => x.Post)
                 .WithMany()

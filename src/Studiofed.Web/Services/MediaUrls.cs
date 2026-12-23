@@ -15,6 +15,8 @@ public static class MediaUrls
 
     public static string Avatar(string username) => $"/api/users/{Uri.EscapeDataString(username)}/avatar";
 
+    public static string Header(string username) => $"/api/users/{Uri.EscapeDataString(username)}/header";
+
     private static string AvatarVersion(string storedIconUrl)
         => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(storedIconUrl)))[..10];
 
@@ -35,6 +37,17 @@ public static class MediaUrls
 
         // The version changes with the picture, so the address can be cached for good.
         return IsExternal(storedIconUrl) ? storedIconUrl : $"{Avatar(username)}?v={AvatarVersion(storedIconUrl)}";
+    }
+
+    /// <summary>The public address of a user's profile header (stored on <c>ImageUrl</c>), or null when there's none.</summary>
+    public static string? ResolveHeaderUrl(string username, string? storedImageUrl)
+    {
+        if (string.IsNullOrWhiteSpace(storedImageUrl))
+        {
+            return null;
+        }
+
+        return IsExternal(storedImageUrl) ? storedImageUrl : $"{Header(username)}?v={AvatarVersion(storedImageUrl)}";
     }
 
     /// <summary>

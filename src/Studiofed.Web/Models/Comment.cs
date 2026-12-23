@@ -4,6 +4,8 @@ namespace Studiofed.Web.Models;
 /// A comment: a reply to a local post (<see cref="PostId"/>) or to a post kept from another server
 /// (<see cref="RemotePostId"/>), written by a local user (<see cref="LocalUserId"/>) or a remote actor
 /// (<see cref="RemoteActorId"/>). Exactly one of each pair is set. Federated as a Note with inReplyTo.
+/// Like a Mastodon reply it has its own <see cref="Visibility"/>; see <see cref="Services.CommentAudience"/> for who
+/// can read it.
 /// </summary>
 public sealed class Comment : IEmojiText
 {
@@ -30,10 +32,23 @@ public sealed class Comment : IEmojiText
     public string Content { get; set; } = string.Empty;
 
     /// <summary>
-    /// The accounts a local user's comment mentions, for its Note and its deliveries. Empty on posts that aren't public
-    /// or unlisted, and for remote comments.
+    /// The accounts a local user's comment mentions, for its Note and its deliveries: on a comment that isn't public,
+    /// they're who it's addressed to. Empty for remote comments.
     /// </summary>
     public List<PostMention> Mentions { get; set; } = [];
+
+    /// <summary>
+    /// Who can read it, as on Mastodon: anyone who can open the post (public, unlisted); also the author's followers
+    /// (followers-only, Mastodon's "private"); or only the people it's addressed to (private, Mastodon's "direct").
+    /// The post's author and the comment's are always among its readers.
+    /// </summary>
+    public PostVisibility Visibility { get; set; } = PostVisibility.Public;
+
+    /// <summary>
+    /// The local people it's addressed to besides the post's author: those it mentions, or, for a remote comment, those
+    /// its to and cc name. They can read it whatever its <see cref="Visibility"/>.
+    /// </summary>
+    public List<Guid> AddressedUserIds { get; set; } = [];
 
     /// <summary>Text shown in place of the comment until a viewer chooses to read it; null for none.</summary>
     public string? ContentWarning { get; set; }

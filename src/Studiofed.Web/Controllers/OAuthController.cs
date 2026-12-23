@@ -9,22 +9,34 @@ namespace Studiofed.Web.Controllers;
 
 /// <summary>
 /// Apps acting for people here, shaped like Mastodon's OAuth so its client libraries and habits carry over: apps
-/// register at POST /api/v1/apps, send people to /oauth/authorize (the app's consent page), and swap the code at
-/// POST /oauth/token. Settings lists authorised apps and personal tokens. See docs/APPS.md.
+/// register (POST /api/apps, or Mastodon's POST /api/v1/apps), send people to /oauth/authorize (the app's consent
+/// page), and swap the code at POST /oauth/token. Settings lists authorised apps and personal tokens. See docs/APPS.md.
 /// </summary>
 [ApiController]
 public sealed class OAuthController(AppAuthorizations apps, IAuthService authService, PublicUrls urls) : ControllerBase
 {
     public const string RateLimitPolicy = "apps";
 
-    // ---- registering an app (Mastodon: POST /api/v1/apps) ----
+    // ---- registering an app ----
 
+    /// <summary>
+    /// Registers a Mastodon client, at Mastodon's address. Its access tokens don't expire, as on Mastodon, since
+    /// Mastodon clients never renew them. Studiofed's own apps register at <see cref="RegisterApp"/> instead.
+    /// </summary>
     [HttpPost("/api/v1/apps")]
     [EnableRateLimiting(RateLimitPolicy)]
-    public async Task<IActionResult> Register(CancellationToken cancellationToken)
+    public Task<IActionResult> Register(CancellationToken cancellationToken) => RegisterAsync(mastodonClient: true, cancellationToken);
+
+    /// <summary>Registers an app. Its access tokens expire and are renewed with the refresh token.</summary>
+    [HttpPost("/api/apps")]
+    [EnableRateLimiting(RateLimitPolicy)]
+    public Task<IActionResult> RegisterApp(CancellationToken cancellationToken) => RegisterAsync(mastodonClient: false, cancellationToken);
+
+    private async Task<IActionResult> RegisterAsync(bool mastodonClient, CancellationToken cancellationToken)
     {
         var (values, redirectUris) = await ReadParametersAsync(cancellationToken);
-        var (app, secret, error) = await apps.RegisterAsync(values.GetValueOrDefault("client_name"), redirectUris, values.GetValueOrDefault("scopes"), values.GetValueOrDefault("website"), cancellationToken);
+        var (app, secret, error) = await apps.RegisterAsync(
+            values.GetValueOrDefault("client_name"), redirectUris, values.GetValueOrDefault("scopes"), values.GetValueOrDefault("website"), mastodonClient, cancellationToken);
         if (error is not null)
         {
             return OAuthErrorResult(error);
@@ -56,7 +68,8 @@ public sealed class OAuthController(AppAuthorizations apps, IAuthService authSer
             authorization_endpoint = $"{issuer}/oauth/authorize",
             token_endpoint = $"{issuer}/oauth/token",
             revocation_endpoint = $"{issuer}/oauth/revoke",
-            app_registration_endpoint = $"{issuer}/api/v1/apps",
+            // Studiofed's own registration, whose tokens expire; Mastodon apps know /api/v1/apps without being told.
+            app_registration_endpoint = $"{issuer}/api/apps",
             scopes_supported = AppScopes.All.Select(x => x.Scope),
             response_types_supported = new[] { "code" },
             response_modes_supported = new[] { "query" },
