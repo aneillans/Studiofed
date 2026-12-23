@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261223074858_CustomEmoji";
+    public override string LastMigrationId => "20261223184936_Announcements";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -147,6 +147,57 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("AnnounceActivities");
+            });
+
+        modelBuilder.Entity("Studiofed.Web.Models.Announcement", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<string>("Audience")
+                    .IsRequired()
+                    .HasMaxLength(16)
+                    .HasColumnType("character varying(16)");
+
+                b.Property<DateTimeOffset?>("EndsUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Markdown")
+                    .IsRequired()
+                    .HasMaxLength(5000)
+                    .HasColumnType("character varying(5000)");
+
+                b.Property<DateTimeOffset>("PublishedUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTimeOffset?>("StartsUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTimeOffset>("UpdatedUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("Id");
+
+                b.ToTable("Announcements");
+            });
+
+        modelBuilder.Entity("Studiofed.Web.Models.AnnouncementDismissal", b =>
+            {
+                b.Property<Guid>("AnnouncementId")
+                    .HasColumnType("uuid");
+
+                b.Property<Guid>("LocalUserId")
+                    .HasColumnType("uuid");
+
+                b.Property<DateTimeOffset>("DismissedUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("AnnouncementId", "LocalUserId");
+
+                b.HasIndex("LocalUserId");
+
+                b.ToTable("AnnouncementDismissals");
             });
 
         modelBuilder.Entity("Studiofed.Web.Models.AppToken", b =>
@@ -1973,6 +2024,25 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("LocalUser");
 
                 b.Navigation("Post");
+            });
+
+        modelBuilder.Entity("Studiofed.Web.Models.AnnouncementDismissal", b =>
+            {
+                b.HasOne("Studiofed.Web.Models.Announcement", "Announcement")
+                    .WithMany()
+                    .HasForeignKey("AnnouncementId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("Studiofed.Web.Models.LocalUser", "LocalUser")
+                    .WithMany()
+                    .HasForeignKey("LocalUserId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Announcement");
+
+                b.Navigation("LocalUser");
             });
 
         modelBuilder.Entity("Studiofed.Web.Models.AppToken", b =>
