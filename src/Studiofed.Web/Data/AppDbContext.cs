@@ -81,6 +81,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<PolicyPage> PolicyPages => Set<PolicyPage>();
     public DbSet<InstanceSetting> InstanceSettings => Set<InstanceSetting>();
     public DbSet<CustomEmoji> CustomEmojis => Set<CustomEmoji>();
+    public DbSet<Announcement> Announcements => Set<Announcement>();
+    public DbSet<AnnouncementDismissal> AnnouncementDismissals => Set<AnnouncementDismissal>();
 
     // Rows that belong to a suspended or deleted account (sessions, follows, invites) are meant to drop out with it.
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
@@ -140,6 +142,21 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.Property(x => x.ImageKey).HasMaxLength(100);
             entity.Property(x => x.StaticKey).HasMaxLength(100);
             entity.Property(x => x.RemoteImageUrl).HasMaxLength(2048);
+        });
+
+        modelBuilder.Entity<Announcement>(entity =>
+        {
+            entity.Property(x => x.Markdown).HasMaxLength(AnnouncementLimits.MaxLength).IsRequired();
+            entity.Property(x => x.Audience).HasConversion<string>().HasMaxLength(16);
+        });
+
+        modelBuilder.Entity<AnnouncementDismissal>(entity =>
+        {
+            entity.HasKey(x => new { x.AnnouncementId, x.LocalUserId });
+            entity.HasQueryFilter(x => x.LocalUser != null);
+            entity.HasIndex(x => x.LocalUserId);
+            entity.HasOne(x => x.Announcement).WithMany().HasForeignKey(x => x.AnnouncementId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(x => x.LocalUser).WithMany().HasForeignKey(x => x.LocalUserId).OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<PolicyPage>(entity =>

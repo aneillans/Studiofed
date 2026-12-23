@@ -5,7 +5,7 @@ import { fetchPolicyPage, POLICY_PAGES } from '../api/policies';
 import { removeLogo, saveBranding, uploadLogo } from '../api/branding';
 import '../styles/admin-page.css';
 
-const TABS = ['Overview', 'Users', 'Sign-ups', 'Follow requests', 'Moderation', 'Federation', 'Rules & policies', 'Branding', 'Emoji'];
+const TABS = ['Overview', 'Users', 'Sign-ups', 'Follow requests', 'Moderation', 'Federation', 'Rules & policies', 'Announcements', 'Branding', 'Emoji'];
 // Moderators see these; the rest are for admins (see the README's "User roles").
 const MODERATOR_TABS = ['Overview', 'Users', 'Sign-ups', 'Moderation'];
 const ROLES = ['User', 'Moderator', 'Admin'];
@@ -1390,6 +1390,159 @@ function PoliciesAdmin() {
   );
 }
 
+// ---- Announcements ----
+
+const ANNOUNCEMENT_MAX = 5000;
+const AUDIENCES = [
+  { value: 'public', label: 'Everyone, signed out too' },
+  { value: 'users', label: 'Signed-in users only' },
+];
+const EMPTY_ANNOUNCEMENT = { markdown: '', audience: 'public', startsUtc: '', endsUtc: '' };
+
+// A datetime-local input's value (this browser's time) from an ISO time, and back.
+function toLocalInput(value) {
+  if (!value) return '';
+  const d = new Date(value);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+const fromLocalInput = value => (value ? new Date(value).toISOString() : null);
+
+function AnnouncementForm({ id, initial, submitLabel, onSubmit, onCancel }) {
+  const [form, setForm] = useState(initial);
+  const set = key => e => setForm(f => ({ ...f, [key]: e.target.value }));
+
+  return (
+    <form
+      className="admin-rule-form"
+      onSubmit={async e => {
+        e.preventDefault();
+        const ok = await onSubmit({ ...form, startsUtc: fromLocalInput(form.startsUtc), endsUtc: fromLocalInput(form.endsUtc) });
+        if (ok && !onCancel) setForm(EMPTY_ANNOUNCEMENT);
+      }}
+    >
+      <div className="field">
+        <label htmlFor={`${id}-text`}>Text (Markdown)</label>
+        <textarea id={`${id}-text`} className="input" rows={3} required maxLength={ANNOUNCEMENT_MAX} value={form.markdown} onChange={set('markdown')} />
+      </div>
+      <div className="field">
+        <label htmlFor={`${id}-audience`}>Shown to</label>
+        <select id={`${id}-audience`} className="input" value={form.audience} onChange={set('audience')}>
+          {AUDIENCES.map(a => <option key={a.value} value={a.value}>{a.label}</option>)}
+        </select>
+      </div>
+      <div className="field">
+        <label htmlFor={`${id}-starts`}>Starts (optional)</label>
+        <input id={`${id}-starts`} className="input" type="datetime-local" value={form.startsUtc} onChange={set('startsUtc')} />
+      </div>
+      <div className="field">
+        <label htmlFor={`${id}-ends`}>Ends (optional)</label>
+        <input id={`${id}-ends`} className="input" type="datetime-local" value={form.endsUtc} onChange={set('endsUtc')} />
+      </div>
+      <div className="admin-actions">
+        <button className="btn btn--primary btn--sm" type="submit">{submitLabel}</button>
+        {onCancel && <button className="btn btn--sm" type="button" onClick={onCancel}>Cancel</button>}
+      </div>
+    </form>
+  );
+}
+
+function AnnouncementRow({ announcement, onSave, onDelete }) {
+  const [editing, setEditing] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const audience = AUDIENCES.find(a => a.value === announcement.audience)?.label;
+
+  if (editing) {
+    return (
+      <li className="admin-rule">
+        <AnnouncementForm
+          id={`announcement-${announcement.id}`}
+          initial={{
+            markdown: announcement.markdown,
+            audience: announcement.audience,
+            startsUtc: toLocalInput(announcement.startsUtc),
+            endsUtc: toLocalInput(announcement.endsUtc),
+          }}
+          submitLabel="Save"
+          onSubmit={async edit => { const ok = await onSave(announcement.id, edit); if (ok) setEditing(false); return ok; }}
+          onCancel={() => setEditing(false)}
+        />
+      </li>
+    );
+  }
+
+  return (
+    <li className="admin-rule">
+      <div className="admin-rule__body">
+        <span>
+          <span className="announcement__body" dangerouslySetInnerHTML={{ __html: announcement.html }} />
+          <span className="admin-rule__hint">
+            {audience}
+            {announcement.startsUtc && ` · from ${formatDate(announcement.startsUtc)}`}
+            {announcement.endsUtc && ` · until ${formatDate(announcement.endsUtc)}`}
+          </span>
+        </span>
+      </div>
+      <div className="admin-actions">
+        <button className="btn btn--sm" type="button" onClick={() => setEditing(true)}>Edit</button>
+        {confirming ? (
+          <>
+            <button className="btn btn--danger btn--sm" type="button" onClick={() => onDelete(announcement.id)}>Delete announcement</button>
+            <button className="btn btn--sm" type="button" onClick={() => setConfirming(false)}>Keep</button>
+          </>
+        ) : (
+          <button className="btn btn--sm" type="button" onClick={() => setConfirming(true)}>Delete</button>
+        )}
+      </div>
+    </li>
+  );
+}
+
+function AnnouncementsAdmin() {
+  const ops = useOps();
+  const { rows, error, setError, reload } = useOpsList('/announcements');
+
+  async function run(action) {
+    try {
+      await action();
+      setError('');
+      await reload();
+      return true;
+    } catch (err) {
+      setError(err.message);
+      return false;
+    }
+  }
+
+  return (
+    <Section title="Announcements" error={error}>
+      <p className="muted">
+        Shown as a banner at the top of every page while within their dates, until each person marks them read.
+        Signed-in users who already marked one read don't see it again after an edit.
+      </p>
+      {rows === null && <p className="admin-empty">Loading…</p>}
+      {rows?.length === 0 && <p className="admin-empty">No announcements yet.</p>}
+      {rows?.length > 0 && (
+        <ul className="admin-rules">
+          {rows.map(a => (
+            <AnnouncementRow
+              key={a.id}
+              announcement={a}
+              onSave={(id, edit) => run(() => ops(`/announcements/${id}`, { method: 'PUT', body: edit }))}
+              onDelete={id => run(() => ops(`/announcements/${id}`, { method: 'DELETE' }))}
+            />
+          ))}
+        </ul>
+      )}
+      <AnnouncementForm
+        id="new-announcement"
+        initial={EMPTY_ANNOUNCEMENT}
+        submitLabel="Publish announcement"
+        onSubmit={edit => run(() => ops('/announcements', { method: 'POST', body: edit }))}
+      />
+    </Section>
+  );
+}
+
 // The server's name, logo and home page. Saved changes show at once in this browser; elsewhere on the next load.
 function BrandingAdmin() {
   // The form starts from the saved branding, so wait for it.
@@ -1703,6 +1856,7 @@ export function AdminPage() {
       {tab === 'Moderation' && <Moderation />}
       {tab === 'Federation' && user.isAdmin && <Federation />}
       {tab === 'Rules & policies' && user.isAdmin && <PoliciesAdmin />}
+      {tab === 'Announcements' && user.isAdmin && <AnnouncementsAdmin />}
       {tab === 'Branding' && user.isAdmin && <BrandingAdmin />}
       {tab === 'Emoji' && user.isAdmin && <EmojiAdmin />}
     </main>

@@ -1936,6 +1936,30 @@ span.sensitive__cover { cursor: inherit; }
   color: var(--accent);
 }
 
+/* Site-wide announcements, above the page until each is marked read. */
+.announcement {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 32px;
+  background: color-mix(in oklch, var(--accent) 10%, transparent);
+  border-bottom: 1px solid color-mix(in oklch, var(--accent) 30%, transparent);
+  font-size: 14px;
+}
+
+.announcement__body {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.announcement__body > :first-child { margin-top: 0; }
+.announcement__body > :last-child { margin-bottom: 0; }
+
+.announcement__body a {
+  color: var(--accent);
+}
+
 /* Marks an animated image: a label in grids and the feed, the play/pause button on the photo page. */
 .gif-badge {
   position: absolute;

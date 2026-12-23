@@ -114,6 +114,7 @@ builder.Services.AddScoped<Accounts>();
 builder.Services.AddScoped<AccountMoves>();
 builder.Services.AddScoped<Albums>();
 builder.Services.AddScoped<Policies>();
+builder.Services.AddScoped<Announcements>();
 builder.Services.AddScoped<Branding>();
 builder.Services.AddScoped<CustomEmojis>();
 builder.Services.AddHostedService<EmojiFetchService>();
