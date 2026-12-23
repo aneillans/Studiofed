@@ -107,6 +107,7 @@ public sealed class ApiFollowsController(
             // The custom emoji in the name and bio.
             emojis = EmojiView.From(local?.Emojis ?? remote!.Emojis),
             avatarUrl = local is not null ? MediaUrls.ResolveAvatarUrl(local.Username, local.IconUrl) : remote!.AvatarUrl,
+            headerUrl = local is not null ? MediaUrls.ResolveHeaderUrl(local.Username, local.ImageUrl) : remote!.HeaderUrl,
             // Local people open their page here; remote people open theirs on their server.
             profileUrl = local is not null ? $"/@{local.Username}" : remote!.ProfileUrl,
             manuallyApprovesFollowers = local is not null ? !local.AutoApproveFollows : remote!.ManuallyApprovesFollowers,

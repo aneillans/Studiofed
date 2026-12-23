@@ -3,7 +3,7 @@ import { LICENSES } from './licenses.js';
 import { normalise, refreshTokens } from './oauth.js';
 import type {
   Account, Album, AlbumChanges, AlbumChoice, BoostState, LikeState, Comment, FileData, ImageInput, License, NewAlbum, NewPost, Page, Post, PostChanges,
-  PostLimits, ProfileChanges, Tokens,
+  PostLimits, ProfileChanges, Tokens, Visibility,
 } from './types.js';
 
 type Fetch = typeof fetch;
@@ -297,10 +297,22 @@ export class Comments {
     return this.client.request(`${postPath(postId, options.remote)}/comments`);
   }
 
-  add(postId: string, content: string, options: { contentWarning?: string; remote?: boolean } = {}): Promise<Comment> {
+  /**
+   * Comments on a post. `visibility` says who can read it: `followers` are yours, and `private` is only the post's
+   * author and the people the comment mentions. Left out it's as visible as the post, and it's never wider.
+   */
+  add(
+    postId: string,
+    content: string,
+    options: { contentWarning?: string; visibility?: Visibility; remote?: boolean } = {},
+  ): Promise<Comment> {
     return this.client.request(`${postPath(postId, options.remote)}/comments`, {
       method: 'POST',
-      json: { content, ...(options.contentWarning ? { contentWarning: options.contentWarning } : {}) },
+      json: {
+        content,
+        ...(options.contentWarning ? { contentWarning: options.contentWarning } : {}),
+        ...(options.visibility ? { visibility: options.visibility } : {}),
+      },
     });
   }
 
@@ -313,6 +325,9 @@ export class Comments {
 export interface AccountCard {
   handle: string;
   state?: string;
+  avatarUrl?: string | null;
+  /** The wide picture across the top of their profile, or null. */
+  headerUrl?: string | null;
   [key: string]: unknown;
 }
 
@@ -364,6 +379,32 @@ export class Profile {
 
   async update(changes: ProfileChanges): Promise<Record<string, unknown>> {
     const body = await this.client.request<Record<string, unknown>>('/api/profile', { method: 'PUT', json: changes });
+    return (body?.user as Record<string, unknown> | undefined) ?? body;
+  }
+
+  /** Sets the profile picture. The server keeps it as a square, cropped from the centre. Answers the profile. */
+  setAvatar(image: ImageInput): Promise<Record<string, unknown>> {
+    return this.#upload('/api/profile/image', image, 'avatar');
+  }
+
+  /**
+   * Sets the wide picture across the top of the profile, also shown in Mastodon apps and on other servers. The
+   * server keeps it at most 1500 pixels wide; 3:1 pictures fit best. Answers the profile.
+   */
+  setHeader(image: ImageInput): Promise<Record<string, unknown>> {
+    return this.#upload('/api/profile/header', image, 'header');
+  }
+
+  /** Removes the profile's header picture. Answers the profile. */
+  async removeHeader(): Promise<Record<string, unknown>> {
+    const body = await this.client.request<Record<string, unknown>>('/api/profile/header', { method: 'DELETE' });
+    return (body?.user as Record<string, unknown> | undefined) ?? body;
+  }
+
+  async #upload(path: string, image: ImageInput, name: string): Promise<Record<string, unknown>> {
+    const form = new FormData();
+    form.set('file', toBlob(image), image.filename ?? name);
+    const body = await this.client.request<Record<string, unknown>>(path, { method: 'POST', form });
     return (body?.user as Record<string, unknown> | undefined) ?? body;
   }
 }

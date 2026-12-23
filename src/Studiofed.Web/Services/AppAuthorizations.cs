@@ -79,9 +79,12 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
 
     // ---- registering an app ----
 
-    /// <summary>Registers an app. Returns it with its secret (shown only now), or the error.</summary>
+    /// <summary>
+    /// Registers an app. Returns it with its secret (shown only now), or the error. A Mastodon client (one registered
+    /// at Mastodon's address) gets access tokens that don't expire.
+    /// </summary>
     public async Task<(OAuthApp? App, string? Secret, OAuthError? Error)> RegisterAsync(
-        string? name, IReadOnlyList<string> redirectUris, string? scopes, string? website, CancellationToken cancellationToken = default)
+        string? name, IReadOnlyList<string> redirectUris, string? scopes, string? website, bool mastodonClient = false, CancellationToken cancellationToken = default)
     {
         name = name?.Trim();
         if (string.IsNullOrEmpty(name) || name.Length > MaxNameLength)
@@ -115,7 +118,8 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
             Name = name,
             Website = website,
             RedirectUris = uris,
-            Scopes = string.Join(' ', parsed)
+            Scopes = string.Join(' ', parsed),
+            TokensDoNotExpire = mastodonClient
         };
         db.OAuthApps.Add(app);
         await db.SaveChangesAsync(cancellationToken);
@@ -235,7 +239,7 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
 
         stored.UsedUtc = DateTimeOffset.UtcNow;
         var token = new AppToken { LocalUserId = stored.LocalUserId, AppId = app.Id, Scopes = stored.Scopes };
-        var grant = Renew(token);
+        var grant = Renew(token, app);
         db.AppTokens.Add(token);
         await db.SaveChangesAsync(cancellationToken);
         return (grant, null);
@@ -272,7 +276,7 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
             token.Scopes = string.Join(' ', narrower);
         }
 
-        var grant = Renew(token);
+        var grant = Renew(token, app);
         await db.SaveChangesAsync(cancellationToken);
         return (grant, null);
     }
@@ -325,7 +329,7 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
     {
         var now = DateTimeOffset.UtcNow;
         var tokens = await db.AppTokens.AsNoTracking().Include(x => x.App)
-            .Where(x => x.LocalUserId == userId && x.AppId != null && x.RevokedUtc == null && (x.RefreshExpiresUtc > now || x.AccessExpiresUtc > now))
+            .Where(x => x.LocalUserId == userId && x.AppId != null && x.RevokedUtc == null && (x.RefreshExpiresUtc > now || x.AccessExpiresUtc == null || x.AccessExpiresUtc > now))
             .ToListAsync(cancellationToken);
         return [.. tokens.GroupBy(x => x.AppId!.Value)
             .Select(g => new AuthorisedApp(
@@ -386,18 +390,18 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
         return CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(computed), Encoding.ASCII.GetBytes(challenge));
     }
 
-    // New access and refresh tokens for an app's token row.
-    private TokenGrant Renew(AppToken token)
+    // New access and refresh tokens for an app's token row. A Mastodon client's access token doesn't expire.
+    private TokenGrant Renew(AppToken token, OAuthApp app)
     {
         var now = DateTimeOffset.UtcNow;
         var access = AccessPrefix + Passwords.NewToken();
         var refresh = RefreshPrefix + Passwords.NewToken();
-        var lifetime = TimeSpan.FromMinutes(Math.Max(1, Options.AccessTokenMinutes));
+        var lifetime = app.TokensDoNotExpire ? (TimeSpan?)null : TimeSpan.FromMinutes(Math.Max(1, Options.AccessTokenMinutes));
         token.AccessTokenHash = Passwords.HashToken(access);
         token.AccessExpiresUtc = now + lifetime;
         token.RefreshTokenHash = Passwords.HashToken(refresh);
         token.RefreshExpiresUtc = now.AddDays(Math.Max(1, Options.RefreshTokenDays));
-        return new TokenGrant(access, refresh, token.Scopes, now, (int)lifetime.TotalSeconds);
+        return new TokenGrant(access, refresh, token.Scopes, now, lifetime is { } l ? (int)l.TotalSeconds : null);
     }
 }
 

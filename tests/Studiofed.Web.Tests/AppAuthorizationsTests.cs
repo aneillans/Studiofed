@@ -48,6 +48,49 @@ public sealed class AppAuthorizationsTests
         Assert.False(AppScopes.TryParse("read admin:write", out _));
     }
 
+    [Theory]
+    [InlineData("read write follow push", "read write write:follows")]
+    [InlineData("read:statuses read:notifications", "read")]
+    [InlineData("write:statuses write:favourites", "write:posts write:comments write:boosts write:likes")]
+    [InlineData("write:media write:accounts write:follows", "write:media write:profile write:follows")]
+    [InlineData("push", "")]
+    public void Scopes_TakeMastodonsNames(string asked, string expected)
+    {
+        Assert.True(AppScopes.TryParse(asked, out var scopes));
+        Assert.Equal(expected, string.Join(' ', scopes));
+    }
+
+    [Fact]
+    public void Scopes_StillRefuseAdmin()
+        => Assert.False(AppScopes.TryParse("read write follow admin:read", out _));
+
+    [Fact]
+    public async Task MastodonClient_GetsAnAccessTokenThatDoesntExpire_AndStaysListed()
+    {
+        var h = new Harness();
+        var (app, _) = await h.RegisterAsync("read write", mastodonClient: true);
+        Assert.True(app.TokensDoNotExpire);
+
+        var grant = await h.GrantAsync(app, "read write");
+
+        Assert.Null(grant.ExpiresIn);
+        var token = await h.Db.AppTokens.SingleAsync();
+        Assert.Null(token.AccessExpiresUtc);
+        token.RefreshExpiresUtc = DateTimeOffset.UtcNow.AddDays(-1);
+        await h.Db.SaveChangesAsync();
+        Assert.Equal(h.User.Id, (await h.Auth.GetUserFromBearerTokenAsync($"Bearer {grant.AccessToken}"))!.Id);
+        Assert.Single(await h.Apps.ListAuthorisedAsync(h.User.Id));
+    }
+
+    [Fact]
+    public async Task NativeApp_KeepsExpiringTokens_WhateverItsScopesAreCalled()
+    {
+        var h = new Harness();
+        var (app, _) = await h.RegisterAsync("read:statuses write follow");
+        Assert.False(app.TokensDoNotExpire);
+        Assert.Equal(3600, (await h.GrantAsync(app, "read")).ExpiresIn);
+    }
+
     // ---- registering ----
 
     [Fact]
@@ -322,6 +365,23 @@ public sealed class AppAuthorizationsTests
     [InlineData(typeof(OAuthController), nameof(OAuthController.AuthorisedApps), "GET", null)]
     [InlineData(typeof(OAuthController), nameof(OAuthController.Decide), "POST", null)]
     [InlineData(typeof(ApiInvitesController), nameof(ApiInvitesController.Create), "POST", null)]
+    [InlineData(typeof(MastodonAccountsController), nameof(MastodonAccountsController.VerifyCredentials), "GET", AppScopes.Profile)]
+    [InlineData(typeof(MastodonAccountsController), nameof(MastodonAccountsController.Statuses), "GET", AppScopes.Read)]
+    [InlineData(typeof(MastodonAccountsController), nameof(MastodonAccountsController.Follow), "POST", AppScopes.WriteFollows)]
+    [InlineData(typeof(MastodonAccountsController), nameof(MastodonAccountsController.Authorize), "POST", AppScopes.WriteFollows)]
+    [InlineData(typeof(MastodonTimelinesController), nameof(MastodonTimelinesController.Home), "GET", AppScopes.Read)]
+    [InlineData(typeof(MastodonStatusesController), nameof(MastodonStatusesController.Create), "POST", "write:posts write:comments")]
+    [InlineData(typeof(MastodonStatusesController), nameof(MastodonStatusesController.Edit), "PUT", AppScopes.WritePosts)]
+    [InlineData(typeof(MastodonMediaController), nameof(MastodonMediaController.Upload), "POST", "write:media write:posts")]
+    [InlineData(typeof(MastodonAccountsController), nameof(MastodonAccountsController.UpdateCredentials), "PATCH", AppScopes.WriteProfile)]
+    [InlineData(typeof(MastodonAccountsController), nameof(MastodonAccountsController.RemoveHeader), "DELETE", AppScopes.WriteProfile)]
+    [InlineData(typeof(ApiProfileController), nameof(ApiProfileController.UploadHeader), "POST", AppScopes.WriteProfile)]
+    [InlineData(typeof(MastodonStatusesController), nameof(MastodonStatusesController.Delete), "DELETE", "write:posts write:comments")]
+    [InlineData(typeof(MastodonStatusesController), nameof(MastodonStatusesController.Favourite), "POST", AppScopes.WriteLikes)]
+    [InlineData(typeof(MastodonStatusesController), nameof(MastodonStatusesController.Reblog), "POST", AppScopes.WriteBoosts)]
+    [InlineData(typeof(MastodonNotificationsController), nameof(MastodonNotificationsController.List), "GET", AppScopes.Read)]
+    [InlineData(typeof(MastodonSearchController), nameof(MastodonSearchController.Search), "GET", AppScopes.Read)]
+    [InlineData(typeof(MastodonEmptyController), nameof(MastodonEmptyController.Markers), "GET", AppScopes.Read)]
     public void AcceptedScopes_AreDeclared_OrAppsAreKeptOut(Type controller, string action, string method, string? expected)
         => Assert.Equal(expected, AppScopeFilter.AcceptedScopes(Descriptor(controller, action), method) is { } scopes ? string.Join(' ', scopes) : null);
 
@@ -458,6 +518,26 @@ public sealed class AppAuthorizationsTests
     }
 
     [Fact]
+    public async Task Endpoints_TokenExpiry_FollowsWhereTheAppRegistered_NotItsScopeNames()
+    {
+        var h = new Harness();
+        var form = new { client_name = "App", redirect_uris = Callback, scopes = "read write" };
+        var mastodon = Json(await h.Controller(json: form).Register(CancellationToken.None)).GetProperty("client_id").GetString();
+        var native = Json(await h.Controller(json: new { client_name = "App", redirect_uris = Callback, scopes = "read:statuses follow" }).RegisterApp(CancellationToken.None)).GetProperty("client_id").GetString();
+
+        Assert.True((await h.Db.OAuthApps.SingleAsync(x => x.ClientId == mastodon)).TokensDoNotExpire);
+        Assert.False((await h.Db.OAuthApps.SingleAsync(x => x.ClientId == native)).TokensDoNotExpire);
+    }
+
+    [Fact]
+    public void WriteMedia_OnlyUploads()
+    {
+        Assert.True(AppScopes.TryParse("write:media", out var scopes));
+        Assert.Equal([AppScopes.WriteMedia], scopes);
+        Assert.False(AppScopes.Grants(scopes, AppScopes.WritePosts));
+    }
+
+    [Fact]
     public async Task Endpoints_Refusal_SendsAccessDeniedBack()
     {
         var h = new Harness();
@@ -516,6 +596,8 @@ public sealed class AppAuthorizationsTests
     {
         var metadata = Json(new Harness().Controller().Metadata());
         Assert.Equal("https://photos.example/oauth/token", metadata.GetProperty("token_endpoint").GetString());
+        // Studiofed's own registration, whose tokens expire, not Mastodon's.
+        Assert.Equal("https://photos.example/api/apps", metadata.GetProperty("app_registration_endpoint").GetString());
         Assert.Equal(["S256"], metadata.GetProperty("code_challenge_methods_supported").EnumerateArray().Select(x => x.GetString()));
     }
 
@@ -566,9 +648,9 @@ public sealed class AppAuthorizationsTests
         public AppAuthorizations Apps { get; }
         public AuthService Auth { get; }
 
-        public async Task<(OAuthApp App, string Secret)> RegisterAsync(string scopes)
+        public async Task<(OAuthApp App, string Secret)> RegisterAsync(string scopes, bool mastodonClient = false)
         {
-            var (app, secret, _) = await Apps.RegisterAsync("App", [Callback], scopes, null);
+            var (app, secret, _) = await Apps.RegisterAsync("App", [Callback], scopes, null, mastodonClient);
             return (app!, secret!);
         }
 

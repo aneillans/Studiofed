@@ -151,6 +151,8 @@ export interface Comment {
   emojis: Emoji[];
   url: string | null;
   createdUtc: string;
+  /** Who can read it, in the server's casing. */
+  visibility: 'Public' | 'Unlisted' | 'FollowersOnly' | 'Private';
   [key: string]: unknown;
 }
 
@@ -159,6 +161,10 @@ export interface Account {
   id: string;
   username: string;
   displayName?: string | null;
+  /** The profile picture's address on the server, or null. */
+  iconUrl?: string | null;
+  /** The wide picture across the top of the profile, or null. */
+  headerUrl?: string | null;
   defaultLicense: LicenseCode;
   markSensitiveByDefault: boolean;
   [key: string]: unknown;

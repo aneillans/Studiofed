@@ -321,5 +321,6 @@ public sealed class AuthService(
             user.DefaultLicense.Info().Code,
             user.MovedToUri,
             user.AutoPlayAnimations,
-            user.TwoFactorEnabled);
+            user.TwoFactorEnabled,
+            MediaUrls.ResolveHeaderUrl(user.Username, user.ImageUrl));
 }

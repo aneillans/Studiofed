@@ -9,9 +9,9 @@ namespace Studiofed.Web.Services;
 
 /// <summary>
 /// The server described as Mastodon's <c>GET /api/v1/instance</c> and <c>GET /api/v2/instance</c> describe one, for
-/// directories, crawlers and apps. Studiofed doesn't offer Mastodon's client API, so, as Pixelfed does, the version
-/// claims Mastodon 3.5.3 compatibility, and what Studiofed has no counterpart for (streaming, push, polls, video,
-/// translation) is reported as off or zero.
+/// directories, crawlers and apps. Studiofed offers the part of Mastodon's client API that apps such as Elk need
+/// (see the Mastodon*Controller classes), so, as Pixelfed does, the version claims Mastodon 3.5.3 compatibility, and
+/// what Studiofed has no counterpart for (streaming, push, polls, video, translation) is reported as off or zero.
 /// </summary>
 public sealed class MastodonInstance(
     AppDbContext db,
@@ -182,7 +182,7 @@ public sealed class MastodonInstance(
             .MaxAsync(x => (DateTimeOffset?)x.CreatedUtc, cancellationToken);
         await CustomEmojis.AttachAsync(db, [user], cancellationToken);
         var avatar = profile.AvatarUrl is { } avatarUrl ? Absolute(request, avatarUrl) : placeholder;
-        var header = string.IsNullOrWhiteSpace(user.ImageUrl) ? placeholder : Absolute(request, user.ImageUrl);
+        var header = MediaUrls.ResolveHeaderUrl(user.Username, user.ImageUrl) is { } headerUrl ? Absolute(request, headerUrl) : placeholder;
         var profileUrl = urls.Absolute(request, $"/@{user.Username}");
 
         return new

@@ -124,6 +124,21 @@ public sealed class MediaController(
         return await StreamAsync(objectKey, null, cacheControl, cancellationToken);
     }
 
+    /// <summary>A user's profile header. Cached like an avatar: for good when the address is versioned (?v=).</summary>
+    [HttpGet("/api/users/{username}/header")]
+    public async Task<IActionResult> GetHeader(string username, CancellationToken cancellationToken)
+    {
+        var user = await userRepository.FindByUsernameAsync(username, cancellationToken);
+        var objectKey = MediaUrls.ExtractAvatarObjectKey(user?.ImageUrl);
+        if (objectKey is null)
+        {
+            return NotFound();
+        }
+
+        var cacheControl = Request.Query.ContainsKey("v") ? VersionedAvatarCacheControl : AvatarCacheControl;
+        return await StreamAsync(objectKey, "image/webp", cacheControl, cancellationToken);
+    }
+
     private async Task<IActionResult> StreamAsync(string objectKey, string? fallbackContentType, string cacheControl, CancellationToken cancellationToken)
     {
         var media = await mediaStorage.OpenReadAsync(objectKey, cancellationToken);

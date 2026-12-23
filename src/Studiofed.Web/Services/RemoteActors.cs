@@ -209,6 +209,7 @@ public sealed partial class RemoteActors(
             DisplayName = Limit(Text(root, "name"), 200) is { Length: > 0 } name ? name : username,
             Summary = Limit(ActivityPubText.FromHtml(Text(root, "summary")), 2000) ?? string.Empty,
             AvatarUrl = HttpsUrl(LinkUrl(root, "icon")),
+            HeaderUrl = HttpsUrl(LinkUrl(root, "image")),
             ProfileUrl = HttpsUrl(LinkUrl(root, "url")) ?? id,
             Inbox = inbox,
             SharedInbox = root.TryGetProperty("endpoints", out var endpoints) && endpoints.ValueKind == JsonValueKind.Object ? Text(endpoints, "sharedInbox") : null,
@@ -404,6 +405,7 @@ public sealed partial class RemoteActors(
         to.DisplayName = from.DisplayName;
         to.Summary = from.Summary;
         to.AvatarUrl = from.AvatarUrl;
+        to.HeaderUrl = from.HeaderUrl;
         to.ProfileUrl = from.ProfileUrl;
         to.Inbox = from.Inbox;
         to.SharedInbox = from.SharedInbox;

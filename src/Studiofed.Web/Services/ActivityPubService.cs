@@ -123,7 +123,7 @@ public sealed class ActivityPubService : IActivityPubService
             actor["image"] = new
             {
                 type = "Image",
-                url = NormalizeUrl(request, user.ImageUrl)
+                url = NormalizeUrl(request, MediaUrls.ResolveHeaderUrl(user.Username, user.ImageUrl)!)
             };
         }
 
@@ -346,20 +346,20 @@ public sealed class ActivityPubService : IActivityPubService
         });
     }
 
-    // A comment reaches the post's author and, on public and unlisted posts, the commenter's followers and the people it
-    // mentions (it has none on other posts). It's public
-    // or unlisted like the post; on a followers-only post it's addressed to the author alone.
+    // Addressed by the comment's own visibility, as Mastodon addresses a reply: always to the post's author and the
+    // people it mentions; public in to (public) or cc (unlisted); the commenter's followers unless it's private
+    // (Mastodon's "direct", which reaches only those it names).
     private static (string[] To, string[] Cc) CommentAddressing(string actorUrl, CommentParent parent, Comment comment)
     {
         var followers = $"{actorUrl}/followers";
         string[] author = parent.AuthorUri == actorUrl ? [] : [parent.AuthorUri];
-        string[] mentioned = [.. comment.Mentions.Select(x => x.Uri).Distinct().Where(x => x != parent.AuthorUri)];
-        return parent.Visibility switch
+        string[] mentioned = [.. comment.Mentions.Select(x => x.Uri).Distinct().Where(x => x != parent.AuthorUri && x != actorUrl)];
+        return comment.Visibility switch
         {
             PostVisibility.Public => ([PublicAudience], [followers, .. author, .. mentioned]),
             PostVisibility.Unlisted => ([followers, .. author], [PublicAudience, .. mentioned]),
-            PostVisibility.FollowersOnly => (author, []),
-            _ => ([], [])
+            PostVisibility.FollowersOnly => ([followers], [.. author, .. mentioned]),
+            _ => ([.. author, .. mentioned], [])
         };
     }
 

@@ -13,6 +13,23 @@ public sealed class AuthServiceTests
 {
     private const string GoodPassword = "correct-horse-battery";
 
+    [Fact]
+    public async Task SignedInUser_CarriesTheirHeader_AsItsServedAddress()
+    {
+        var h = new Harness();
+        await h.RegisterAsync("alice", "alice@example.com", GoodPassword, null);
+        var alice = await h.Db.LocalUsers.SingleAsync(x => x.Username == "alice");
+
+        Assert.Null((await h.Service.LoginAsync("alice", GoodPassword)).User!.HeaderUrl);
+
+        alice.ImageUrl = "b.header.webp";
+        await h.Db.SaveChangesAsync();
+        var signedIn = await h.Service.LoginAsync("alice", GoodPassword);
+        var me = await h.Service.GetUserFromBearerTokenAsync($"Bearer {signedIn.AccessToken}");
+
+        Assert.StartsWith("/api/users/alice/header?v=", me!.HeaderUrl);
+    }
+
     // ---- registration ----
 
     [Fact]

@@ -1,4 +1,4 @@
-import { errorFrom } from './errors.js';
+import { errorFrom, StudiofedError } from './errors.js';
 import type { Scope, Tokens } from './types.js';
 
 /** For apps that can't receive a redirect, such as command-line tools: the person is shown a code to paste. */
@@ -27,14 +27,25 @@ export interface RegisterAppOptions {
   fetch?: Fetch;
 }
 
-/** Registers an app with a server (POST /api/v1/apps). No account or admin step is needed. Do it once and keep the result. */
+/**
+ * Registers an app with a server (POST /api/apps). No account or admin step is needed. Do it once and keep the
+ * result. Its access tokens expire; the client renews them with the refresh token.
+ */
 export async function registerApp(server: string, options: RegisterAppOptions): Promise<RegisteredApp> {
-  const body = await postJson(server, '/api/v1/apps', {
+  const request = {
     client_name: options.name,
     redirect_uris: Array.isArray(options.redirectUris) ? options.redirectUris : [options.redirectUris],
     scopes: (options.scopes ?? ['read']).join(' '),
     ...(options.website ? { website: options.website } : {}),
-  }, options.fetch);
+  };
+  let body: Record<string, any>;
+  try {
+    body = await postJson(server, '/api/apps', request, options.fetch);
+  } catch (error) {
+    // Older servers register apps only at Mastodon's address.
+    if (!(error instanceof StudiofedError) || (error.status !== 404 && error.status !== 405)) throw error;
+    body = await postJson(server, '/api/v1/apps', request, options.fetch);
+  }
   return {
     id: body.id,
     name: body.name,

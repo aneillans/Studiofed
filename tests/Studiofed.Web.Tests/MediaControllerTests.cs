@@ -134,6 +134,19 @@ public sealed class MediaControllerTests
         Assert.Equal("public, max-age=300", controller.Response.Headers.CacheControl.ToString());
     }
 
+    [Fact]
+    public async Task GetHeader_StreamsTheStoredHeader_OrNotFound()
+    {
+        var storage = new FakeMediaStorage { ContentType = "image/webp" };
+        var controller = BuildController(post: null, user: new LocalUser { Username = "alice", ImageUrl = "abc.header.webp" }, storage: storage);
+
+        Assert.IsType<FileStreamResult>(await controller.GetHeader("alice", CancellationToken.None));
+        Assert.Equal("abc.header.webp", storage.LastKey);
+
+        var without = BuildController(post: null, user: new LocalUser { Username = "alice" }, storage: storage);
+        Assert.IsType<NotFoundResult>(await without.GetHeader("alice", CancellationToken.None));
+    }
+
     [Theory]
     [InlineData("a.av.webp", "small", "a.av-small.webp")]
     [InlineData("a.av.webp", null, "a.av.webp")]

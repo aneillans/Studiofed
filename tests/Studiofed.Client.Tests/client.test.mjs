@@ -146,8 +146,8 @@ test('comments, follows, timelines and profile', async () => {
   ]);
   const api = client(server);
 
-  const comment = await api.comments.add('r1', 'Lovely', { remote: true, contentWarning: 'cw' });
-  assert.deepEqual(comment, { id: 'c1', content: 'Lovely', contentWarning: 'cw' });
+  const comment = await api.comments.add('r1', 'Lovely', { remote: true, contentWarning: 'cw', visibility: 'private' });
+  assert.deepEqual(comment, { id: 'c1', content: 'Lovely', contentWarning: 'cw', visibility: 'private' });
   await api.comments.list('p1');
   await api.comments.delete('c1');
   assert.equal((await api.follows.follow('@bob@elsewhere.example')).state, 'pending');
@@ -157,6 +157,25 @@ test('comments, follows, timelines and profile', async () => {
   await api.timelines.federated({ tag: 'sky' });
   assert.deepEqual(await api.profile.update({ defaultLicense: 'cc-by-sa' }), { defaultLicense: 'cc-by-sa' });
   assert.equal(server.requests[4].url.searchParams.get('handle'), '@bob@elsewhere.example');
+});
+
+test('profile.setAvatar, setHeader and removeHeader send the picture and answer the profile', async () => {
+  const server = fakeServer([
+    route('POST', '/api/profile/image', () => json({ user: { iconUrl: '/api/users/alice/avatar?v=1' } })),
+    route('POST', '/api/profile/header', () => json({ user: { headerUrl: '/api/users/alice/header?v=1' } })),
+    route('DELETE', '/api/profile/header', () => json({ user: { headerUrl: null } })),
+  ]);
+  const api = client(server);
+
+  assert.deepEqual(await api.profile.setAvatar({ data: new Uint8Array([1, 2]), filename: 'me.png', type: 'image/png' }), { iconUrl: '/api/users/alice/avatar?v=1' });
+  assert.deepEqual(await api.profile.setHeader({ data: new Blob([new Uint8Array([3])], { type: 'image/jpeg' }) }), { headerUrl: '/api/users/alice/header?v=1' });
+  assert.deepEqual(await api.profile.removeHeader(), { headerUrl: null });
+
+  const avatar = server.requests[0].body.get('file');
+  assert.deepEqual([avatar.name, avatar.type, avatar.size], ['me.png', 'image/png', 2]);
+  const header = server.requests[1].body.get('file');
+  assert.deepEqual([header.name, header.type, header.size], ['header', 'image/jpeg', 1]);
+  assert.equal(server.requests[2].method, 'DELETE');
 });
 
 test('an expired access token is refreshed first, once for concurrent requests, and handed to onTokens', async () => {

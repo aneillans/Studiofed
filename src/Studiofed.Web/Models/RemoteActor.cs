@@ -19,6 +19,9 @@ public sealed class RemoteActor : IEmojiText
     public string Summary { get; set; } = string.Empty;
     public string? AvatarUrl { get; set; }
 
+    /// <summary>The wide picture across the top of their profile: the actor's <c>image</c>, as Mastodon names it.</summary>
+    public string? HeaderUrl { get; set; }
+
     /// <summary>The page people open, such as https://mastodon.example/@bob.</summary>
     public string? ProfileUrl { get; set; }
     public string Inbox { get; set; } = string.Empty;

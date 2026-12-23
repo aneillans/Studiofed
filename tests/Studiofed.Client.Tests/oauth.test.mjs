@@ -6,8 +6,17 @@ import {
 } from '../../src/Studiofed.Client/dist/esm/index.js';
 import { fakeServer, json, route } from './fake-server.mjs';
 
+test('registerApp falls back to Mastodon\'s address on an older server', async () => {
+  const server = fakeServer([route('POST', '/api/v1/apps', () => json({ id: '1', name: 'Old', scopes: ['read'], redirect_uris: ['urn:ietf:wg:oauth:2.0:oob'], client_id: 'cid', client_secret: 'secret' }))]);
+
+  const app = await registerApp('photos.example', { name: 'Old', redirectUris: 'urn:ietf:wg:oauth:2.0:oob', fetch: server.fetch });
+
+  assert.equal(app.clientId, 'cid');
+  assert.deepEqual(server.requests.map(r => r.url.pathname), ['/api/apps', '/api/v1/apps']);
+});
+
 test('registerApp sends Mastodon-shaped JSON and returns camelCase', async () => {
-  const server = fakeServer([route('POST', '/api/v1/apps', () => json({
+  const server = fakeServer([route('POST', '/api/apps', () => json({
     id: '1', name: 'Uploader', website: null, scopes: ['read', 'write:posts'],
     redirect_uri: 'http://localhost:8765/cb', redirect_uris: ['http://localhost:8765/cb'], client_id: 'cid', client_secret: 'secret',
   }))]);

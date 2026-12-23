@@ -9,7 +9,7 @@ function joined(value) {
   return value ? new Date(value).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : '';
 }
 
-// The top of a profile: picture, name, handle, bio and counts. `actions` sit under the counts and
+// The top of a profile: the header picture across the top when there is one, then picture, name, handle, bio and counts. `actions` sit under the counts and
 // `children` below them (the remote-follow panel, for one). `aside` fills the space to the right.
 export function ProfileHeader({ profile, actions, children, aside }) {
   const [copied, setCopied] = useState(false);
@@ -30,6 +30,12 @@ export function ProfileHeader({ profile, actions, children, aside }) {
   }
 
   return (
+    <>
+    {profile.headerUrl && (
+      <div className="profile-banner reveal">
+        <img className="profile-banner__image" src={resolveMediaUrl(profile.headerUrl)} alt="" />
+      </div>
+    )}
     <header className="profile-head reveal">
       {profile.avatarUrl
         ? <img className="profile-head__avatar-image" src={resolveMediaUrl(profile.avatarUrl)} alt="" />
@@ -89,5 +95,6 @@ export function ProfileHeader({ profile, actions, children, aside }) {
       </div>
       {aside}
     </header>
+    </>
   );
 }

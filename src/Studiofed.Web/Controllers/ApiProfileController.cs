@@ -153,7 +153,7 @@ public sealed class ApiProfileController(
             {
                 if (await followRequestRepository.ApproveForUserAsync(pending.Id, user.Id, cancellationToken) is { } approved)
                 {
-                    await QueueAcceptAsync(approved, user, cancellationToken);
+                    await QueueFollowResponseAsync(activityPubService, activityRepository, Request, approved, user, accept: true, cancellationToken);
                 }
             }
         }
@@ -166,8 +166,11 @@ public sealed class ApiProfileController(
         return Ok(new { user = BuildProfile(user) });
     }
 
+    /// <summary>The largest avatar or header upload.</summary>
+    internal const long MaxPictureBytes = 10_000_000;
+
     [HttpPost("image")]
-    [RequestSizeLimit(10_000_000)]
+    [RequestSizeLimit(MaxPictureBytes)]
     public async Task<IActionResult> UploadProfileImage([FromForm] IFormFile file, CancellationToken cancellationToken)
     {
         var user = await ResolveCurrentUserAsync(cancellationToken);
@@ -176,41 +179,118 @@ public sealed class ApiProfileController(
             return Unauthorized();
         }
 
+        var (objectKey, error) = await StoreAvatarAsync(file, cancellationToken);
+        return error is not null ? ValidationProblem(error) : await SetAvatarAsync(user, objectKey!, cancellationToken);
+    }
+
+    /// <summary>
+    /// Checks and stores an avatar without setting it, giving its object key or why it was refused. Lets a caller
+    /// changing several things at once refuse the lot before saving any of it.
+    /// </summary>
+    internal async Task<(string? ObjectKey, string? Error)> StoreAvatarAsync(IFormFile file, CancellationToken cancellationToken)
+    {
         if (file.Length <= 0)
         {
-            return ValidationProblem("file is required.");
+            return (null, "file is required.");
         }
 
-        if (string.IsNullOrWhiteSpace(file.ContentType)
-            || !file.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
-        {
-            return ValidationProblem("file must be an image.");
-        }
-
-        string objectKey;
+        // With an image processor, reading the file decides; without one, the type the upload declares.
         if (imageProcessor is null)
         {
-            objectKey = await mediaStorage.SaveAsync(file, cancellationToken);
-        }
-        else
-        {
-            // Only two small squares are kept (see Avatars): the upload itself is never shown at full size.
-            using var buffer = new MemoryStream();
-            await file.CopyToAsync(buffer, cancellationToken);
-            if (Avatars.Create(imageProcessor, buffer.ToArray()) is not { } pictures)
-            {
-                return ValidationProblem("file must be an image.");
-            }
-
-            objectKey = await Avatars.SaveAsync(mediaStorage, pictures, cancellationToken);
+            return DeclaresImage(file) ? (await mediaStorage.SaveAsync(file, cancellationToken), null) : (null, "file must be an image.");
         }
 
+        // Only two small squares are kept (see Avatars): the upload itself is never shown at full size.
+        using var buffer = new MemoryStream();
+        await file.CopyToAsync(buffer, cancellationToken);
+        return Avatars.Create(imageProcessor, buffer.ToArray()) is { } pictures
+            ? (await Avatars.SaveAsync(mediaStorage, pictures, cancellationToken), null)
+            : (null, "file must be an image.");
+    }
+
+    /// <summary>Removes an avatar <see cref="StoreAvatarAsync"/> stored that was never set.</summary>
+    internal Task DiscardAvatarAsync(string? objectKey, CancellationToken cancellationToken)
+        => Avatars.DeleteAsync(mediaStorage, objectKey, logger, cancellationToken);
+
+    /// <summary>Sets an avatar <see cref="StoreAvatarAsync"/> stored, tells followers' servers and drops the old one.</summary>
+    internal async Task<IActionResult> SetAvatarAsync(LocalUser user, string objectKey, CancellationToken cancellationToken)
+    {
         var previous = MediaUrls.ExtractAvatarObjectKey(user.IconUrl);
         user.IconUrl = objectKey;
         await userRepository.UpdateAsync(user, cancellationToken);
         await EnqueueProfileUpdateFanoutAsync(user, cancellationToken);
         await Avatars.DeleteAsync(mediaStorage, previous, logger, cancellationToken);
 
+        return Ok(new { user = BuildProfile(user) });
+    }
+
+    /// <summary>
+    /// Sets the wide picture across the top of the profile (see <see cref="ProfileHeaders"/>), and tells followers'
+    /// servers, as a new avatar does.
+    /// </summary>
+    [HttpPost("header")]
+    [RequestSizeLimit(MaxPictureBytes)]
+    public async Task<IActionResult> UploadHeader([FromForm] IFormFile file, CancellationToken cancellationToken)
+    {
+        var user = await ResolveCurrentUserAsync(cancellationToken);
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        var (objectKey, error) = await StoreHeaderAsync(file, cancellationToken);
+        return error is not null ? ValidationProblem(error) : await ReplaceHeaderAsync(user, objectKey, cancellationToken);
+    }
+
+    /// <summary>Checks and stores a header without setting it, as <see cref="StoreAvatarAsync"/> does an avatar.</summary>
+    internal async Task<(string? ObjectKey, string? Error)> StoreHeaderAsync(IFormFile file, CancellationToken cancellationToken)
+    {
+        if (file.Length <= 0)
+        {
+            return (null, "file is required.");
+        }
+
+        // With an image processor, reading the file decides; without one, the type the upload declares.
+        if (imageProcessor is null)
+        {
+            return DeclaresImage(file) ? (await mediaStorage.SaveAsync(file, cancellationToken), null) : (null, "file must be an image.");
+        }
+
+        using var buffer = new MemoryStream();
+        await file.CopyToAsync(buffer, cancellationToken);
+        return ProfileHeaders.Create(imageProcessor, buffer.ToArray()) is { } picture
+            ? (await ProfileHeaders.SaveAsync(mediaStorage, picture, cancellationToken), null)
+            : (null, "file must be an image.");
+    }
+
+    /// <summary>Removes a header <see cref="StoreHeaderAsync"/> stored that was never set.</summary>
+    internal Task DiscardHeaderAsync(string? objectKey, CancellationToken cancellationToken)
+        => ProfileHeaders.DeleteAsync(mediaStorage, objectKey, logger, cancellationToken);
+
+    /// <summary>Removes the profile header.</summary>
+    [HttpDelete("header")]
+    public async Task<IActionResult> RemoveHeader(CancellationToken cancellationToken)
+    {
+        var user = await ResolveCurrentUserAsync(cancellationToken);
+        return user is null ? Unauthorized() : await ReplaceHeaderAsync(user, null, cancellationToken);
+    }
+
+    private static bool DeclaresImage(IFormFile file)
+        => !string.IsNullOrWhiteSpace(file.ContentType) && file.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Sets (or, given null, removes) the header, tells followers' servers and drops the old one.</summary>
+    internal async Task<IActionResult> ReplaceHeaderAsync(LocalUser user, string? objectKey, CancellationToken cancellationToken)
+    {
+        var previous = MediaUrls.ExtractAvatarObjectKey(user.ImageUrl);
+        if (objectKey is null && string.IsNullOrEmpty(user.ImageUrl))
+        {
+            return Ok(new { user = BuildProfile(user) });
+        }
+
+        user.ImageUrl = objectKey;
+        await userRepository.UpdateAsync(user, cancellationToken);
+        await EnqueueProfileUpdateFanoutAsync(user, cancellationToken);
+        await ProfileHeaders.DeleteAsync(mediaStorage, previous, logger, cancellationToken);
         return Ok(new { user = BuildProfile(user) });
     }
 
@@ -372,7 +452,7 @@ public sealed class ApiProfileController(
             return NotFound();
         }
 
-        await QueueAcceptAsync(request, request.LocalUser, cancellationToken);
+        await QueueFollowResponseAsync(activityPubService, activityRepository, Request, request, request.LocalUser, accept: true, cancellationToken);
         return Accepted(new { request.Id, status = "approved" });
     }
 
@@ -392,24 +472,11 @@ public sealed class ApiProfileController(
             return NotFound();
         }
 
-        if (request.FollowerUserId is null)
-        {
-            var rejectPayload = activityPubService.BuildRejectFollowActivity(Request, request.LocalUser, request.RemoteActorId, request.ActivityId);
-            await activityRepository.AddOutboundOnceAsync(new FederatedActivity
-            {
-                ActivityId = request.ResponseActivityId("reject"),
-                Username = request.LocalUser.Username,
-                Type = "Reject",
-                PayloadJson = JsonSerializer.Serialize(rejectPayload),
-                Direction = ActivityDirection.Outbound,
-                DestinationInbox = request.RemoteInbox
-            }, cancellationToken);
-        }
-
+        await QueueFollowResponseAsync(activityPubService, activityRepository, Request, request, request.LocalUser, accept: false, cancellationToken);
         return Accepted(new { request.Id, status = "rejected", request.RejectionReason });
     }
 
-    private async Task<LocalUser?> ResolveCurrentUserAsync(CancellationToken cancellationToken)
+    internal async Task<LocalUser?> ResolveCurrentUserAsync(CancellationToken cancellationToken)
     {
         var authUser = await authService.GetUserFromBearerTokenAsync(Request.Headers.Authorization.ToString(), cancellationToken);
         if (authUser is null)
@@ -430,6 +497,7 @@ public sealed class ApiProfileController(
         IsStaff = user.Role != UserRole.User,
         user.Role,
         IconUrl = MediaUrls.ResolveAvatarUrl(user.Username, user.IconUrl),
+        HeaderUrl = MediaUrls.ResolveHeaderUrl(user.Username, user.ImageUrl),
         user.DisplayName,
         user.Summary,
         ManuallyApprovesFollowers = !user.AutoApproveFollows,
@@ -464,20 +532,26 @@ public sealed class ApiProfileController(
     }
 
     // Local followers aren't sent anything: their follow is just a row here.
-    private async Task QueueAcceptAsync(FollowRequest request, LocalUser user, CancellationToken cancellationToken)
+    /// <summary>
+    /// Queues the Accept or Reject of a remote follower's request to their server. Followers here need nothing sent.
+    /// </summary>
+    internal static async Task QueueFollowResponseAsync(
+        IActivityPubService activityPub, IActivityRepository activities, HttpRequest httpRequest, FollowRequest request, LocalUser user, bool accept, CancellationToken cancellationToken)
     {
         if (request.FollowerUserId is not null)
         {
             return;
         }
 
-        var acceptPayload = activityPubService.BuildAcceptFollowActivity(Request, user, request.RemoteActorId, request.ActivityId);
-        await activityRepository.AddOutboundOnceAsync(new FederatedActivity
+        var payload = accept
+            ? activityPub.BuildAcceptFollowActivity(httpRequest, user, request.RemoteActorId, request.ActivityId)
+            : activityPub.BuildRejectFollowActivity(httpRequest, user, request.RemoteActorId, request.ActivityId);
+        await activities.AddOutboundOnceAsync(new FederatedActivity
         {
-            ActivityId = request.ResponseActivityId("accept"),
+            ActivityId = request.ResponseActivityId(accept ? "accept" : "reject"),
             Username = user.Username,
-            Type = "Accept",
-            PayloadJson = JsonSerializer.Serialize(acceptPayload),
+            Type = accept ? "Accept" : "Reject",
+            PayloadJson = JsonSerializer.Serialize(payload),
             Direction = ActivityDirection.Outbound,
             DestinationInbox = request.RemoteInbox
         }, cancellationToken);

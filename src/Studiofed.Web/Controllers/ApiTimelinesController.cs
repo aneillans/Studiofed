@@ -4,7 +4,6 @@ using Studiofed.Web.Models;
 using Studiofed.Web.Options;
 using Studiofed.Web.Services;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
 namespace Studiofed.Web.Controllers;
@@ -32,42 +31,18 @@ public sealed class ApiTimelinesController(
         limit = Math.Clamp(limit, 1, 100);
         var (remoteAllowed, viewer) = await ApiRemotePostsController.ReaderAsync(authService, Request, options, cancellationToken);
 
-        var local = await images.ListPublicAsync(limit, tag, before, cancellationToken);
+        var entries = await Timelines.PublicAsync(db, images, viewer?.Id, remoteAllowed, limit, tag, before, cancellationToken: cancellationToken);
 
-        List<RemotePost> remote = [];
-        if (remoteAllowed)
-        {
-            // As on Mastodon, limited (silenced) servers stay out of public timelines, followed or not.
-            var query = ApiRemotePostsController.VisibleTo(db, viewer?.Id, followedOnly: false)
-                .Where(x => x.Visibility == RemotePostVisibility.Public)
-                .Where(x => !db.BlockedDomains.Any(b => b.Severity == DomainBlockSeverity.Silence && (x.RemoteActor!.Domain.ToLower() == b.Domain.ToLower() || x.RemoteActor.Domain.ToLower().EndsWith("." + b.Domain.ToLower()))));
-            var cleanTag = string.IsNullOrWhiteSpace(tag) ? string.Empty : PostTags.Clean(tag);
-            if (cleanTag.Length > 0)
-            {
-                query = query.Where(x => x.Tags.Contains(cleanTag));
-            }
+        var localIds = entries.Where(e => e.Post is not null).Select(e => e.PostId).ToList();
+        var remoteIds = entries.Where(e => e.Post is null).Select(e => e.PostId).ToList();
+        var localLikes = await likes.ForPostsAsync(localIds, viewer?.Id, cancellationToken);
+        var remoteLikes = await likes.ForRemotePostsAsync(remoteIds, viewer?.Id, cancellationToken);
+        var localBoosts = await boosts.ForPostsAsync(localIds, viewer?.Id, cancellationToken);
+        var remoteBoosts = await boosts.ForRemotePostsAsync(remoteIds, viewer?.Id, cancellationToken);
 
-            if (before is { } cursor)
-            {
-                query = query.Where(x => x.PublishedUtc < cursor);
-            }
-
-            remote = await query.OrderByDescending(x => x.PublishedUtc).Take(limit).ToListAsync(cancellationToken);
-            await DomainBlocks.HideRejectedMediaAsync(db, remote, cancellationToken);
-            await CustomEmojis.AttachAsync(db, remote, cancellationToken);
-        }
-
-        var localLikes = await likes.ForPostsAsync([.. local.Select(p => p.Id)], viewer?.Id, cancellationToken);
-        var remoteLikes = await likes.ForRemotePostsAsync([.. remote.Select(p => p.Id)], viewer?.Id, cancellationToken);
-        var localBoosts = await boosts.ForPostsAsync([.. local.Select(p => p.Id)], viewer?.Id, cancellationToken);
-        var remoteBoosts = await boosts.ForRemotePostsAsync([.. remote.Select(p => p.Id)], viewer?.Id, cancellationToken);
-
-        // Both lists are newest first; the page is the newest of them, so "before" the last item continues it.
-        var page = local.Select(p => (At: p.CreatedUtc, Response: ApiImagesController.ToResponse(p, localLikes.GetValueOrDefault(p.Id), Watermarks.HandleDomain(Request), localBoosts.GetValueOrDefault(p.Id))))
-            .Concat(remote.Select(p => (At: p.PublishedUtc, Response: RemotePostResponses.ToResponse(p, remoteLikes.GetValueOrDefault(p.Id), remoteBoosts.GetValueOrDefault(p.Id)))))
-            .OrderByDescending(x => x.At)
-            .Take(limit)
-            .Select(x => x.Response)
+        var page = entries.Select(e => e.Post is { } p
+                ? ApiImagesController.ToResponse(p, localLikes.GetValueOrDefault(p.Id), Watermarks.HandleDomain(Request), localBoosts.GetValueOrDefault(p.Id))
+                : RemotePostResponses.ToResponse(e.RemotePost!, remoteLikes.GetValueOrDefault(e.PostId), remoteBoosts.GetValueOrDefault(e.PostId)))
             .ToList();
 
         return Ok(page);

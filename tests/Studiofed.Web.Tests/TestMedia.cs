@@ -72,9 +72,12 @@ internal sealed class FakeImageProcessor : IImageProcessor
 
     public bool IsAnimated(Stream image) => !Undecodable && Animated;
 
+    /// <summary>Makes CreateAnimatedRendition give up, as it does past Animation.MaxFrames frames.</summary>
+    public bool TooManyFrames { get; init; }
+
     public byte[]? CreateAnimatedRendition(byte[] image, int width, Watermark? watermark = null)
     {
-        if (Undecodable || !Animated)
+        if (Undecodable || !Animated || TooManyFrames)
         {
             return null;
         }

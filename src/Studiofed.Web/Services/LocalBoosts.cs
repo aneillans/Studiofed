@@ -8,8 +8,11 @@ namespace Studiofed.Web.Services;
 /// <summary>How many boosts a post has, and whether the viewer is one of them.</summary>
 public readonly record struct BoostStats(int Count, bool BoostedByMe);
 
-/// <summary>A boost by someone here: of a post here (<see cref="Post"/>) or of a remote post (<see cref="RemotePost"/>).</summary>
-public sealed record LocalBoost(LocalUser Booster, string ActivityId, DateTimeOffset BoostedUtc, ImagePost? Post, RemotePost? RemotePost)
+/// <summary>
+/// A boost by someone here: of a post here (<see cref="Post"/>) or of a remote post (<see cref="RemotePost"/>).
+/// <see cref="Id"/> is the boost's own row, which the Mastodon API gives as the reblog's id.
+/// </summary>
+public sealed record LocalBoost(LocalUser Booster, string ActivityId, DateTimeOffset BoostedUtc, ImagePost? Post, RemotePost? RemotePost, Guid Id = default)
 {
     /// <summary>The boosted post's id, local or remote.</summary>
     public Guid PostId => Post?.Id ?? RemotePost!.Id;
@@ -197,8 +200,8 @@ public sealed class LocalBoosts(
             [.. localBoosts.Select(x => x.LocalUser), .. localBoosts.Select(x => x.Post), .. remoteBoosts.Select(x => x.LocalUser), .. remoteBoosts.Select(x => x.RemotePost)],
             cancellationToken);
 
-        return localBoosts.Select(x => new LocalBoost(x.LocalUser!, x.ActivityId, x.CreatedUtc, x.Post, null))
-            .Concat(remoteBoosts.Select(x => new LocalBoost(x.LocalUser!, x.ActivityId, x.CreatedUtc, null, x.RemotePost)))
+        return localBoosts.Select(x => new LocalBoost(x.LocalUser!, x.ActivityId, x.CreatedUtc, x.Post, null, x.Id))
+            .Concat(remoteBoosts.Select(x => new LocalBoost(x.LocalUser!, x.ActivityId, x.CreatedUtc, null, x.RemotePost, x.Id)))
             .OrderByDescending(x => x.BoostedUtc)
             .Take(limit)
             .ToList();

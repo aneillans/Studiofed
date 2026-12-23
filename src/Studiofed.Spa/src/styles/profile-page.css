@@ -16,6 +16,25 @@
   margin-bottom: 20px;
 }
 
+/* The profile header: a 3:1 band, as Mastodon shows headers, cropped to fill. */
+.profile-banner {
+  margin-top: 24px;
+  aspect-ratio: 3 / 1;
+  max-height: 360px;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.profile-banner__image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
 .profile-head__avatar-image {
   width: 120px;
   height: 120px;
@@ -317,6 +336,10 @@
 .remote-account {
   width: min(100%, 560px);
   text-align: left;
+}
+
+.remote-account .profile-banner {
+  margin-top: 0;
 }
 
 @media (max-width: 699px) {

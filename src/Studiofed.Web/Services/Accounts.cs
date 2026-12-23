@@ -216,6 +216,11 @@ public sealed class Accounts(
             await db.SaveChangesAsync(cancellationToken);
         }
 
+        if (MediaUrls.ExtractAvatarObjectKey(user.ImageUrl) is { } header)
+        {
+            await DeleteObjectAsync(header, renditions: false, cancellationToken);
+        }
+
         if (MediaUrls.ExtractAvatarObjectKey(user.IconUrl) is { } avatar)
         {
             await DeleteObjectAsync(avatar, renditions: false, cancellationToken);
@@ -225,6 +230,14 @@ public sealed class Accounts(
             }
         }
 
+        // Images uploaded through the Mastodon API and never posted.
+        var unposted = await db.PendingMedia.IgnoreQueryFilters().Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken);
+        foreach (var upload in unposted)
+        {
+            await DeleteObjectAsync(upload.ObjectKey, renditions: false, cancellationToken);
+        }
+
+        db.PendingMedia.RemoveRange(unposted);
         db.Comments.RemoveRange(await db.Comments.IgnoreQueryFilters().Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken));
         db.LikeActivities.RemoveRange(await db.LikeActivities.IgnoreQueryFilters().Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken));
         db.RemotePostLikes.RemoveRange(await db.RemotePostLikes.IgnoreQueryFilters().Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken));

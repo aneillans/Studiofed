@@ -124,20 +124,71 @@ public sealed class CommentsTests
         Assert.Equal($"{Carol}/inbox", (await db.FederatedActivities.SingleAsync(x => x.Type == "Delete")).DestinationInbox);
     }
 
-    [Theory]
-    [InlineData(PostVisibility.FollowersOnly)]
-    [InlineData(PostVisibility.Private)]
-    public async Task Comment_OnARestrictedPostHere_SendsNothing(PostVisibility visibility)
+    [Fact]
+    public async Task Comment_OnAFollowersOnlyPost_IsFollowersOnly_AndReachesTheCommentersFollowersAndWhoItMentions()
     {
         var (db, comments) = New();
         var alice = AddUser(db, "alice");
         AddRemoteFollower(db, alice, Carol);
-        var post = await FindPost(db, AddPost(db, alice, visibility));
+        var post = await FindPost(db, AddPost(db, alice, PostVisibility.FollowersOnly));
 
         await comments.AddAsync(Request(), Viewer(alice), post, "Just for us, @dave@other.example");
 
-        Assert.Single(db.Comments);
-        Assert.Empty(db.FederatedActivities);
+        Assert.Equal(PostVisibility.FollowersOnly, (await db.Comments.SingleAsync()).Visibility);
+        var sent = await db.FederatedActivities.ToListAsync();
+        Assert.Equal([$"{Dave}/inbox", $"{Carol}/inbox"], sent.Select(x => x.DestinationInbox!).Order());
+        var note = JsonDocument.Parse(sent[0].PayloadJson).RootElement.GetProperty("object");
+        Assert.Equal([$"{Base}/users/alice/followers"], Strings(note, "to"));
+        Assert.Equal([Dave], Strings(note, "cc"));
+    }
+
+    [Fact]
+    public async Task Comment_OnAPrivatePost_IsPrivate_AndReachesOnlyWhoItMentions()
+    {
+        var (db, comments) = New();
+        var alice = AddUser(db, "alice");
+        AddRemoteFollower(db, alice, Carol);
+        var post = await FindPost(db, AddPost(db, alice, PostVisibility.Private));
+
+        await comments.AddAsync(Request(), Viewer(alice), post, "Just for us, @dave@other.example");
+
+        Assert.Equal(PostVisibility.Private, (await db.Comments.SingleAsync()).Visibility);
+        var sent = await db.FederatedActivities.SingleAsync();
+        Assert.Equal($"{Dave}/inbox", sent.DestinationInbox);
+        var note = JsonDocument.Parse(sent.PayloadJson).RootElement.GetProperty("object");
+        Assert.Equal([Dave], Strings(note, "to"));
+        Assert.Empty(Strings(note, "cc"));
+    }
+
+    [Fact]
+    public async Task Comment_AskedToBeNarrower_IsReadOnlyByItsAudience_AndNeverWiderThanThePost()
+    {
+        var (db, comments) = New();
+        var alice = AddUser(db, "alice");
+        var bob = AddUser(db, "bob");
+        var carl = AddUser(db, "carl");
+        var erin = AddUser(db, "erin");
+        var stranger = AddUser(db, "stranger");
+        db.FollowRequests.Add(new FollowRequest { LocalUserId = bob.Id, FollowerUserId = carl.Id, RemoteActorId = $"{Base}/users/carl", ActivityId = "lf1", Approved = true });
+        await db.SaveChangesAsync();
+        var post = await FindPost(db, AddPost(db, alice));
+
+        var direct = await comments.AddAsync(Request(), Viewer(bob), post, "Only you two, @erin", visibility: PostVisibility.Private);
+        var followers = await comments.AddAsync(Request(), Viewer(bob), post, "For my followers", visibility: PostVisibility.FollowersOnly);
+        var open = await comments.AddAsync(Request(), Viewer(bob), post, "For everyone");
+        var unlistedPost = await FindPost(db, AddPost(db, alice, PostVisibility.Unlisted));
+        var widened = await comments.AddAsync(Request(), Viewer(bob), unlistedPost, "Trying public", visibility: PostVisibility.Public);
+
+        Assert.Equal(PostVisibility.Private, direct.Visibility);
+        Assert.Equal(PostVisibility.Unlisted, widened.Visibility);
+        async Task<Guid[]> Read(LocalUser? viewer) => [.. (await comments.ListAsync(Request(), post.Id, viewer?.Id)).Select(x => x.Id)];
+        Assert.Equal([open.Id], await Read(null));
+        Assert.Equal([open.Id], await Read(stranger));
+        Assert.Equal([followers.Id, open.Id], await Read(carl));
+        Assert.Equal([direct.Id, open.Id], await Read(erin));
+        Assert.Equal([direct.Id, followers.Id, open.Id], await Read(alice));
+        Assert.Equal([direct.Id, followers.Id, open.Id], await Read(bob));
+        Assert.Equal(1, await comments.CountAsync(post.Id));
     }
 
     [Fact]
@@ -162,14 +213,22 @@ public sealed class CommentsTests
     }
 
     [Fact]
-    public async Task Comment_OnAFollowersOnlyRemotePost_IsAddressedToItsAuthorAlone()
+    public async Task Comment_OnAFollowersOnlyRemotePost_IsFollowersOnly_AndCanBeDirect()
     {
         var (db, comments) = New();
         var alice = AddUser(db, "alice");
         AddRemoteFollower(db, alice, Dave);
         var post = AddRemotePost(db, RemotePostVisibility.FollowersOnly);
 
-        await comments.AddToRemoteAsync(Request(), Viewer(alice), post, "For carol");
+        await comments.AddToRemoteAsync(Request(), Viewer(alice), post, "For my followers too");
+        var followersNote = JsonDocument.Parse((await db.FederatedActivities.FirstAsync(x => x.DestinationInbox == $"{Carol}/inbox")).PayloadJson).RootElement.GetProperty("object");
+        Assert.Equal([$"{Dave}/inbox", $"{Carol}/inbox"], db.FederatedActivities.Select(x => x.DestinationInbox!).AsEnumerable().Order());
+        Assert.Equal([$"{Base}/users/alice/followers"], Strings(followersNote, "to"));
+        Assert.Equal([Carol], Strings(followersNote, "cc"));
+
+        db.FederatedActivities.RemoveRange(db.FederatedActivities);
+        await db.SaveChangesAsync();
+        await comments.AddToRemoteAsync(Request(), Viewer(alice), post, "For carol", visibility: PostVisibility.Private);
 
         var sent = await db.FederatedActivities.SingleAsync();
         Assert.Equal($"{Carol}/inbox", sent.DestinationInbox);
@@ -229,17 +288,26 @@ public sealed class CommentsTests
     }
 
     [Fact]
-    public async Task InboundReply_Unlisted_IsStored_ButDirectAndFollowersOnlyRepliesAreNot()
+    public async Task InboundReply_KeepsItsVisibility_AndWhoHereItsAddressedTo()
     {
         var (db, comments) = New();
-        var post = AddPost(db, AddUser(db, "alice"));
+        var owner = AddUser(db, "alice");
+        var bystander = AddUser(db, "bea");
+        var post = AddPost(db, owner);
         var alice = $"{Base}/users/alice";
 
         await comments.HandleAsync(Request(), Reply(Carol, PostUri(post), "https://remote.example/notes/unlisted", to: [$"{Carol}/followers"], cc: [Public, alice]));
         await comments.HandleAsync(Request(), Reply(Carol, PostUri(post), "https://remote.example/notes/direct", to: [alice], cc: []));
         await comments.HandleAsync(Request(), Reply(Carol, PostUri(post), "https://remote.example/notes/private", to: [$"{Carol}/followers"], cc: [alice]));
+        await comments.HandleAsync(Request(), Reply(Carol, PostUri(post), "https://remote.example/notes/nobody-here", to: ["https://elsewhere.example/users/zed"], cc: []));
 
-        Assert.Equal(["https://remote.example/notes/unlisted"], await db.Comments.Select(x => x.Uri).ToListAsync());
+        var stored = await db.Comments.OrderBy(x => x.Uri).ToListAsync();
+        Assert.Equal(
+            [("https://remote.example/notes/direct", PostVisibility.Private), ("https://remote.example/notes/private", PostVisibility.FollowersOnly), ("https://remote.example/notes/unlisted", PostVisibility.Unlisted)],
+            stored.Select(x => (x.Uri, x.Visibility)));
+        Assert.All(stored, x => Assert.Equal([owner.Id], x.AddressedUserIds));
+        Assert.Single(await comments.ListAsync(Request(), post.Id, bystander.Id));
+        Assert.Equal(3, (await comments.ListAsync(Request(), post.Id, owner.Id)).Count);
     }
 
     [Fact]

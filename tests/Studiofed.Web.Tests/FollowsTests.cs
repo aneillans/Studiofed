@@ -327,6 +327,7 @@ public sealed class FollowsTests
           "manuallyApprovesFollowers": true,
           "endpoints": { "sharedInbox": "https://remote.example/inbox" },
           "icon": { "type": "Image", "url": "https://files.remote.example/carol.png" },
+          "image": { "type": "Image", "url": "https://files.remote.example/carol-header.jpg" },
           "publicKey": { "id": "https://remote.example/users/carol#main-key", "owner": "https://remote.example/users/carol", "publicKeyPem": "PEM" }
         }
         """), new Uri("https://remote.example/users/carol"))!;
@@ -338,9 +339,20 @@ public sealed class FollowsTests
         Assert.Equal("https://remote.example/@carol", actor.ProfileUrl);
         Assert.Equal("https://remote.example/inbox", actor.SharedInbox);
         Assert.Equal("https://files.remote.example/carol.png", actor.AvatarUrl);
+        Assert.Equal("https://files.remote.example/carol-header.jpg", actor.HeaderUrl);
         Assert.Equal("https://remote.example/users/carol#main-key", actor.PublicKeyId);
         Assert.Equal("PEM", actor.PublicKeyPem);
         Assert.True(actor.ManuallyApprovesFollowers);
+    }
+
+    [Fact]
+    public void ParseActor_KeepsOnlyAWebAddressForTheHeader()
+    {
+        var actor = RemoteActors.Parse(Json("""
+        {"id":"https://remote.example/users/dan","type":"Person","inbox":"https://remote.example/users/dan/inbox","image":"javascript:alert(1)"}
+        """), new Uri("https://remote.example/users/dan"))!;
+
+        Assert.Null(actor.HeaderUrl);
     }
 
     [Fact]

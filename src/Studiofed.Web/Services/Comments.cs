@@ -23,26 +23,34 @@ public sealed record CommentView(
     string? Url,
     DateTimeOffset CreatedUtc,
     string? ContentWarning = null,
-    IReadOnlyList<EmojiView>? Emojis = null);
+    IReadOnlyList<EmojiView>? Emojis = null,
+    PostVisibility Visibility = PostVisibility.Public);
 
 /// <summary>
-/// Comments on local posts and on posts kept from other servers. A local user's comment is a Note replying to the
-/// post, sent to its author's inbox (when remote) and, on public and unlisted posts, to the commenter's followers and
-/// the people it mentions;
-/// removing it sends a Delete the same way. Replies from other servers are stored when they reply to a post here or
-/// a stored remote post.
+/// Comments on local posts and on posts kept from other servers. Each has its own visibility, as a Mastodon reply does
+/// (see <see cref="CommentAudience"/>). A local user's comment is a Note replying to the post, sent to its author's
+/// inbox (when remote), to the people it mentions, and, unless it's private (Mastodon's "direct"), to the commenter's
+/// followers; removing it sends a Delete the same way. Replies from other servers are stored when they reply to a post
+/// here or a stored remote post and someone here can read them.
 /// </summary>
 public interface IComments
 {
-    Task<CommentView> AddAsync(HttpRequest request, AuthUser author, ImagePost post, string content, string? contentWarning = null, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Comments on a local post. <paramref name="visibility"/> is narrowed to the post's, and left out means the
+    /// post's (see <see cref="CommentAudience.For"/>).
+    /// </summary>
+    Task<CommentView> AddAsync(HttpRequest request, AuthUser author, ImagePost post, string content, string? contentWarning = null, PostVisibility? visibility = null, CancellationToken cancellationToken = default);
 
     /// <summary>Comments on a remote post. <paramref name="post"/> needs its RemoteActor loaded.</summary>
-    Task<CommentView> AddToRemoteAsync(HttpRequest request, AuthUser author, RemotePost post, string content, string? contentWarning = null, CancellationToken cancellationToken = default);
+    Task<CommentView> AddToRemoteAsync(HttpRequest request, AuthUser author, RemotePost post, string content, string? contentWarning = null, PostVisibility? visibility = null, CancellationToken cancellationToken = default);
 
-    /// <summary>A local post's comments, oldest first, leaving out blocked accounts and servers.</summary>
-    Task<IReadOnlyList<CommentView>> ListAsync(HttpRequest request, Guid postId, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// A local post's comments that <paramref name="viewerId"/> can read (null for someone signed out), oldest first,
+    /// leaving out blocked accounts and servers.
+    /// </summary>
+    Task<IReadOnlyList<CommentView>> ListAsync(HttpRequest request, Guid postId, Guid? viewerId = null, CancellationToken cancellationToken = default);
 
-    Task<IReadOnlyList<CommentView>> ListForRemoteAsync(HttpRequest request, Guid remotePostId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<CommentView>> ListForRemoteAsync(HttpRequest request, Guid remotePostId, Guid? viewerId = null, CancellationToken cancellationToken = default);
 
     /// <summary>A comment with its author and post (and the post's owner or remote author), untracked.</summary>
     Task<Comment?> FindAsync(Guid id, CancellationToken cancellationToken = default);
@@ -52,9 +60,10 @@ public interface IComments
     /// <summary>Removes a comment found with <see cref="FindAsync"/>; a local author's comment is deleted remotely too.</summary>
     Task DeleteAsync(HttpRequest request, Comment comment, CancellationToken cancellationToken = default);
 
+    /// <summary>How many of a local post's comments anyone who can open it reads (public and unlisted ones).</summary>
     Task<int> CountAsync(Guid postId, CancellationToken cancellationToken = default);
 
-    /// <summary>The ids of a local post's comments, oldest first, for its replies collection.</summary>
+    /// <summary>The ids of a local post's public and unlisted comments, oldest first, for its replies collection.</summary>
     Task<IReadOnlyList<string>> ListUrisAsync(Guid postId, int limit, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -75,25 +84,25 @@ public sealed class Comments(
     /// <summary>A post shows at most this many comments.</summary>
     public const int MaxListed = 1000;
 
-    public async Task<CommentView> AddAsync(HttpRequest request, AuthUser author, ImagePost post, string content, string? contentWarning = null, CancellationToken cancellationToken = default)
+    public async Task<CommentView> AddAsync(HttpRequest request, AuthUser author, ImagePost post, string content, string? contentWarning = null, PostVisibility? visibility = null, CancellationToken cancellationToken = default)
     {
-        var comment = await SaveAsync(request, author, content, contentWarning, c => c.PostId = post.Id, post.Visibility, cancellationToken);
+        var comment = await SaveAsync(request, author, content, contentWarning, c => c.PostId = post.Id, CommentAudience.For(visibility, post.Visibility), cancellationToken);
         await QueueAsync(request, author.Username, author.Id, comment, ParentOf(request, post), delete: false, cancellationToken);
         return await LocalViewAsync(request, comment, author.Id, cancellationToken);
     }
 
-    public async Task<CommentView> AddToRemoteAsync(HttpRequest request, AuthUser author, RemotePost post, string content, string? contentWarning = null, CancellationToken cancellationToken = default)
+    public async Task<CommentView> AddToRemoteAsync(HttpRequest request, AuthUser author, RemotePost post, string content, string? contentWarning = null, PostVisibility? visibility = null, CancellationToken cancellationToken = default)
     {
-        var comment = await SaveAsync(request, author, content, contentWarning, c => c.RemotePostId = post.Id, VisibilityOf(post.Visibility), cancellationToken);
+        var comment = await SaveAsync(request, author, content, contentWarning, c => c.RemotePostId = post.Id, CommentAudience.For(visibility, VisibilityOf(post.Visibility)), cancellationToken);
         await QueueAsync(request, author.Username, author.Id, comment, ParentOf(post), delete: false, cancellationToken);
         return await LocalViewAsync(request, comment, author.Id, cancellationToken);
     }
 
-    public Task<IReadOnlyList<CommentView>> ListAsync(HttpRequest request, Guid postId, CancellationToken cancellationToken = default)
-        => ViewsAsync(request, db.Comments.Where(x => x.PostId == postId), cancellationToken);
+    public Task<IReadOnlyList<CommentView>> ListAsync(HttpRequest request, Guid postId, Guid? viewerId = null, CancellationToken cancellationToken = default)
+        => ViewsAsync(request, db.Comments.Where(x => x.PostId == postId).ReadableBy(db, viewerId), cancellationToken);
 
-    public Task<IReadOnlyList<CommentView>> ListForRemoteAsync(HttpRequest request, Guid remotePostId, CancellationToken cancellationToken = default)
-        => ViewsAsync(request, db.Comments.Where(x => x.RemotePostId == remotePostId), cancellationToken);
+    public Task<IReadOnlyList<CommentView>> ListForRemoteAsync(HttpRequest request, Guid remotePostId, Guid? viewerId = null, CancellationToken cancellationToken = default)
+        => ViewsAsync(request, db.Comments.Where(x => x.RemotePostId == remotePostId).ReadableBy(db, viewerId), cancellationToken);
 
     public async Task<Comment?> FindAsync(Guid id, CancellationToken cancellationToken = default)
     {
@@ -128,10 +137,10 @@ public sealed class Comments(
     }
 
     public async Task<int> CountAsync(Guid postId, CancellationToken cancellationToken = default)
-        => (await LoadVisibleAsync(db.Comments.Where(x => x.PostId == postId), cancellationToken)).Count;
+        => (await LoadVisibleAsync(db.Comments.Where(x => x.PostId == postId).ReadableBy(db, null), cancellationToken)).Count;
 
     public async Task<IReadOnlyList<string>> ListUrisAsync(Guid postId, int limit, CancellationToken cancellationToken = default)
-        => (await LoadVisibleAsync(db.Comments.Where(x => x.PostId == postId), cancellationToken)).Take(limit).Select(x => x.Uri).ToList();
+        => (await LoadVisibleAsync(db.Comments.Where(x => x.PostId == postId).ReadableBy(db, null), cancellationToken)).Take(limit).Select(x => x.Uri).ToList();
 
     public async Task HandleAsync(HttpRequest request, JsonElement activity, CancellationToken cancellationToken = default)
     {
@@ -161,15 +170,14 @@ public sealed class Comments(
         {
             LocalUserId = author.Id,
             Content = content.Trim(),
-            ContentWarning = string.IsNullOrWhiteSpace(contentWarning) ? null : contentWarning.Trim()
+            ContentWarning = string.IsNullOrWhiteSpace(contentWarning) ? null : contentWarning.Trim(),
+            Visibility = visibility
         };
         comment.Uri = urls.Absolute(request, $"/users/{author.Username}/comments/{comment.Id}");
         attach(comment);
-        // On a restricted post the comment goes to nobody but the post's author, so mentions stay plain text.
-        if (visibility.IsLinkReadable())
-        {
-            comment.Mentions = await mentions.ResolveAsync(request, comment.Content, [], cancellationToken);
-        }
+        // Whoever it mentions it's addressed to, as on Mastodon, so they can read it however narrow it is.
+        comment.Mentions = await mentions.ResolveAsync(request, comment.Content, [], cancellationToken);
+        comment.AddressedUserIds = await LocalUserIdsAsync(request, comment.Mentions.Select(x => x.Uri), cancellationToken);
 
         db.Comments.Add(comment);
         await db.SaveChangesAsync(cancellationToken);
@@ -202,8 +210,8 @@ public sealed class Comments(
         _ => PostVisibility.FollowersOnly
     };
 
-    // The remote post's author and the people mentioned, and the commenter's remote followers when the post is public or
-    // unlisted.
+    // The remote post's author and the people mentioned, and the commenter's remote followers unless the comment is
+    // private (Mastodon's "direct").
     private async Task QueueAsync(HttpRequest request, string username, Guid authorId, Comment comment, CommentParent parent, bool delete, CancellationToken cancellationToken)
     {
         var inboxes = new List<string>();
@@ -214,7 +222,7 @@ public sealed class Comments(
 
         inboxes.AddRange(comment.Mentions.Select(x => x.Inbox).OfType<string>());
 
-        if (parent.Visibility is PostVisibility.Public or PostVisibility.Unlisted)
+        if (comment.Visibility != PostVisibility.Private)
         {
             inboxes.AddRange(await db.FollowRequests.AsNoTracking()
                 .Where(x => x.LocalUserId == authorId && x.FollowerUserId == null && x.Approved && !x.Rejected && x.RemoteInbox != "")
@@ -272,6 +280,7 @@ public sealed class Comments(
         }
 
         var now = DateTimeOffset.UtcNow;
+        var (visibility, addressed) = await AddressingOfAsync(request, actor, obj, activity, cancellationToken);
         var comment = new Comment
         {
             Uri = id,
@@ -279,15 +288,15 @@ public sealed class Comments(
             Url = WebUrl(InboundChecks.Text(obj, "url")),
             Content = content,
             ContentWarning = WarningOf(obj),
-            CreatedUtc = InboundChecks.TimeOr(obj, "published", now)
+            CreatedUtc = InboundChecks.TimeOr(obj, "published", now),
+            Visibility = visibility,
+            AddressedUserIds = addressed
         };
 
         if (await InboundChecks.LocalPostIdAsync(db, urls, inReplyTo, request, cancellationToken) is { } postId)
         {
             var post = await db.ImagePosts.AsNoTracking().Include(x => x.Owner).FirstOrDefaultAsync(x => x.Id == postId, cancellationToken);
-            if (post is null
-                || !await InboundChecks.CanSeeAsync(db, post, actor, cancellationToken)
-                || !Shown(obj, activity, post.Visibility, urls.Absolute(request, $"/users/{post.Owner!.Username}")))
+            if (post is null || !await InboundChecks.CanSeeAsync(db, post, actor, cancellationToken))
             {
                 return;
             }
@@ -296,13 +305,20 @@ public sealed class Comments(
         }
         else
         {
-            var post = await db.RemotePosts.AsNoTracking().Include(x => x.RemoteActor).FirstOrDefaultAsync(x => x.Uri == inReplyTo, cancellationToken);
-            if (post is null || !Shown(obj, activity, VisibilityOf(post.Visibility), post.RemoteActor!.Uri))
+            var post = await db.RemotePosts.AsNoTracking().FirstOrDefaultAsync(x => x.Uri == inReplyTo, cancellationToken);
+            if (post is null)
             {
                 return;
             }
 
             comment.RemotePostId = post.Id;
+        }
+
+        // Nobody here could read it: a narrow reply addressed to no one here, from someone no one here follows.
+        if (!comment.IsOpen() && addressed.Count == 0
+            && !(visibility == PostVisibility.FollowersOnly && await FollowedHereAsync(actor, cancellationToken)))
+        {
+            return;
         }
 
         db.Comments.Add(comment);
@@ -319,15 +335,45 @@ public sealed class Comments(
         }
     }
 
-    // A comment is shown to everyone who can open the post, so only a public or unlisted reply is kept. On a
-    // followers-only post a reply to its author is kept too, since everyone who can open the post is in that
-    // conversation. Direct messages that happen to reply to a post are never shown.
-    private static bool Shown(JsonElement obj, JsonElement activity, PostVisibility parentVisibility, string parentAuthor)
+    // A reply's visibility from its addressing, as Mastodon reads it: public in to is public, public in cc unlisted,
+    // the author's followers followers-only, and anything else direct (here, private). Also the local people it names,
+    // in to, cc or a Mention, who can read it however narrow it is.
+    private async Task<(PostVisibility Visibility, List<Guid> Addressed)> AddressingOfAsync(
+        HttpRequest request, string actor, JsonElement obj, JsonElement activity, CancellationToken cancellationToken)
     {
         var source = obj.TryGetProperty("to", out _) || obj.TryGetProperty("cc", out _) ? obj : activity;
-        var addressed = InboundChecks.Strings(source, "to").Concat(InboundChecks.Strings(source, "cc")).ToList();
-        return addressed.Any(InboundChecks.PublicAddresses.Contains)
-               || (parentVisibility == PostVisibility.FollowersOnly && addressed.Contains(parentAuthor));
+        var to = InboundChecks.Strings(source, "to");
+        var cc = InboundChecks.Strings(source, "cc");
+        var followers = await db.RemoteActors.AsNoTracking().Where(x => x.Uri == actor).Select(x => x.FollowersUrl).FirstOrDefaultAsync(cancellationToken)
+            ?? $"{actor}/followers";
+        var visibility = to.Any(InboundChecks.PublicAddresses.Contains) ? PostVisibility.Public
+            : cc.Any(InboundChecks.PublicAddresses.Contains) ? PostVisibility.Unlisted
+            : to.Concat(cc).Contains(followers) ? PostVisibility.FollowersOnly
+            : PostVisibility.Private;
+
+        var mentioned = obj.TryGetProperty("tag", out var tags) && tags.ValueKind == JsonValueKind.Array
+            ? tags.EnumerateArray().Where(t => t.ValueKind == JsonValueKind.Object && InboundChecks.Text(t, "type") == "Mention")
+                .Select(t => InboundChecks.Text(t, "href")).OfType<string>()
+            : [];
+        return (visibility, await LocalUserIdsAsync(request, to.Concat(cc).Concat(mentioned), cancellationToken));
+    }
+
+    private Task<bool> FollowedHereAsync(string actor, CancellationToken cancellationToken)
+        => db.RemoteFollows.AnyAsync(x => x.State == RemoteFollowState.Accepted && x.RemoteActor!.Uri == actor, cancellationToken);
+
+    // The local people among actor addresses (this server's /users/{name}).
+    private async Task<List<Guid>> LocalUserIdsAsync(HttpRequest request, IEnumerable<string> actorUris, CancellationToken cancellationToken)
+    {
+        var prefix = urls.Absolute(request, "/users/");
+        var names = actorUris
+            .Where(x => x.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            .Select(x => x[prefix.Length..].ToLowerInvariant())
+            .Where(x => x.Length > 0 && !x.Contains('/'))
+            .Distinct()
+            .ToList();
+        return names.Count == 0
+            ? []
+            : await db.LocalUsers.AsNoTracking().Where(x => names.Contains(x.Username.ToLower())).Select(x => x.Id).ToListAsync(cancellationToken);
     }
 
     private async Task EditAsync(string actor, JsonElement activity, CancellationToken cancellationToken)
@@ -441,7 +487,8 @@ public sealed class Comments(
                 c.Url,
                 c.CreatedUtc,
                 c.ContentWarning,
-                EmojiView.From(c.Emojis, c.LocalUser?.Emojis ?? actors.GetValueOrDefault(c.RemoteActorId ?? string.Empty)?.Emojis)))
+                EmojiView.From(c.Emojis, c.LocalUser?.Emojis ?? actors.GetValueOrDefault(c.RemoteActorId ?? string.Empty)?.Emojis),
+                c.Visibility))
             .ToList();
     }
 
@@ -449,6 +496,6 @@ public sealed class Comments(
     {
         var author = await db.LocalUsers.AsNoTracking().FirstAsync(x => x.Id == authorId, cancellationToken);
         await CustomEmojis.AttachAsync(db, [author], cancellationToken);
-        return new CommentView(comment.Id, AccountSummary.Local(author, urls.HandleDomain(request)), authorId, comment.Content, null, comment.CreatedUtc, comment.ContentWarning, EmojiView.From(comment.Emojis, author.Emojis));
+        return new CommentView(comment.Id, AccountSummary.Local(author, urls.HandleDomain(request)), authorId, comment.Content, null, comment.CreatedUtc, comment.ContentWarning, EmojiView.From(comment.Emojis, author.Emojis), comment.Visibility);
     }
 }
