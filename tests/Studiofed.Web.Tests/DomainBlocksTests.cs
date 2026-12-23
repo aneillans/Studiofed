@@ -94,7 +94,8 @@ public sealed class DomainBlocksTests
         Assert.Equal(DomainBlockSeverity.Silence, limited.Severity);
         Assert.True(limited.RejectMedia && limited.RejectReports && limited.Obfuscate);
         Assert.Equal("Spam, mostly", limited.PublicComment);
-        Assert.NotNull(limited.PurgedUtc);
+        // Its custom emoji are still to be removed.
+        Assert.Null(limited.PurgedUtc);
 
         var media = await db.BlockedDomains.SingleAsync(x => x.Domain == "media.example");
         Assert.Equal(DomainBlockSeverity.Noop, media.Severity);

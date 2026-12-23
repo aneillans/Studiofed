@@ -87,6 +87,13 @@ public sealed class Follows(
 {
     public async Task<FollowTarget?> ResolveAsync(string query, HttpRequest request, CancellationToken cancellationToken = default)
     {
+        var target = await FindTargetAsync(query, request, cancellationToken);
+        await CustomEmojis.AttachAsync(db, [target?.Local, target?.Remote], cancellationToken);
+        return target;
+    }
+
+    private async Task<FollowTarget?> FindTargetAsync(string query, HttpRequest request, CancellationToken cancellationToken)
+    {
         var text = query.Trim();
         if (text.Length == 0)
         {
@@ -267,6 +274,7 @@ public sealed class Follows(
             .Include(x => x.RemoteActor)
             .Where(x => x.LocalUserId == viewerId)
             .ToListAsync(cancellationToken);
+        await CustomEmojis.AttachAsync(db, [.. local.Select(x => x.LocalUser), .. remote.Select(x => x.RemoteActor)], cancellationToken);
 
         return local
             .Where(x => x.LocalUser is not null)

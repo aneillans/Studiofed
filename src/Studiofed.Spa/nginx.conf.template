@@ -135,6 +135,12 @@ server {
     proxy_set_header Host $http_host;
   }
 
+  # Custom emoji objects (the ids federated Emoji tags carry); their images are under /api/media/.
+  location /emojis/ {
+    proxy_pass http://api/emojis/;
+    proxy_set_header Host $http_host;
+  }
+
   location /nodeinfo/ {
     proxy_pass http://api/nodeinfo/;
     proxy_set_header Host $http_host;

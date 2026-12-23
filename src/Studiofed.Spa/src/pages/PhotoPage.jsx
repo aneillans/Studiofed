@@ -10,6 +10,7 @@ import { Avatar } from '../components/Avatar';
 import { AccountCard } from '../components/AccountCard';
 import { LikeButton } from '../components/LikeButton';
 import { BoostButton } from '../components/BoostButton';
+import { EmojiText } from '../components/EmojiText';
 import { LinkedText } from '../components/LinkedText';
 import { ShareButton } from '../components/ShareButton';
 import { COMMENT_INPUT_ID, PostComments } from '../components/PostComments';
@@ -317,7 +318,7 @@ export function PhotoPage({ remote = false }) {
               <Link className="row author-link" to={`/@${post.username}`}>
                 <Avatar username={post.username} src={post.avatarUrl} />
                 <span className="stack">
-                  <strong>{post.displayName || post.username}</strong>
+                  <strong><EmojiText text={post.displayName || post.username} emojis={post.emojis} /></strong>
                   <span className="muted" style={{ fontFamily: 'var(--font-mono)', fontSize: '12px' }}>
                     @{post.username}
                   </span>
@@ -379,14 +380,14 @@ export function PhotoPage({ remote = false }) {
               <>
                 {/* A content warning stands in for the caption and alt text until opened. */}
                 {sensitivity.hideText && (
-                  <WarningNotice warning={sensitivity.warning} onReveal={sensitivity.reveal} />
+                  <WarningNotice warning={sensitivity.warning} emojis={post.emojis} onReveal={sensitivity.reveal} />
                 )}
 
                 {/* The caption, with its line breaks. The alt text belongs to the image (alt and hover title). */}
                 {post.caption && !sensitivity.hideText && (
                   <div className="stack stack--sm">
-                    <WarningLabel warning={sensitivity.warning} />
-                    <p className="photo-caption"><LinkedText text={post.caption} remote={Boolean(post.remote)} /></p>
+                    <WarningLabel warning={sensitivity.warning} emojis={post.emojis} />
+                    <p className="photo-caption"><LinkedText text={post.caption} remote={Boolean(post.remote)} emojis={post.emojis} /></p>
                   </div>
                 )}
 

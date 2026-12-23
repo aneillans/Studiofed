@@ -170,6 +170,8 @@ public sealed class ApiCommentsController(
         comment.Author.ProfileUrl,
         comment.Content,
         comment.ContentWarning,
+        // The custom emoji in the text, warning and name.
+        emojis = comment.Emojis ?? [],
         comment.Url,
         comment.CreatedUtc,
         canDelete = CanDelete(comment.AuthorUserId, postOwnerId, viewer)

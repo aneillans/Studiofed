@@ -7,24 +7,32 @@ namespace Studiofed.Web.Services;
 public sealed class PostgresUserRepository(AppDbContext dbContext) : IUserRepository
 {
     public Task<LocalUser?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default)
-        => dbContext.LocalUsers.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+        => WithEmojisAsync(dbContext.LocalUsers.FirstOrDefaultAsync(x => x.Id == id, cancellationToken), cancellationToken);
 
     // Usernames are matched regardless of case, as on Mastodon: @Alice and @alice are the same person.
     public Task<LocalUser?> FindByUsernameAsync(string username, CancellationToken cancellationToken = default)
     {
         var lowered = username.ToLower();
-        return dbContext.LocalUsers.FirstOrDefaultAsync(x => x.Username.ToLower() == lowered, cancellationToken);
+        return WithEmojisAsync(dbContext.LocalUsers.FirstOrDefaultAsync(x => x.Username.ToLower() == lowered, cancellationToken), cancellationToken);
     }
 
     public Task<LocalUser?> FindIncludingInactiveAsync(string username, CancellationToken cancellationToken = default)
     {
         var lowered = username.ToLower();
-        return dbContext.LocalUsers.IgnoreQueryFilters().FirstOrDefaultAsync(x => x.Username.ToLower() == lowered, cancellationToken);
+        return WithEmojisAsync(dbContext.LocalUsers.IgnoreQueryFilters().FirstOrDefaultAsync(x => x.Username.ToLower() == lowered, cancellationToken), cancellationToken);
     }
 
     // Suspended accounts included, so their address stays taken; callers that sign in or reset check IsActive.
     public Task<LocalUser?> FindByEmailAsync(string email, CancellationToken cancellationToken = default)
         => dbContext.LocalUsers.IgnoreQueryFilters().FirstOrDefaultAsync(x => x.Email != null && x.Email == email, cancellationToken);
+
+    // The emoji in their name and bio, for their actor and profile.
+    private async Task<LocalUser?> WithEmojisAsync(Task<LocalUser?> query, CancellationToken cancellationToken)
+    {
+        var user = await query;
+        await CustomEmojis.AttachAsync(dbContext, [user], cancellationToken);
+        return user;
+    }
 
     public async Task<LocalUser> CreateAsync(LocalUser user, CancellationToken cancellationToken = default)
     {
@@ -40,6 +48,7 @@ public sealed class PostgresUserRepository(AppDbContext dbContext) : IUserReposi
     {
         dbContext.LocalUsers.Update(user);
         await dbContext.SaveChangesAsync(cancellationToken);
+        await CustomEmojis.AttachAsync(dbContext, [user], cancellationToken);
         return user;
     }
 

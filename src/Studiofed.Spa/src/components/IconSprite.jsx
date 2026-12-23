@@ -108,6 +108,12 @@ export function IconSprite() {
           <rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/>
           <rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>
         </symbol>
+        <symbol id="i-smile" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9"/>
+          <path d="M8 14s1.5 2 4 2 4-2 4-2"/>
+          <path d="M9 9.5h.01"/>
+          <path d="M15 9.5h.01"/>
+        </symbol>
         <symbol id="i-play" viewBox="0 0 24 24">
           <path d="M7 4.5v15l12-7.5z"/>
         </symbol>

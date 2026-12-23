@@ -37,6 +37,7 @@ public sealed class ApiRemotePostsController(AppDbContext db, IAuthService authS
         var stats = await likes.ForRemotePostsAsync([post.Id], viewer?.Id, cancellationToken);
         var boostStats = await boosts.ForRemotePostsAsync([post.Id], viewer?.Id, cancellationToken);
         await DomainBlocks.HideRejectedMediaAsync(db, [post], cancellationToken);
+        await CustomEmojis.AttachAsync(db, [post], cancellationToken);
         return Ok(RemotePostResponses.ToResponse(post, stats.GetValueOrDefault(post.Id), boostStats.GetValueOrDefault(post.Id)));
     }
 
@@ -88,6 +89,7 @@ public sealed class ApiRemotePostsController(AppDbContext db, IAuthService authS
         var stats = await likes.ForRemotePostsAsync([.. posts.Select(p => p.Id)], viewer?.Id, cancellationToken);
         var boostStats = await boosts.ForRemotePostsAsync([.. posts.Select(p => p.Id)], viewer?.Id, cancellationToken);
         await DomainBlocks.HideRejectedMediaAsync(db, posts, cancellationToken);
+        await CustomEmojis.AttachAsync(db, posts, cancellationToken);
         return Ok(posts.Select(p => RemotePostResponses.ToResponse(p, stats.GetValueOrDefault(p.Id), boostStats.GetValueOrDefault(p.Id))).ToList());
     }
 

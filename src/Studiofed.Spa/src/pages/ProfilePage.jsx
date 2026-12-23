@@ -16,6 +16,8 @@ import { AccountMove } from '../components/AccountMove';
 import { AuthorisedApps } from '../components/AuthorisedApps';
 import { ProfileAlbums } from '../components/ProfileAlbums';
 import { Avatar } from '../components/Avatar';
+import { EmojiButton } from '../components/EmojiButton';
+import { EmojiText } from '../components/EmojiText';
 import { LoadMore } from '../components/LoadMore';
 import { usePagedPosts } from '../hooks/usePagedPosts';
 import { DEFAULT_LICENSE } from '../config/licenses';
@@ -334,6 +336,7 @@ export function ProfilePage() {
                       value={settings.displayName}
                       onChange={setField('displayName')}
                     />
+                    <EmojiButton inputId="profile-display-name" value={settings.displayName} onChange={text => setSettings(s => ({ ...s, displayName: text }))} maxLength={MAX_DISPLAY_NAME_LENGTH} />
                     <span className="field-hint">Shown on your profile and on other servers. Leave it empty to use @{user.username}.</span>
                   </div>
                   <div className="field">
@@ -346,7 +349,10 @@ export function ProfilePage() {
                       value={settings.summary}
                       onChange={setField('summary')}
                     />
-                    <span className="char-count">{settings.summary.length} / {MAX_BIO_LENGTH}</span>
+                    <div className="field__foot">
+                      <EmojiButton inputId="profile-bio" value={settings.summary} onChange={text => setSettings(s => ({ ...s, summary: text }))} maxLength={MAX_BIO_LENGTH} />
+                      <span className="char-count">{settings.summary.length} / {MAX_BIO_LENGTH}</span>
+                    </div>
                   </div>
 
                   <span className="eyebrow">Followers</span>
@@ -523,14 +529,14 @@ export function ProfilePage() {
                   <div className="profile-follower-card__body">
                     {row.localUsername ? (
                       <>
-                        <Link className="profile-follower-card__name" to={`/@${row.localUsername}`}>{row.localDisplayName}</Link>
+                        <Link className="profile-follower-card__name" to={`/@${row.localUsername}`}><EmojiText text={row.localDisplayName} emojis={row.emojis} /></Link>
                         <span className="profile-inline-link">@{row.localUsername}</span>
                       </>
                     ) : (
                       <>
                         {/* The handle from the actor itself when known: its URL may hold an id, not a name. */}
                         <a className="profile-follower-card__name" href={row.remoteProfileUrl || row.remoteActorId} target="_blank" rel="noreferrer noopener">
-                          {row.remoteDisplayName || row.remoteHandle || followerActorName(row.remoteActorId)}
+                          <EmojiText text={row.remoteDisplayName || row.remoteHandle || followerActorName(row.remoteActorId)} emojis={row.emojis} />
                         </a>
                         {row.remoteDisplayName && row.remoteHandle && <span className="profile-inline-link">{row.remoteHandle}</span>}
                       </>

@@ -239,6 +239,10 @@ public sealed class ApiProfileController(
         var actors = db is null || actorUris.Count == 0
             ? new Dictionary<string, RemoteActor>()
             : await db.RemoteActors.AsNoTracking().Where(a => actorUris.Contains(a.Uri)).ToDictionaryAsync(a => a.Uri, cancellationToken);
+        if (db is not null)
+        {
+            await CustomEmojis.AttachAsync(db, [.. page.Select(x => x.FollowerUser), .. actors.Values], cancellationToken);
+        }
 
         var rows = page
             .Select(x => new
@@ -254,6 +258,7 @@ public sealed class ApiProfileController(
                 localUsername = x.FollowerUser?.Username,
                 localDisplayName = x.FollowerUser is null ? null : string.IsNullOrWhiteSpace(x.FollowerUser.DisplayName) ? x.FollowerUser.Username : x.FollowerUser.DisplayName,
                 localAvatarUrl = x.FollowerUser is null ? null : MediaUrls.ResolveAvatarUrl(x.FollowerUser.Username, x.FollowerUser.IconUrl),
+                emojis = EmojiView.From(x.FollowerUser?.Emojis ?? actors.GetValueOrDefault(x.RemoteActorId)?.Emojis),
                 x.Approved,
                 x.Rejected,
                 pending = !x.Approved && !x.Rejected,
@@ -316,19 +321,24 @@ public sealed class ApiProfileController(
             ? new Dictionary<string, RemoteActor>()
             : await db.RemoteActors.AsNoTracking().Where(a => actorUris.Contains(a.Uri)).ToDictionaryAsync(a => a.Uri, cancellationToken);
 
-        return Ok(page.Select(x =>
+        // Captions are the caller's own; a comment's emoji are its author's server's.
+        var captions = page.Select(x => new EmojiText(string.Empty, x.Caption)).ToList();
+        var commentTexts = page.Select(x => new EmojiText(x.Local is null ? CustomEmojis.DomainOf(x.RemoteActorId) : string.Empty, x.Text, x.ContentWarning)).ToList();
+        await CustomEmojis.AttachAsync(db, [.. captions, .. commentTexts, .. page.Select(x => x.Local), .. actors.Values], cancellationToken);
+
+        return Ok(page.Select((x, i) =>
         {
             // Local people are linked by their page here; the handle needs no domain.
             var account = x.Local is { } local
-                ? new AccountSummary(false, $"@{local.Username}", local.Username, string.IsNullOrWhiteSpace(local.DisplayName) ? local.Username : local.DisplayName, MediaUrls.ResolveAvatarUrl(local.Username, local.IconUrl), $"/@{local.Username}")
+                ? new AccountSummary(false, $"@{local.Username}", local.Username, string.IsNullOrWhiteSpace(local.DisplayName) ? local.Username : local.DisplayName, MediaUrls.ResolveAvatarUrl(local.Username, local.IconUrl), $"/@{local.Username}", EmojiView.From(local.Emojis))
                 : AccountSummary.RemoteOrUri(x.RemoteActorId!, actors);
             return new
             {
                 kind = x.Kind,
                 at = x.At,
-                account = new { remote = account.IsRemote, account.Handle, account.DisplayName, account.AvatarUrl, account.ProfileUrl },
-                post = x.PostId is { } postId ? new { id = postId, caption = Excerpt(x.Caption, 60) } : null,
-                comment = x.Kind == "comment" ? new { text = x.ContentWarning is null ? Excerpt(x.Text, 140) : null, x.ContentWarning } : null
+                account = new { remote = account.IsRemote, account.Handle, account.DisplayName, account.AvatarUrl, account.ProfileUrl, emojis = account.Emojis ?? [] },
+                post = x.PostId is { } postId ? new { id = postId, caption = Excerpt(x.Caption, 60), emojis = EmojiView.From(captions[i].Emojis) } : null,
+                comment = x.Kind == "comment" ? new { text = x.ContentWarning is null ? Excerpt(x.Text, 140) : null, x.ContentWarning, emojis = EmojiView.From(commentTexts[i].Emojis) } : null
             };
         }));
     }

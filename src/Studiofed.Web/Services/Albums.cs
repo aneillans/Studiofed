@@ -75,6 +75,7 @@ public sealed class Albums(AppDbContext db, IOptions<AlbumOptions> options)
             }
 
             var posts = await query.OrderByDescending(x => x.CreatedUtc).Take(limit).ToListAsync(cancellationToken);
+            await CustomEmojis.AttachAsync(db, posts, cancellationToken);
             return (posts, new Dictionary<Guid, int>());
         }
 
@@ -91,6 +92,7 @@ public sealed class Albums(AppDbContext db, IOptions<AlbumOptions> options)
             .Include(x => x.Media.OrderBy(m => m.Position))
             .Where(x => ids.Contains(x.Id))
             .ToDictionaryAsync(x => x.Id, cancellationToken);
+        await CustomEmojis.AttachAsync(db, loaded.Values, cancellationToken);
         return ([.. page.Where(x => loaded.ContainsKey(x.PostId)).Select(x => loaded[x.PostId])], page.ToDictionary(x => x.PostId, x => x.Position));
     }
 
@@ -240,12 +242,16 @@ public sealed class Albums(AppDbContext db, IOptions<AlbumOptions> options)
     }
 
     private async Task<ImagePost?> LoadAsync(Guid? postId, CancellationToken cancellationToken)
-        => postId is null
+    {
+        var post = postId is null
             ? null
             : await db.ImagePosts.AsNoTracking()
                 .Include(x => x.Owner)
                 .Include(x => x.Media.OrderBy(m => m.Position))
                 .FirstOrDefaultAsync(x => x.Id == postId, cancellationToken);
+        await CustomEmojis.AttachAsync(db, [post], cancellationToken);
+        return post;
+    }
 
     private static string? Apply(Album album, AlbumInput input)
     {

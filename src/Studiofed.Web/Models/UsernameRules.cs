@@ -16,7 +16,7 @@ public static partial class UsernameRules
     private static readonly HashSet<string> Reserved = new(StringComparer.OrdinalIgnoreCase)
     {
         // The app's pages and the server's own paths, so /username never clashes with one.
-        "about", "actor", "admin", "api", "assets", "auth", "explore", "feed", "healthz", "help", "inbox",
+        "about", "actor", "admin", "api", "assets", "auth", "emojis", "explore", "feed", "healthz", "help", "inbox",
         "login", "logout", "nodeinfo", "notifications", "outbox", "photo", "posts", "privacy", "profile",
         "register", "rules", "search", "settings", "signin", "signup", "site", "tags", "terms", "upload", "users",
 

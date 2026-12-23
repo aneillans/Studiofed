@@ -173,6 +173,7 @@ public sealed class RemotePosts(
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+            await KeepEmojisAsync(objectId, post, cancellationToken);
         }
         catch (DbUpdateException)
         {
@@ -312,6 +313,7 @@ public sealed class RemotePosts(
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+            await KeepEmojisAsync(objectId, post, cancellationToken);
             return post;
         }
         catch (DbUpdateException)
@@ -353,6 +355,7 @@ public sealed class RemotePosts(
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+            await KeepEmojisAsync(objectId, post, cancellationToken);
             return new FetchPostResult(FetchPostOutcome.Stored, null, post);
         }
         catch (DbUpdateException ex)
@@ -671,6 +674,7 @@ public sealed class RemotePosts(
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+            await KeepEmojisAsync(id, post, cancellationToken);
         }
         catch (DbUpdateException)
         {
@@ -728,7 +732,15 @@ public sealed class RemotePosts(
         }
 
         await db.SaveChangesAsync(cancellationToken);
+        if (edited is not null)
+        {
+            await KeepEmojisAsync(stored.Uri, edited, cancellationToken);
+        }
     }
+
+    // An emoji belongs to the author's server, which the post's id is on too.
+    private Task KeepEmojisAsync(string postUri, RemotePost parsed, CancellationToken cancellationToken)
+        => CustomEmojis.KeepAsync(db, CustomEmojis.DomainOf(postUri), parsed.EmojiTags, cancellationToken);
 
     private async Task DeleteAsync(string actorUri, JsonElement activity, CancellationToken cancellationToken)
     {
@@ -752,8 +764,14 @@ public sealed class RemotePosts(
         }
     }
 
-    // The account itself was deleted: forget its posts, its boosts and every follow in either direction.
     private async Task DeleteAccountAsync(string actorUri, CancellationToken cancellationToken)
+    {
+        await ForgetAccountAsync(db, actorUri, cancellationToken);
+        logger.LogInformation("Removed posts and follows for deleted account {Actor}", actorUri);
+    }
+
+    /// <summary>The account itself was deleted: forgets its posts, its boosts and every follow in either direction.</summary>
+    public static async Task ForgetAccountAsync(AppDbContext db, string actorUri, CancellationToken cancellationToken = default)
     {
         var actor = await db.RemoteActors.FirstOrDefaultAsync(x => x.Uri == actorUri, cancellationToken);
         var boosted = new List<Guid>();
@@ -769,7 +787,6 @@ public sealed class RemotePosts(
         db.FollowRequests.RemoveRange(db.FollowRequests.Where(x => x.RemoteActorId == actorUri));
         await db.SaveChangesAsync(cancellationToken);
         await DropUnkeptAsync(db, boosted, cancellationToken);
-        logger.LogInformation("Removed posts and follows for deleted account {Actor}", actorUri);
     }
 
     // The author, if someone here follows them, and neither they nor their server is blocked.
@@ -854,7 +871,8 @@ public sealed class RemotePosts(
             Tags = HashtagsOf(obj),
             Visibility = visibility.Value,
             PublishedUtc = published,
-            Media = media
+            Media = media,
+            EmojiTags = CustomEmojis.TagsOf(obj)
         };
     }
 

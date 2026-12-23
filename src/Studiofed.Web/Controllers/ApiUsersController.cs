@@ -43,6 +43,7 @@ public sealed class ApiUsersController(
             profile.Username,
             profile.DisplayName,
             profile.Summary,
+            Emojis = EmojiView.From(user.Emojis),
             profile.AvatarUrl,
             profile.CreatedUtc,
             profile.Posts,

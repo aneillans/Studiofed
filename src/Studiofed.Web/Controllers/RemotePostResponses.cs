@@ -48,6 +48,7 @@ internal static class RemotePostResponses
             boostedByMe = boosts.BoostedByMe,
             post.Sensitive,
             post.ContentWarning,
+            emojis = EmojiView.From(post.Emojis, actor.Emojis),
             license = post.License?.Info() is { } license ? new { license.Code, license.Name, license.Label, license.Url } : null,
             boostedBy = boost?.Account(),
             boostedUtc = boost?.BoostedUtc,
@@ -71,7 +72,7 @@ internal static class RemotePostResponses
 /// Who boosted a post into a list, and when. <c>handle</c> is user@server for someone elsewhere and the bare username
 /// for someone here, so <c>/@handle</c> opens their page either way.
 /// </summary>
-internal sealed record BoostedBy(string Handle, string DisplayName, string? AvatarUrl, string ProfileUrl, DateTimeOffset BoostedUtc)
+internal sealed record BoostedBy(string Handle, string DisplayName, string? AvatarUrl, string ProfileUrl, DateTimeOffset BoostedUtc, IReadOnlyList<EmojiView> Emojis)
 {
     public static BoostedBy Remote(RemoteBoost boost)
     {
@@ -81,7 +82,8 @@ internal sealed record BoostedBy(string Handle, string DisplayName, string? Avat
             string.IsNullOrWhiteSpace(booster.DisplayName) ? booster.Username : booster.DisplayName,
             booster.AvatarUrl,
             booster.ProfileUrl ?? booster.Uri,
-            boost.BoostedUtc);
+            boost.BoostedUtc,
+            EmojiView.From(booster.Emojis));
     }
 
     public static BoostedBy Local(LocalBoost boost) => new(
@@ -89,9 +91,10 @@ internal sealed record BoostedBy(string Handle, string DisplayName, string? Avat
         string.IsNullOrWhiteSpace(boost.Booster.DisplayName) ? boost.Booster.Username : boost.Booster.DisplayName,
         MediaUrls.ResolveAvatarUrl(boost.Booster.Username, boost.Booster.IconUrl),
         $"/@{boost.Booster.Username}",
-        boost.BoostedUtc);
+        boost.BoostedUtc,
+        EmojiView.From(boost.Booster.Emojis));
 
-    public object Account() => new { handle = Handle, displayName = DisplayName, avatarUrl = AvatarUrl, profileUrl = ProfileUrl };
+    public object Account() => new { handle = Handle, displayName = DisplayName, avatarUrl = AvatarUrl, profileUrl = ProfileUrl, emojis = Emojis };
 
     /// <summary>The response for a boost by someone here, local or remote post alike.</summary>
     public static object ToResponse(LocalBoost boost, LikeStats likes, BoostStats boosts, string handleDomain)

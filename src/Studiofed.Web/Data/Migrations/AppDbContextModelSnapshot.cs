@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261220185339_BioMentions";
+    public override string LastMigrationId => "20261223074858_CustomEmoji";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -386,6 +386,71 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("RemotePostId", "CreatedUtc");
 
                 b.ToTable("Comments");
+            });
+
+        modelBuilder.Entity("Studiofed.Web.Models.CustomEmoji", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<string>("Category")
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.Property<string>("ContentType")
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.Property<DateTimeOffset>("CreatedUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("Disabled")
+                    .HasColumnType("boolean");
+
+                b.Property<string>("Domain")
+                    .IsRequired()
+                    .HasMaxLength(255)
+                    .HasColumnType("character varying(255)");
+
+                b.Property<int>("FetchAttempts")
+                    .HasColumnType("integer");
+
+                b.Property<DateTimeOffset?>("FetchDueUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("ImageKey")
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.Property<string>("RemoteImageUrl")
+                    .HasMaxLength(2048)
+                    .HasColumnType("character varying(2048)");
+
+                b.Property<string>("Shortcode")
+                    .IsRequired()
+                    .HasMaxLength(2048)
+                    .HasColumnType("character varying(2048)");
+
+                b.Property<string>("StaticKey")
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.Property<DateTimeOffset>("UpdatedUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("VisibleInPicker")
+                    .HasColumnType("boolean");
+
+                b.HasKey("Id");
+
+                b.HasIndex("FetchDueUtc")
+                    .HasFilter("\"FetchDueUtc\" IS NOT NULL");
+
+                b.HasIndex("Domain", "Shortcode")
+                    .IsUnique();
+
+                b.ToTable("CustomEmojis");
             });
 
         modelBuilder.Entity("Studiofed.Web.Models.DeleteActivity", b =>

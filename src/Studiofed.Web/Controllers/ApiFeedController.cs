@@ -72,6 +72,7 @@ public sealed class ApiFeedController(AppDbContext db, IAuthService authService,
         var remoteBoostStats = await localBoosts.ForRemotePostsAsync(remoteIds, viewer.Id, cancellationToken);
         var domain = Watermarks.HandleDomain(Request);
         await DomainBlocks.HideRejectedMediaAsync(db, [.. remotePosts, .. boosts.Select(b => b.RemotePost)], cancellationToken);
+        await CustomEmojis.AttachAsync(db, [.. posts, .. remotePosts, .. boosts.Select(b => b.RemotePost), .. boosts.Select(b => b.Booster)], cancellationToken);
 
         // Each list is newest first; the page is the newest of them, so "before" the last item continues it.
         var page = posts.Select(p => (Key: p.Id, At: p.CreatedUtc, Response: ApiImagesController.ToResponse(p, localLikes.GetValueOrDefault(p.Id), domain, localBoostStats.GetValueOrDefault(p.Id))))

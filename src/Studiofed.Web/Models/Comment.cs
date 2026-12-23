@@ -5,7 +5,7 @@ namespace Studiofed.Web.Models;
 /// (<see cref="RemotePostId"/>), written by a local user (<see cref="LocalUserId"/>) or a remote actor
 /// (<see cref="RemoteActorId"/>). Exactly one of each pair is set. Federated as a Note with inReplyTo.
 /// </summary>
-public sealed class Comment
+public sealed class Comment : IEmojiText
 {
     public Guid Id { get; set; } = Guid.NewGuid();
 
@@ -39,4 +39,11 @@ public sealed class Comment
     public string? ContentWarning { get; set; }
     public DateTimeOffset CreatedUtc { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? UpdatedUtc { get; set; }
+
+    // Custom emoji in the text: see Services.CustomEmojis.AttachAsync.
+    string IEmojiText.EmojiDomain => Services.CustomEmojis.DomainOf(RemoteActorId);
+    IEnumerable<string?> IEmojiText.EmojiTexts => [Content, ContentWarning];
+
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public IReadOnlyList<CustomEmoji> Emojis { get; set; } = [];
 }

@@ -4,7 +4,7 @@ namespace Studiofed.Web.Models;
 /// A person (or service) on another server, as their ActivityPub actor document describes them. Fetched
 /// when someone here looks them up or follows them, and when one of their signed requests arrives.
 /// </summary>
-public sealed class RemoteActor
+public sealed class RemoteActor : IEmojiText
 {
     public Guid Id { get; set; } = Guid.NewGuid();
 
@@ -51,4 +51,15 @@ public sealed class RemoteActor
     public DateTimeOffset FetchedUtc { get; set; } = DateTimeOffset.UtcNow;
 
     public string Handle => $"@{Username}@{Domain}";
+
+    // Custom emoji in the text: see Services.CustomEmojis.AttachAsync.
+    string IEmojiText.EmojiDomain => Domain;
+    IEnumerable<string?> IEmojiText.EmojiTexts => [DisplayName, Summary];
+
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public IReadOnlyList<CustomEmoji> Emojis { get; set; } = [];
+
+    /// <summary>Not stored: the emoji its object came with, set when it's parsed (see <see cref="Services.CustomEmojis.KeepAsync"/>).</summary>
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public List<EmojiTag> EmojiTags { get; set; } = [];
 }

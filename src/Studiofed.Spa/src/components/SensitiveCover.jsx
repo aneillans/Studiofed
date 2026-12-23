@@ -1,5 +1,6 @@
 import { useSensitive } from '../hooks/useSensitive';
 import { blurHashUrl } from '../utils/blurhash';
+import { EmojiText } from './EmojiText';
 
 // Blurs media the author marked sensitive (or put behind a content warning) until someone chooses to see it.
 // Pass state (from useSensitive) to share the reveal with the caption; without it the cover keeps its own.
@@ -23,7 +24,7 @@ export function SensitiveCover({ post, state, interactive = true, blurHash, chil
             type="button"
             onClick={e => { e.preventDefault(); e.stopPropagation(); reveal(); }}
           >
-            <strong>{warning || 'Sensitive content'}</strong>
+            <strong><EmojiText text={warning || 'Sensitive content'} emojis={post?.emojis} /></strong>
             <span>Show</span>
           </button>
         ) : (
@@ -35,17 +36,17 @@ export function SensitiveCover({ post, state, interactive = true, blurHash, chil
 }
 
 // A content warning in place of text (a caption or a comment), with a button to read it.
-export function WarningNotice({ warning, onReveal, className = '' }) {
+export function WarningNotice({ warning, emojis, onReveal, className = '' }) {
   return (
     <p className={`content-warning ${className}`}>
       <svg aria-hidden="true"><use href="#i-info" /></svg>
-      <span>{warning}</span>
+      <span><EmojiText text={warning} emojis={emojis} /></span>
       <button type="button" className="content-warning__show" onClick={onReveal}>Show</button>
     </p>
   );
 }
 
 // The warning shown as a label above text that's been opened.
-export function WarningLabel({ warning }) {
-  return warning ? <span className="content-warning__label">CW · {warning}</span> : null;
+export function WarningLabel({ warning, emojis }) {
+  return warning ? <span className="content-warning__label">CW · <EmojiText text={warning} emojis={emojis} /></span> : null;
 }

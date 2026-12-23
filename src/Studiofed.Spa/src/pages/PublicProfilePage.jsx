@@ -8,6 +8,7 @@ import { usePagedPosts } from '../hooks/usePagedPosts';
 import { ProfileHeader } from '../components/ProfileHeader';
 import { FollowButton } from '../components/FollowButton';
 import { AccountCard } from '../components/AccountCard';
+import { EmojiText } from '../components/EmojiText';
 import { lookupAccount } from '../api/follows';
 import { ProfileAlbums } from '../components/ProfileAlbums';
 import '../styles/profile-page.css';
@@ -218,7 +219,7 @@ export function PublicProfilePage() {
   return (
     <main>
       <div className="topbar">
-        <span className="topbar__title">{profile.displayName}</span>
+        <span className="topbar__title"><EmojiText text={profile.displayName} emojis={profile.emojis} /></span>
       </div>
 
       <div className="profile-x-wrap">

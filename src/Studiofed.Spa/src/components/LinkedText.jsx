@@ -1,4 +1,6 @@
+import { Fragment } from 'react';
 import { Link } from 'react-router-dom';
+import { EmojiText } from './EmojiText';
 
 // The same rule the server uses to find hashtags in a caption (PostTags.Hashtag).
 const HASHTAG = /(?<=^|[^\p{L}\p{N}_/#&)])#([\p{L}\p{N}_]*[\p{L}_][\p{L}\p{N}_]*)/gu;
@@ -45,7 +47,8 @@ function linkTagsAndMentions(text, offset, parts, remote) {
 // to the person's profile page. With remote, the text came from another server, where a bare @name is someone there,
 // so only full handles are linked.
 // Line breaks are kept as text: the container decides whether they show (white-space: pre-line).
-export function LinkedText({ text, remote = false }) {
+// `emojis` are the custom emoji the text uses (see EmojiText).
+export function LinkedText({ text, remote = false, emojis }) {
   if (!text) return null;
   const parts = [];
   let at = 0;
@@ -59,5 +62,5 @@ export function LinkedText({ text, remote = false }) {
     at = match.index + match[0].length;
   }
   if (at < text.length) linkTagsAndMentions(text.slice(at), at, parts, remote);
-  return <>{parts}</>;
+  return <>{parts.map((part, i) => (typeof part === 'string' ? <Fragment key={`s${i}`}><EmojiText text={part} emojis={emojis} /></Fragment> : part))}</>;
 }

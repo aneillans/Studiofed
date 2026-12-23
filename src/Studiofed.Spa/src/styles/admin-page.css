@@ -98,6 +98,14 @@
   margin-left: 8px;
 }
 
+.admin-table .admin-emoji-row td { vertical-align: middle; }
+.admin-emoji {
+  display: block;
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+}
+
 .admin-check {
   display: flex;
   align-items: center;
