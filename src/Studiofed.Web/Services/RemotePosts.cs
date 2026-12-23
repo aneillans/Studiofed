@@ -764,8 +764,14 @@ public sealed class RemotePosts(
         }
     }
 
-    // The account itself was deleted: forget its posts, its boosts and every follow in either direction.
     private async Task DeleteAccountAsync(string actorUri, CancellationToken cancellationToken)
+    {
+        await ForgetAccountAsync(db, actorUri, cancellationToken);
+        logger.LogInformation("Removed posts and follows for deleted account {Actor}", actorUri);
+    }
+
+    /// <summary>The account itself was deleted: forgets its posts, its boosts and every follow in either direction.</summary>
+    public static async Task ForgetAccountAsync(AppDbContext db, string actorUri, CancellationToken cancellationToken = default)
     {
         var actor = await db.RemoteActors.FirstOrDefaultAsync(x => x.Uri == actorUri, cancellationToken);
         var boosted = new List<Guid>();
@@ -781,7 +787,6 @@ public sealed class RemotePosts(
         db.FollowRequests.RemoveRange(db.FollowRequests.Where(x => x.RemoteActorId == actorUri));
         await db.SaveChangesAsync(cancellationToken);
         await DropUnkeptAsync(db, boosted, cancellationToken);
-        logger.LogInformation("Removed posts and follows for deleted account {Actor}", actorUri);
     }
 
     // The author, if someone here follows them, and neither they nor their server is blocked.

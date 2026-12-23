@@ -335,6 +335,20 @@ public sealed class MastodonInteropTests
     }
 
     [Fact]
+    public async Task ADeletionOfAnActor_RemovedWhileFetchingItsKey_IsAccepted()
+    {
+        var (middleware, called) = Middleware();
+        using var lost = RSA.Create(2048);
+        var body = Encoding.UTF8.GetBytes($$"""{"type":"Delete","actor":"{{Carol}}","object":"{{Carol}}"}""");
+        var context = DraftSigned(body, lost);
+
+        await middleware.InvokeAsync(context, new KeyedActors(null, removedOnLookup: true), Verifying());
+
+        Assert.False(called());
+        Assert.Equal(202, context.Response.StatusCode);
+    }
+
+    [Fact]
     public async Task ADeletionOfAPost_ByAnUnstoredActor_IsStillVerified()
     {
         var (middleware, called) = Middleware();
@@ -649,7 +663,7 @@ public sealed class MastodonInteropTests
     }
 
     /// <summary>Carol, whose key the test holds (or whose key can no longer be fetched, when null).</summary>
-    private sealed class KeyedActors(RSA? rsa, bool known = true) : IRemoteActors
+    private sealed class KeyedActors(RSA? rsa, bool known = true, bool removedOnLookup = false) : IRemoteActors
     {
         public int KeyLookups { get; private set; }
 
@@ -661,7 +675,7 @@ public sealed class MastodonInteropTests
                 : null);
         }
 
-        public Task<bool> IsKnownAsync(string actorUri, CancellationToken cancellationToken = default) => Task.FromResult(known);
+        public Task<bool> IsKnownAsync(string actorUri, CancellationToken cancellationToken = default) => Task.FromResult(known && !(removedOnLookup && KeyLookups > 0));
         public Task<RemoteActor?> ResolveHandleAsync(string username, string domain, CancellationToken cancellationToken = default) => Task.FromResult<RemoteActor?>(null);
         public Task<RemoteActor?> GetAsync(string actorUri, bool refresh = false, CancellationToken cancellationToken = default) => Task.FromResult<RemoteActor?>(null);
         public Task<JsonDocument?> FetchObjectAsync(string uri, CancellationToken cancellationToken = default) => Task.FromResult<JsonDocument?>(null);

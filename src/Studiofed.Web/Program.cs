@@ -15,7 +15,7 @@ using System.Threading.RateLimiting;
 // "migrate", "import-pixelfed …", "update-pixelfed-copies …", "follow-accounts …", "fetch-posts …" and "import-emoji …" run with the server's configuration and exit. Their
 // options aren't configuration, so they're kept away from the host's command-line settings.
 const string MigrateCommand = "migrate";
-var command = args is [MigrateCommand or PixelfedImportCommand.Name or PixelfedCopyUpdateCommand.Name or Studiofed.Web.Commands.FollowAccountsCommand.Name or Studiofed.Web.Commands.FetchPostsCommand.Name or Studiofed.Web.Commands.ImportEmojiCommand.Name, ..] ? args[0] : null;
+var command = args is [MigrateCommand or PixelfedImportCommand.Name or PixelfedCopyUpdateCommand.Name or Studiofed.Web.Commands.FollowAccountsCommand.Name or Studiofed.Web.Commands.FetchPostsCommand.Name or Studiofed.Web.Commands.ImportEmojiCommand.Name or Studiofed.Web.Commands.RefreshRemoteProfilesCommand.Name, ..] ? args[0] : null;
 var commandArgs = command is null ? [] : args[1..];
 var builder = WebApplication.CreateBuilder(command is null ? args : []);
 builder.AddStudiofedTelemetry();
@@ -268,6 +268,7 @@ if (command is not null)
         Studiofed.Web.Commands.FollowAccountsCommand.Name => await Studiofed.Web.Commands.FollowAccountsCommand.RunAsync(app.Services, commandArgs),
         Studiofed.Web.Commands.FetchPostsCommand.Name => await Studiofed.Web.Commands.FetchPostsCommand.RunAsync(app.Services, commandArgs),
         Studiofed.Web.Commands.ImportEmojiCommand.Name => await Studiofed.Web.Commands.ImportEmojiCommand.RunAsync(app.Services, commandArgs),
+        Studiofed.Web.Commands.RefreshRemoteProfilesCommand.Name => await Studiofed.Web.Commands.RefreshRemoteProfilesCommand.RunAsync(app.Services, commandArgs),
         _ => await PixelfedCopyUpdateCommand.RunAsync(app.Services, commandArgs)
     };
 }

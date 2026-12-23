@@ -12,7 +12,11 @@ public interface IRemoteActors
     /// <summary>Finds @user@server through WebFinger and fetches their actor. Null when it can't be found.</summary>
     Task<RemoteActor?> ResolveHandleAsync(string username, string domain, CancellationToken cancellationToken = default);
 
-    /// <summary>The stored actor, refreshed from their server when older than a day or when <paramref name="refresh"/> is set.</summary>
+    /// <summary>
+    /// The stored actor, refreshed from their server when older than a day or when <paramref name="refresh"/> is set.
+    /// Unchanged when that fails, except that an actor whose server answers HTTP 410 is removed, with everything of
+    /// theirs, and null comes back.
+    /// </summary>
     Task<RemoteActor?> GetAsync(string actorUri, bool refresh = false, CancellationToken cancellationToken = default);
 
     /// <summary>The actor whose key <paramref name="keyId"/> names (its URL without the fragment), with its public key.</summary>
@@ -89,7 +93,9 @@ public sealed partial class RemoteActors(
             }
         }
 
-        return actorUri is null ? known : await GetAsync(actorUri, refresh: true, cancellationToken);
+        // A deleted account has no WebFinger either, so a stored one is asked for by its id.
+        actorUri ??= known?.Uri;
+        return actorUri is null ? null : await GetAsync(actorUri, refresh: true, cancellationToken);
     }
 
     public async Task<RemoteActor?> GetAsync(string actorUri, bool refresh = false, CancellationToken cancellationToken = default)
@@ -105,7 +111,15 @@ public sealed partial class RemoteActors(
             return known;
         }
 
-        using var document = await FetchJsonAsync(actorUri, ActivityJson, signed: options.Value.SignedFetch, cancellationToken);
+        var (fetched, status) = await FetchAsync(actorUri, ActivityJson, signed: options.Value.SignedFetch, cancellationToken);
+        using var document = fetched;
+        // As Mastodon does: only a 410 says the account was deleted. A 404 can be a server set up wrongly.
+        if (known is not null && status == System.Net.HttpStatusCode.Gone)
+        {
+            await RemoveAsync(known, cancellationToken);
+            return null;
+        }
+
         var parsed = document is null ? null : Parse(document.RootElement, uri);
         if (parsed is null)
         {
@@ -314,7 +328,23 @@ public sealed partial class RemoteActors(
 
     private bool AllowedScheme(Uri uri) => uri.Scheme == Uri.UriSchemeHttps || (options.Value.AllowLocalNetwork && uri.Scheme == Uri.UriSchemeHttp);
 
+    // Blocks and reports of the account stay.
+    private async Task RemoveAsync(RemoteActor actor, CancellationToken cancellationToken)
+    {
+        await RemotePosts.ForgetAccountAsync(db, actor.Uri, cancellationToken);
+        db.Comments.RemoveRange(db.Comments.Where(x => x.RemoteActorId == actor.Uri));
+        db.LikeActivities.RemoveRange(db.LikeActivities.Where(x => x.RemoteActorId == actor.Uri));
+        db.AnnounceActivities.RemoveRange(db.AnnounceActivities.Where(x => x.RemoteActorId == actor.Uri));
+        db.RemoteActors.Remove(actor);
+        await db.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("Removed {Actor}: its server says it's gone", actor.Uri);
+    }
+
     private async Task<JsonDocument?> FetchJsonAsync(string url, string accept, bool signed, CancellationToken cancellationToken)
+        => (await FetchAsync(url, accept, signed, cancellationToken)).Document;
+
+    // The status is null when the server gave no answer.
+    private async Task<(JsonDocument? Document, System.Net.HttpStatusCode? Status)> FetchAsync(string url, string accept, bool signed, CancellationToken cancellationToken)
     {
         try
         {
@@ -330,16 +360,16 @@ public sealed partial class RemoteActors(
             if (!response.IsSuccessStatusCode)
             {
                 logger.LogInformation("Fetching {Url} returned HTTP {Status}", url, (int)response.StatusCode);
-                return null;
+                return (null, response.StatusCode);
             }
 
             var body = await response.Content.ReadAsStringAsync(cancellationToken);
-            return body.Length > 1_000_000 ? null : JsonDocument.Parse(body);
+            return (body.Length > 1_000_000 ? null : JsonDocument.Parse(body), response.StatusCode);
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException or UriFormatException or InvalidOperationException)
         {
             logger.LogInformation(ex, "Fetching {Url} failed", url);
-            return null;
+            return (null, null);
         }
     }
 

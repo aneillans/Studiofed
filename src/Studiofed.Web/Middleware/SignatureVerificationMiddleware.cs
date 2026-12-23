@@ -75,10 +75,8 @@ public sealed class SignatureVerificationMiddleware(
 
             // As Mastodon does: an account deleting or updating itself that was never stored here has nothing here to
             // change. Its key usually can't be fetched any more (HTTP 410), and refusing would only bring retries.
-            if (ActorActingOnItself(body) is { } self && !await remoteActors.IsKnownAsync(self.Actor, context.RequestAborted))
+            if (await AcceptUnknownAsync())
             {
-                logger.LogInformation("Ignoring {Type} of {Actor}: the actor isn't stored here, so there's nothing to change", self.Type, self.Actor);
-                context.Response.StatusCode = StatusCodes.Status202Accepted;
                 return;
             }
 
@@ -98,6 +96,12 @@ public sealed class SignatureVerificationMiddleware(
                 // Keys rotate: fetch the actor again once before giving up.
                 signer = await remoteActors.GetByKeyIdAsync(keyId, refresh: true, context.RequestAborted);
                 signatureValid = signer?.PublicKeyPem is not null && signature.Verify(signer.PublicKeyPem);
+            }
+
+            // Fetching the key removes an account whose server says it's gone, which is all its own Delete asks for.
+            if (!signatureValid && await AcceptUnknownAsync())
+            {
+                return;
             }
 
             if (!signatureValid)
@@ -124,6 +128,18 @@ public sealed class SignatureVerificationMiddleware(
             logger.LogInformation("Inbox request signature verification passed ({Scheme})", signature.Scheme);
 
             await next(context);
+
+            async Task<bool> AcceptUnknownAsync()
+            {
+                if (ActorActingOnItself(body) is not { } self || await remoteActors.IsKnownAsync(self.Actor, context.RequestAborted))
+                {
+                    return false;
+                }
+
+                logger.LogInformation("Ignoring {Type} of {Actor}: the actor isn't stored here, so there's nothing to change", self.Type, self.Actor);
+                context.Response.StatusCode = StatusCodes.Status202Accepted;
+                return true;
+            }
         }
         finally
         {
