@@ -124,6 +124,7 @@ public sealed partial class RemoteActors(
         }
 
         await db.SaveChangesAsync(cancellationToken);
+        await CustomEmojis.KeepAsync(db, parsed.Domain, parsed.EmojiTags, cancellationToken);
         return actor;
     }
 
@@ -203,7 +204,8 @@ public sealed partial class RemoteActors(
             ManuallyApprovesFollowers = root.TryGetProperty("manuallyApprovesFollowers", out var locked) && locked.ValueKind == JsonValueKind.True,
             AlsoKnownAs = Ids(root, "alsoKnownAs"),
             MovedToUri = Ids(root, "movedTo").FirstOrDefault(),
-            FetchedUtc = DateTimeOffset.UtcNow
+            FetchedUtc = DateTimeOffset.UtcNow,
+            EmojiTags = CustomEmojis.TagsOf(root)
         };
     }
 

@@ -13,7 +13,7 @@ public enum RemotePostVisibility
 /// author, a followed account boosted it, or a relay brought it (<see cref="RelayedUtc"/>). Its images stay on the
 /// author's server and are linked, never copied.
 /// </summary>
-public sealed class RemotePost
+public sealed class RemotePost : IEmojiText
 {
     public Guid Id { get; set; } = Guid.NewGuid();
 
@@ -60,6 +60,17 @@ public sealed class RemotePost
 
     /// <summary>The first image, shown in grids and the feed.</summary>
     public RemotePostMedia? Cover => Media.Where(x => x.Kind.IsShown()).MinBy(x => x.Position);
+
+    // Custom emoji in the text: see Services.CustomEmojis.AttachAsync.
+    string IEmojiText.EmojiDomain => RemoteActor?.Domain ?? Services.CustomEmojis.DomainOf(Uri);
+    IEnumerable<string?> IEmojiText.EmojiTexts => [Content, ContentWarning];
+
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public IReadOnlyList<CustomEmoji> Emojis { get; set; } = [];
+
+    /// <summary>Not stored: the emoji its object came with, set when it's parsed (see <see cref="Services.CustomEmojis.KeepAsync"/>).</summary>
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public List<EmojiTag> EmojiTags { get; set; } = [];
 }
 
 public enum RemoteMediaKind

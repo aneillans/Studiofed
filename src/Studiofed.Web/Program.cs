@@ -12,10 +12,10 @@ using StackExchange.Redis;
 using Studiofed.Web.Telemetry;
 using System.Threading.RateLimiting;
 
-// "migrate", "import-pixelfed …", "update-pixelfed-copies …", "follow-accounts …" and "fetch-posts …" run with the server's configuration and exit. Their
+// "migrate", "import-pixelfed …", "update-pixelfed-copies …", "follow-accounts …", "fetch-posts …" and "import-emoji …" run with the server's configuration and exit. Their
 // options aren't configuration, so they're kept away from the host's command-line settings.
 const string MigrateCommand = "migrate";
-var command = args is [MigrateCommand or PixelfedImportCommand.Name or PixelfedCopyUpdateCommand.Name or Studiofed.Web.Commands.FollowAccountsCommand.Name or Studiofed.Web.Commands.FetchPostsCommand.Name, ..] ? args[0] : null;
+var command = args is [MigrateCommand or PixelfedImportCommand.Name or PixelfedCopyUpdateCommand.Name or Studiofed.Web.Commands.FollowAccountsCommand.Name or Studiofed.Web.Commands.FetchPostsCommand.Name or Studiofed.Web.Commands.ImportEmojiCommand.Name, ..] ? args[0] : null;
 var commandArgs = command is null ? [] : args[1..];
 var builder = WebApplication.CreateBuilder(command is null ? args : []);
 builder.AddStudiofedTelemetry();
@@ -115,6 +115,8 @@ builder.Services.AddScoped<AccountMoves>();
 builder.Services.AddScoped<Albums>();
 builder.Services.AddScoped<Policies>();
 builder.Services.AddScoped<Branding>();
+builder.Services.AddScoped<CustomEmojis>();
+builder.Services.AddHostedService<EmojiFetchService>();
 builder.Services.AddScoped<MastodonInstance>();
 builder.Services.AddScoped<InstanceStatistics>();
 builder.Services.AddHostedService<AccountCleanupService>();
@@ -265,6 +267,7 @@ if (command is not null)
         PixelfedImportCommand.Name => await PixelfedImportCommand.RunAsync(app.Services, commandArgs),
         Studiofed.Web.Commands.FollowAccountsCommand.Name => await Studiofed.Web.Commands.FollowAccountsCommand.RunAsync(app.Services, commandArgs),
         Studiofed.Web.Commands.FetchPostsCommand.Name => await Studiofed.Web.Commands.FetchPostsCommand.RunAsync(app.Services, commandArgs),
+        Studiofed.Web.Commands.ImportEmojiCommand.Name => await Studiofed.Web.Commands.ImportEmojiCommand.RunAsync(app.Services, commandArgs),
         _ => await PixelfedCopyUpdateCommand.RunAsync(app.Services, commandArgs)
     };
 }

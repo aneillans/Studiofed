@@ -96,6 +96,7 @@ public sealed class ActivityPubService : IActivityPubService
             return actor;
         }
 
+        actor["tag"] = Emojis(request, user).ToArray();
         if (user.AlsoKnownAs.Count > 0)
         {
             actor["alsoKnownAs"] = user.AlsoKnownAs.ToArray();
@@ -308,7 +309,8 @@ public sealed class ActivityPubService : IActivityPubService
             tag = (parent.AuthorUri == actorUrl ? [] : new[] { (Uri: parent.AuthorUri, Handle: parent.AuthorHandle) })
                 .Concat(comment.Mentions.Select(x => (x.Uri, x.Handle)))
                 .DistinctBy(x => x.Uri)
-                .Select(x => new { type = "Mention", href = x.Uri, name = x.Handle })
+                .Select(x => (object)new { type = "Mention", href = x.Uri, name = x.Handle })
+                .Concat(Emojis(request, comment))
                 .ToArray()
         };
     }
@@ -442,6 +444,7 @@ public sealed class ActivityPubService : IActivityPubService
             tag = post.Tags
                 .Select(t => new { type = "Hashtag", name = $"#{t}", href = BuildAbsoluteUrl(request, $"/explore?tag={Uri.EscapeDataString(t)}") })
                 .Concat(Mentioned(post).Select(m => new { type = "Mention", name = m.Handle, href = m.Uri }))
+                .Concat(Emojis(request, post))
                 .ToArray(),
             // Every image in order. Servers that show fewer (Mastodon shows four) still link to the full post via url.
             attachment = post.Ordered.Select(m =>
@@ -468,6 +471,10 @@ public sealed class ActivityPubService : IActivityPubService
             repliesCount
         };
     }
+
+    // Other servers show a :shortcode: as the image its Emoji tag gives.
+    private IEnumerable<object> Emojis(HttpRequest request, IEmojiText text)
+        => text.Emojis.Select(x => CustomEmojis.ToActivityPub(_urls, request, x));
 
     private string BuildAbsoluteUrl(HttpRequest request, string path) => _urls.Absolute(request, path);
 

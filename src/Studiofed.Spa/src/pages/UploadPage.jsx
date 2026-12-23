@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useAuth, getAuthBase } from '../contexts/AuthContext';
 import { MAX_ALT_TEXT_LENGTH, MAX_CAPTION_LENGTH } from '../config/postOptions';
 import { DEFAULT_POST_LIMITS, fetchPostLimits } from '../api/posts';
+import { EmojiButton } from '../components/EmojiButton';
 import { LicensePicker, SensitivityFields, TagInput, VisibilityPicker } from '../components/PostFields';
 import { DEFAULT_LICENSE } from '../config/licenses';
 
@@ -319,7 +320,10 @@ export function UploadPage() {
                 value={caption}
                 onChange={e => setCaption(e.target.value)}
               />
-              <span className="char-count">{caption.length} / {MAX_CAPTION_LENGTH}</span>
+              <div className="field__foot">
+                <EmojiButton inputId="caption" value={caption} onChange={setCaption} maxLength={MAX_CAPTION_LENGTH} />
+                <span className="char-count">{caption.length} / {MAX_CAPTION_LENGTH}</span>
+              </div>
             </div>
 
             {current && (

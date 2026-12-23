@@ -64,7 +64,7 @@ public enum PostAudience
     Owner
 }
 
-public sealed class ImagePost
+public sealed class ImagePost : IEmojiText
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
@@ -122,5 +122,12 @@ public sealed class ImagePost
         ContentWarning = string.IsNullOrWhiteSpace(contentWarning) ? null : contentWarning.Trim();
         Sensitive = sensitive || ContentWarning is not null;
     }
+
+    // Custom emoji in the text: see Services.CustomEmojis.AttachAsync.
+    string IEmojiText.EmojiDomain => string.Empty;
+    IEnumerable<string?> IEmojiText.EmojiTexts => [Caption, ContentWarning];
+
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public IReadOnlyList<CustomEmoji> Emojis { get; set; } = [];
 }
 

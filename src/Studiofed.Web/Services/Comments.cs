@@ -22,7 +22,8 @@ public sealed record CommentView(
     string Content,
     string? Url,
     DateTimeOffset CreatedUtc,
-    string? ContentWarning = null);
+    string? ContentWarning = null,
+    IReadOnlyList<EmojiView>? Emojis = null);
 
 /// <summary>
 /// Comments on local posts and on posts kept from other servers. A local user's comment is a Note replying to the
@@ -94,12 +95,16 @@ public sealed class Comments(
     public Task<IReadOnlyList<CommentView>> ListForRemoteAsync(HttpRequest request, Guid remotePostId, CancellationToken cancellationToken = default)
         => ViewsAsync(request, db.Comments.Where(x => x.RemotePostId == remotePostId), cancellationToken);
 
-    public Task<Comment?> FindAsync(Guid id, CancellationToken cancellationToken = default)
-        => db.Comments.AsNoTracking()
+    public async Task<Comment?> FindAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        var comment = await db.Comments.AsNoTracking()
             .Include(x => x.LocalUser)
             .Include(x => x.Post).ThenInclude(p => p!.Owner)
             .Include(x => x.RemotePost).ThenInclude(p => p!.RemoteActor)
             .FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+        await CustomEmojis.AttachAsync(db, [comment], cancellationToken);
+        return comment;
+    }
 
     public CommentParent ParentOf(HttpRequest request, Comment comment)
         => comment.Post is { } post ? ParentOf(request, post) : ParentOf(comment.RemotePost!);
@@ -168,6 +173,7 @@ public sealed class Comments(
 
         db.Comments.Add(comment);
         await db.SaveChangesAsync(cancellationToken);
+        await CustomEmojis.AttachAsync(db, [comment], cancellationToken);
         return comment;
     }
 
@@ -303,6 +309,7 @@ public sealed class Comments(
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+            await CustomEmojis.KeepAsync(db, CustomEmojis.DomainOf(actor), CustomEmojis.TagsOf(obj), cancellationToken);
             logger.LogInformation("Stored comment {CommentUri} from {Actor}", id, actor);
         }
         catch (DbUpdateException)
@@ -341,6 +348,7 @@ public sealed class Comments(
         comment.ContentWarning = WarningOf(obj);
         comment.UpdatedUtc = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
+        await CustomEmojis.KeepAsync(db, CustomEmojis.DomainOf(actor), CustomEmojis.TagsOf(obj), cancellationToken);
     }
 
     private async Task RemoveAsync(string actor, JsonElement activity, CancellationToken cancellationToken)
@@ -422,6 +430,7 @@ public sealed class Comments(
             .Where(x => remoteIds.Contains(x.Uri))
             .ToDictionaryAsync(x => x.Uri, cancellationToken);
         var localDomain = urls.HandleDomain(request);
+        await CustomEmojis.AttachAsync(db, [.. comments, .. actors.Values], cancellationToken);
 
         return comments
             .Select(c => new CommentView(
@@ -431,13 +440,15 @@ public sealed class Comments(
                 c.Content,
                 c.Url,
                 c.CreatedUtc,
-                c.ContentWarning))
+                c.ContentWarning,
+                EmojiView.From(c.Emojis, c.LocalUser?.Emojis ?? actors.GetValueOrDefault(c.RemoteActorId ?? string.Empty)?.Emojis)))
             .ToList();
     }
 
     private async Task<CommentView> LocalViewAsync(HttpRequest request, Comment comment, Guid authorId, CancellationToken cancellationToken)
     {
         var author = await db.LocalUsers.AsNoTracking().FirstAsync(x => x.Id == authorId, cancellationToken);
-        return new CommentView(comment.Id, AccountSummary.Local(author, urls.HandleDomain(request)), authorId, comment.Content, null, comment.CreatedUtc, comment.ContentWarning);
+        await CustomEmojis.AttachAsync(db, [author], cancellationToken);
+        return new CommentView(comment.Id, AccountSummary.Local(author, urls.HandleDomain(request)), authorId, comment.Content, null, comment.CreatedUtc, comment.ContentWarning, EmojiView.From(comment.Emojis, author.Emojis));
     }
 }

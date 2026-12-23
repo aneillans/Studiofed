@@ -10,6 +10,7 @@ public sealed class PostgresImageRepository(AppDbContext dbContext) : IImageRepo
     {
         dbContext.ImagePosts.Add(post);
         await dbContext.SaveChangesAsync(cancellationToken);
+        await CustomEmojis.AttachAsync(dbContext, [post], cancellationToken);
         return post;
     }
 
@@ -32,10 +33,12 @@ public sealed class PostgresImageRepository(AppDbContext dbContext) : IImageRepo
             query = query.Where(x => x.CreatedUtc < cursor);
         }
 
-        return await query
+        var posts = await query
             .OrderByDescending(x => x.CreatedUtc)
             .Take(limit)
             .ToListAsync(cancellationToken);
+        await CustomEmojis.AttachAsync(dbContext, posts, cancellationToken);
+        return posts;
     }
 
     public async Task<IReadOnlyList<ImagePost>> ListForUserAsync(string username, int limit, PostAudience audience = PostAudience.Anyone, DateTimeOffset? before = null, CancellationToken cancellationToken = default)
@@ -52,18 +55,24 @@ public sealed class PostgresImageRepository(AppDbContext dbContext) : IImageRepo
             query = query.Where(x => x.CreatedUtc < cursor);
         }
 
-        return await query
+        var posts = await query
             .OrderByDescending(x => x.CreatedUtc)
             .Take(limit)
             .ToListAsync(cancellationToken);
+        await CustomEmojis.AttachAsync(dbContext, posts, cancellationToken);
+        return posts;
     }
 
-    public Task<ImagePost?> FindAsync(Guid id, CancellationToken cancellationToken = default)
-        => dbContext.ImagePosts
+    public async Task<ImagePost?> FindAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        var post = await dbContext.ImagePosts
             .AsNoTracking()
             .Include(x => x.Owner)
             .Include(x => x.Media.OrderBy(m => m.Position))
             .FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+        await CustomEmojis.AttachAsync(dbContext, [post], cancellationToken);
+        return post;
+    }
 
     public async Task UpdateAsync(ImagePost post, CancellationToken cancellationToken = default)
     {
@@ -86,6 +95,7 @@ public sealed class PostgresImageRepository(AppDbContext dbContext) : IImageRepo
         stored.SetSensitivity(post.Sensitive, post.ContentWarning);
         stored.UpdatedUtc = post.UpdatedUtc;
         await dbContext.SaveChangesAsync(cancellationToken);
+        await CustomEmojis.AttachAsync(dbContext, [post], cancellationToken);
     }
 
     public async Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default)

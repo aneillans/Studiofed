@@ -24,6 +24,7 @@ public static class ActivityPubJson
             ["manuallyApprovesFollowers"] = "as:manuallyApprovesFollowers",
             ["sensitive"] = "as:sensitive",
             ["Hashtag"] = "as:Hashtag",
+            ["Emoji"] = "toot:Emoji",
             ["discoverable"] = "toot:discoverable",
             ["blurhash"] = "toot:blurhash",
             ["suspended"] = "toot:suspended",

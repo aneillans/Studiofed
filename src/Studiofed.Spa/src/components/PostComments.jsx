@@ -5,6 +5,8 @@ import { MAX_COMMENT_LENGTH, MAX_CONTENT_WARNING_LENGTH } from '../config/postOp
 import { useSensitive } from '../hooks/useSensitive';
 import { WarningLabel, WarningNotice } from './SensitiveCover';
 import { Avatar } from './Avatar';
+import { EmojiButton } from './EmojiButton';
+import { EmojiText } from './EmojiText';
 import { LinkedText } from './LinkedText';
 
 export const COMMENT_INPUT_ID = 'comment-input';
@@ -19,7 +21,7 @@ export function ago(iso) {
 
 // Local people open their page here; remote people open theirs on their own server.
 function AuthorLink({ comment }) {
-  const name = <span className="name">{comment.displayName}</span>;
+  const name = <span className="name"><EmojiText text={comment.displayName} emojis={comment.emojis} /></span>;
   return comment.kind === 'local'
     ? <Link className="author-link" to={comment.profileUrl} title={comment.handle}>{name}</Link>
     : <a className="author-link" href={comment.profileUrl} target="_blank" rel="noreferrer noopener" title={comment.handle}>{name}</a>;
@@ -28,11 +30,11 @@ function AuthorLink({ comment }) {
 // A comment's text, behind its content warning (if any) until opened, following the viewer's settings.
 function CommentText({ comment }) {
   const { hideText, warning, reveal } = useSensitive(comment);
-  if (hideText) return <WarningNotice className="comment__warning" warning={warning} onReveal={reveal} />;
+  if (hideText) return <WarningNotice className="comment__warning" warning={warning} emojis={comment.emojis} onReveal={reveal} />;
   return (
     <span className="comment__text">
-      <WarningLabel warning={warning} />
-      <LinkedText text={comment.content} remote={comment.kind === 'remote'} />
+      <WarningLabel warning={warning} emojis={comment.emojis} />
+      <LinkedText text={comment.content} remote={comment.kind === 'remote'} emojis={comment.emojis} />
     </span>
   );
 }
@@ -121,15 +123,19 @@ export function PostComments({ post, token, user }) {
       )}
       {error && <div className="auth-error" role="alert">{error}</div>}
       {warningOpen && (
-        <input
-          className="input comment-form__warning"
-          type="text"
-          aria-label="Content warning for your comment"
-          placeholder="Content warning, shown instead of your comment"
-          maxLength={MAX_CONTENT_WARNING_LENGTH}
-          value={warning}
-          onChange={e => setWarning(e.target.value)}
-        />
+        <div className="comment-form__warning">
+          <input
+            id="comment-warning"
+            className="input"
+            type="text"
+            aria-label="Content warning for your comment"
+            placeholder="Content warning, shown instead of your comment"
+            maxLength={MAX_CONTENT_WARNING_LENGTH}
+            value={warning}
+            onChange={e => setWarning(e.target.value)}
+          />
+          <EmojiButton inputId="comment-warning" value={warning} onChange={setWarning} maxLength={MAX_CONTENT_WARNING_LENGTH} />
+        </div>
       )}
       <form className="comment-form" onSubmit={submit}>
         <Avatar username={user?.username} src={user?.iconUrl} size="sm" />
@@ -152,6 +158,7 @@ export function PostComments({ post, token, user }) {
           value={draft}
           onChange={e => setDraft(e.target.value)}
         />
+        <EmojiButton inputId={COMMENT_INPUT_ID} value={draft} onChange={setDraft} maxLength={MAX_COMMENT_LENGTH} />
         <button className="btn btn--sm" type="submit" disabled={!draft.trim() || posting}>
           {posting ? 'Posting…' : 'Post'}
         </button>

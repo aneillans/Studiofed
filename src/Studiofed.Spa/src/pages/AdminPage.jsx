@@ -5,7 +5,7 @@ import { fetchPolicyPage, POLICY_PAGES } from '../api/policies';
 import { removeLogo, saveBranding, uploadLogo } from '../api/branding';
 import '../styles/admin-page.css';
 
-const TABS = ['Overview', 'Users', 'Sign-ups', 'Follow requests', 'Moderation', 'Federation', 'Rules & policies', 'Branding'];
+const TABS = ['Overview', 'Users', 'Sign-ups', 'Follow requests', 'Moderation', 'Federation', 'Rules & policies', 'Branding', 'Emoji'];
 // Moderators see these; the rest are for admins (see the README's "User roles").
 const MODERATOR_TABS = ['Overview', 'Users', 'Sign-ups', 'Moderation'];
 const ROLES = ['User', 'Moderator', 'Admin'];
@@ -46,14 +46,16 @@ function useOps() {
   const { token } = useAuth();
   const opsBase = useMemo(() => `${getAuthBase()}/ops`, []);
 
+  // body is sent as JSON, or as it is when it's a form (FormData, for uploads).
   return useCallback(async (path, { method = 'GET', body } = {}) => {
+    const json = body !== undefined && !(body instanceof FormData);
     const res = await fetch(`${opsBase}${path}`, {
       method,
       headers: {
         Authorization: `Bearer ${token}`,
-        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(json ? { 'Content-Type': 'application/json' } : {}),
       },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: json ? JSON.stringify(body) : body,
     });
     const text = await res.text();
     const data = text ? JSON.parse(text) : null;
@@ -1515,6 +1517,144 @@ function BrandingForms() {
   );
 }
 
+function EmojiAdmin() {
+  const [refreshKey, setRefreshKey] = useState(0);
+  const changed = () => setRefreshKey(k => k + 1);
+  return (
+    <>
+      <EmojiUpload onAdded={changed} />
+      <EmojiList title="This server’s emoji" refreshKey={refreshKey} onChanged={changed} />
+      <EmojiList title="Emoji from other servers" remote refreshKey={refreshKey} onChanged={changed} />
+    </>
+  );
+}
+
+function EmojiUpload({ onAdded }) {
+  const ops = useOps();
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function upload(e) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    setBusy(true);
+    try {
+      await ops('/emojis', { method: 'POST', body: new FormData(form) });
+      setError('');
+      form.reset();
+      onAdded();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Section title="Add an emoji" error={error}>
+      <form className="admin-form" onSubmit={upload}>
+        <div className="field">
+          <label htmlFor="emoji-shortcode">Shortcode</label>
+          <input id="emoji-shortcode" name="shortcode" className="input" required minLength={2} maxLength={128} pattern="[a-zA-Z0-9_]+" placeholder="fox_wave" autoComplete="off" />
+          <span className="field-hint">Letters, digits and underscores. People type it between colons.</span>
+        </div>
+        <div className="field">
+          <label htmlFor="emoji-category">Category</label>
+          <input id="emoji-category" name="category" className="input" maxLength={100} autoComplete="off" />
+          <span className="field-hint">The picker heading it goes under. Optional.</span>
+        </div>
+        <div className="field">
+          <label htmlFor="emoji-file">Image</label>
+          <input id="emoji-file" name="file" className="input" type="file" required accept="image/png,image/gif,image/webp" />
+          <span className="field-hint">A PNG, GIF or WebP smaller than 256 KB.</span>
+        </div>
+        <button className="btn btn--primary" type="submit" disabled={busy}>{busy ? 'Uploading…' : 'Add emoji'}</button>
+      </form>
+    </Section>
+  );
+}
+
+// This server's emoji or, with remote, the ones seen from others, which can be copied here or disabled.
+function EmojiList({ title, remote = false, refreshKey, onChanged }) {
+  const ops = useOps();
+  const [search, setSearch] = useState({ shortcode: '', domain: '' });
+  const [filter, setFilter] = useState(search);
+  const [page, setPage] = useState(1);
+  const [confirmingId, setConfirmingId] = useState(null);
+  const list = useOpsList(`/emojis?${new URLSearchParams({ remote, page, ...filter })}`, refreshKey);
+
+  async function run(path, init) {
+    try {
+      await ops(`/emojis/${path}`, init);
+      setConfirmingId(null);
+      onChanged();
+    } catch (err) {
+      list.setError(err.message);
+    }
+  }
+
+  const patch = (emoji, body) => run(emoji.id, { method: 'PATCH', body });
+  const set = key => e => setSearch(s => ({ ...s, [key]: e.target.value }));
+
+  return (
+    <Section title={title} error={list.error}>
+      <form className="admin-toolbar" onSubmit={e => { e.preventDefault(); setPage(1); setFilter(search); }}>
+        <div className="admin-actions">
+          <input className="input" type="search" aria-label={`Find a shortcode in ${title}`} placeholder="Shortcode" value={search.shortcode} onChange={set('shortcode')} />
+          {remote && <input className="input" type="search" aria-label="Find a server’s emoji" placeholder="Server" value={search.domain} onChange={set('domain')} />}
+          <button className="btn btn--sm" type="submit">Find</button>
+        </div>
+      </form>
+      <Table
+        columns={['', 'Shortcode', remote ? 'Server' : 'Category', '', '']}
+        rows={list.rows?.items ?? null}
+        empty={filter.shortcode || filter.domain ? 'No emoji match.' : remote ? 'None seen yet. They appear here as posts and profiles use them.' : 'No custom emoji yet.'}
+        renderRow={x => (
+          <tr key={x.id} className={`admin-emoji-row${x.disabled ? ' admin-row--muted' : ''}`}>
+            <td>{x.url ? <img className="admin-emoji" src={resolveMediaUrl(x.url)} alt="" loading="lazy" /> : <span className="muted">Waiting</span>}</td>
+            <td>:{x.shortcode}:</td>
+            <td>
+              {remote ? x.domain : (
+                <input
+                  key={x.category}
+                  className="input"
+                  aria-label={`Category of :${x.shortcode}:`}
+                  maxLength={100}
+                  defaultValue={x.category || ''}
+                  onBlur={e => { if (e.target.value.trim() !== (x.category || '')) patch(x, { category: e.target.value }); }}
+                />
+              )}
+            </td>
+            <td>{[x.disabled && 'Disabled', !remote && !x.visibleInPicker && 'Not in the picker', remote && x.hasLocal && 'Also here'].filter(Boolean).join(', ')}</td>
+            <td>
+              <div className="admin-actions">
+                {remote
+                  ? <button className="btn btn--sm" type="button" disabled={!x.url} onClick={() => run(`${x.id}/copy`, { method: 'POST' })}>{x.hasLocal ? 'Copy over ours' : 'Copy'}</button>
+                  : <button className="btn btn--sm" type="button" onClick={() => patch(x, { visibleInPicker: !x.visibleInPicker })}>{x.visibleInPicker ? 'Unlist' : 'List'}</button>}
+                <button className="btn btn--sm" type="button" onClick={() => patch(x, { disabled: !x.disabled })}>{x.disabled ? 'Enable' : 'Disable'}</button>
+                {confirmingId === x.id ? (
+                  <>
+                    <button className="btn btn--sm btn--danger" type="button" onClick={() => run(x.id, { method: 'DELETE' })}>Delete</button>
+                    <button className="btn btn--sm" type="button" onClick={() => setConfirmingId(null)}>Keep</button>
+                  </>
+                ) : (
+                  <button className="btn btn--sm" type="button" onClick={() => setConfirmingId(x.id)}>Delete</button>
+                )}
+              </div>
+            </td>
+          </tr>
+        )}
+      />
+      {(page > 1 || list.rows?.hasMore) && (
+        <div className="admin-actions">
+          <button className="btn btn--sm" type="button" disabled={page === 1} onClick={() => setPage(p => p - 1)}>Previous</button>
+          <button className="btn btn--sm" type="button" disabled={!list.rows?.hasMore} onClick={() => setPage(p => p + 1)}>Next</button>
+        </div>
+      )}
+    </Section>
+  );
+}
+
 export function AdminPage() {
   const { user } = useAuth();
   const tabs = user?.isAdmin ? TABS : MODERATOR_TABS;
@@ -1564,6 +1704,7 @@ export function AdminPage() {
       {tab === 'Federation' && user.isAdmin && <Federation />}
       {tab === 'Rules & policies' && user.isAdmin && <PoliciesAdmin />}
       {tab === 'Branding' && user.isAdmin && <BrandingAdmin />}
+      {tab === 'Emoji' && user.isAdmin && <EmojiAdmin />}
     </main>
   );
 }

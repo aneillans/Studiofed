@@ -1,6 +1,6 @@
 namespace Studiofed.Web.Models;
 
-public sealed class LocalUser
+public sealed class LocalUser : IEmojiText
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Username { get; set; } = string.Empty;
@@ -114,5 +114,12 @@ public sealed class LocalUser
     public bool TwoFactorEnabled { get; set; }
 
     public ICollection<ImagePost> Posts { get; set; } = new List<ImagePost>();
+
+    // Custom emoji in the text: see Services.CustomEmojis.AttachAsync.
+    string IEmojiText.EmojiDomain => string.Empty;
+    IEnumerable<string?> IEmojiText.EmojiTexts => [DisplayName, Summary];
+
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public IReadOnlyList<CustomEmoji> Emojis { get; set; } = [];
 }
 

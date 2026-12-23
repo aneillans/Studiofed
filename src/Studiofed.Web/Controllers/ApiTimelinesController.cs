@@ -54,6 +54,7 @@ public sealed class ApiTimelinesController(
 
             remote = await query.OrderByDescending(x => x.PublishedUtc).Take(limit).ToListAsync(cancellationToken);
             await DomainBlocks.HideRejectedMediaAsync(db, remote, cancellationToken);
+            await CustomEmojis.AttachAsync(db, remote, cancellationToken);
         }
 
         var localLikes = await likes.ForPostsAsync([.. local.Select(p => p.Id)], viewer?.Id, cancellationToken);

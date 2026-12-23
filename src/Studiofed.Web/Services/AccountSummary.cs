@@ -4,9 +4,9 @@ namespace Studiofed.Web.Services;
 
 /// <summary>
 /// How a person is shown beside a like or a comment. Local people open their page here (<c>/@name</c>); remote
-/// people open theirs on their own server.
+/// people open theirs on their own server. Emojis are the custom emoji in the name.
 /// </summary>
-public sealed record AccountSummary(bool IsRemote, string Handle, string Username, string DisplayName, string? AvatarUrl, string? ProfileUrl)
+public sealed record AccountSummary(bool IsRemote, string Handle, string Username, string DisplayName, string? AvatarUrl, string? ProfileUrl, IReadOnlyList<EmojiView>? Emojis = null)
 {
     public static AccountSummary Local(LocalUser user, string localDomain) => new(
         false,
@@ -14,7 +14,8 @@ public sealed record AccountSummary(bool IsRemote, string Handle, string Usernam
         user.Username,
         string.IsNullOrWhiteSpace(user.DisplayName) ? user.Username : user.DisplayName,
         MediaUrls.ResolveAvatarUrl(user.Username, user.IconUrl),
-        $"/@{user.Username}");
+        $"/@{user.Username}",
+        user.Emojis.Count == 0 ? null : EmojiView.From(user.Emojis));
 
     public static AccountSummary Remote(RemoteActor actor) => new(
         true,
@@ -22,7 +23,8 @@ public sealed record AccountSummary(bool IsRemote, string Handle, string Usernam
         actor.Username,
         string.IsNullOrWhiteSpace(actor.DisplayName) ? actor.Username : actor.DisplayName,
         actor.AvatarUrl,
-        actor.ProfileUrl ?? actor.Uri);
+        actor.ProfileUrl ?? actor.Uri,
+        actor.Emojis.Count == 0 ? null : EmojiView.From(actor.Emojis));
 
     /// <summary>An actor never stored here: named from their URI, which is also their link.</summary>
     public static AccountSummary FromUri(string actorUri)

@@ -150,10 +150,10 @@ internal static class TestBoosts
 internal static class TestDomainBlocks
 {
     /// <summary>The real service over <paramref name="db"/>, for a server at https://studiofed.example.</summary>
-    public static DomainBlocks For(AppDbContext db)
+    public static DomainBlocks For(AppDbContext db, CustomEmojis? emojis = null)
     {
         var options = Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = "https://studiofed.example" });
-        return new DomainBlocks(db, new ActivityPubService(options), TestBoosts.For(db), new PublicUrls(options), Microsoft.Extensions.Logging.Abstractions.NullLogger<DomainBlocks>.Instance);
+        return new DomainBlocks(db, new ActivityPubService(options), TestBoosts.For(db), new PublicUrls(options), Microsoft.Extensions.Logging.Abstractions.NullLogger<DomainBlocks>.Instance, emojis);
     }
 }
 

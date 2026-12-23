@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { Avatar } from './Avatar';
+import { EmojiText } from './EmojiText';
 import { FollowButton } from './FollowButton';
 import { LinkedText } from './LinkedText';
 
@@ -9,7 +10,7 @@ export function AccountCard({ account, token, onChange, compact = false }) {
   const name = (
     <>
       <span className="account-card__name">
-        {account.displayName}
+        <EmojiText text={account.displayName} emojis={account.emojis} />
         {account.manuallyApprovesFollowers && <svg className="account-card__lock" aria-label="Approves followers" role="img"><use href="#i-lock" /></svg>}
       </span>
       <span className="account-card__handle">{account.handle}</span>
@@ -26,7 +27,7 @@ export function AccountCard({ account, token, onChange, compact = false }) {
         {account.kind === 'local'
           ? <Link className="account-card__link" to={account.profileUrl}>{name}</Link>
           : <a className="account-card__link" href={account.profileUrl} target="_blank" rel="noreferrer noopener">{name}</a>}
-        {!compact && account.summary && <p className="account-card__bio"><LinkedText text={account.summary} remote={account.kind === 'remote'} /></p>}
+        {!compact && account.summary && <p className="account-card__bio"><LinkedText text={account.summary} remote={account.kind === 'remote'} emojis={account.emojis} /></p>}
       </div>
       {account.state && token && (
         <FollowButton token={token} handle={account.handle} state={account.state} size="sm" onChange={state => onChange?.({ ...account, state })} />

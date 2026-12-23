@@ -69,7 +69,7 @@ public sealed record DomainBlockSettings(string Show, string ShowRationale);
 /// removes what is kept from it: its posts, boosts, comments, likes and follows, rejecting its follows of people here
 /// and undoing theirs of it. Lifting a block doesn't bring any of that back.
 /// </summary>
-public sealed class DomainBlocks(AppDbContext db, IActivityPubService activityPub, ILocalBoosts boosts, PublicUrls urls, ILogger<DomainBlocks> logger)
+public sealed class DomainBlocks(AppDbContext db, IActivityPubService activityPub, ILocalBoosts boosts, PublicUrls urls, ILogger<DomainBlocks> logger, CustomEmojis? emojis = null)
 {
     /// <summary>Mastodon's limit on the rows of an imported list.</summary>
     public const int MaxImportRows = 20_000;
@@ -366,11 +366,11 @@ public sealed class DomainBlocks(AppDbContext db, IActivityPubService activityPu
                 withComment && x.PublicComment.Length > 0 ? x.PublicComment : null))];
     }
 
-    /// <summary>Purges servers suspended since the last run. Returns how many it did.</summary>
+    /// <summary>Purges servers suspended, or blocked with reject media, since the last run. Returns how many it did.</summary>
     public async Task<int> RunDueAsync(int maxBlocks = 5, CancellationToken cancellationToken = default)
     {
         var due = await db.BlockedDomains
-            .Where(x => x.PurgedUtc == null && x.Severity == DomainBlockSeverity.Suspend)
+            .Where(x => x.PurgedUtc == null && (x.Severity == DomainBlockSeverity.Suspend || x.RejectMedia))
             .OrderBy(x => x.CreatedUtc)
             .Select(x => x.Id)
             .Take(maxBlocks)
@@ -387,7 +387,8 @@ public sealed class DomainBlocks(AppDbContext db, IActivityPubService activityPu
     /// Removes what is kept from a suspended server and its subdomains, as Mastodon does for the accounts there: their
     /// follows of people here are rejected and people here's follows of them undone (both sent to the server), boosts
     /// of their posts by people here are undone, and their posts, boosts, comments and likes are deleted. Their account
-    /// records stay, so a later block or lookup still knows them. Safe to run again if it stops part way.
+    /// records stay, so a later block or lookup still knows them. Safe to run again if it stops part way. With reject
+    /// media but no suspension, only its custom emoji go: they are the only images Studiofed copies.
     /// </summary>
     public async Task PurgeAsync(Guid blockId, CancellationToken cancellationToken = default)
     {
@@ -395,6 +396,11 @@ public sealed class DomainBlocks(AppDbContext db, IActivityPubService activityPu
         if (block is null || block.PurgedUtc is not null)
         {
             return;
+        }
+
+        if (emojis is not null && (block.Severity == DomainBlockSeverity.Suspend || block.RejectMedia))
+        {
+            await emojis.PurgeDomainAsync(block.Domain.ToLowerInvariant(), cancellationToken);
         }
 
         if (block.Severity != DomainBlockSeverity.Suspend)
@@ -581,8 +587,8 @@ public sealed class DomainBlocks(AppDbContext db, IActivityPubService activityPu
         RejectReports = edit.RejectReports,
         Obfuscate = edit.Obfuscate,
         BaseUrl = baseUrl,
-        // Only a suspension has anything to purge.
-        PurgedUtc = edit.Severity == DomainBlockSeverity.Suspend ? null : DateTimeOffset.UtcNow
+        // Otherwise there's nothing to purge.
+        PurgedUtc = edit.Severity == DomainBlockSeverity.Suspend || edit.RejectMedia ? null : DateTimeOffset.UtcNow
     };
 
     private void Queue(string username, string type, string activityId, object activity, string inbox)

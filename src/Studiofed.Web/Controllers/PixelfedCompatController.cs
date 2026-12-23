@@ -54,6 +54,7 @@ public sealed class PixelfedCompatController(
                 return Redirect($"/photo/{post.Id}");
             }
 
+            await CustomEmojis.AttachAsync(db, [post], cancellationToken);
             var likeCount = await likes.CountAsync(post.Id, cancellationToken);
             var shareCount = await shares.CountByPostAsync(post.Id, cancellationToken);
             var replyCount = await comments.CountAsync(post.Id, cancellationToken);

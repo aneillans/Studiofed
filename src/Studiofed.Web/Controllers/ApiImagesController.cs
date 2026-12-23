@@ -458,6 +458,7 @@ public sealed class ApiImagesController : ControllerBase
             x.Account.Handle,
             x.Account.Username,
             x.Account.DisplayName,
+            emojis = x.Account.Emojis ?? [],
             x.Account.AvatarUrl,
             x.Account.ProfileUrl,
             x.LikedUtc
@@ -585,6 +586,8 @@ public sealed class ApiImagesController : ControllerBase
             visibility = post.Visibility.ToString(),
             post.Sensitive,
             post.ContentWarning,
+            // The custom emoji in the caption, warning and author's name.
+            emojis = EmojiView.From(post.Emojis, post.Owner?.Emojis),
             license = new { license.Code, license.Name, license.Label, license.Url },
             post.Tags,
             post.CreatedUtc,

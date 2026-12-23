@@ -180,6 +180,7 @@ public sealed class MastodonInstance(
             .Where(x => x.OwnerId == user.Id)
             .ListedFor(PostAudience.Anyone)
             .MaxAsync(x => (DateTimeOffset?)x.CreatedUtc, cancellationToken);
+        await CustomEmojis.AttachAsync(db, [user], cancellationToken);
         var avatar = profile.AvatarUrl is { } avatarUrl ? Absolute(request, avatarUrl) : placeholder;
         var header = string.IsNullOrWhiteSpace(user.ImageUrl) ? placeholder : Absolute(request, user.ImageUrl);
         var profileUrl = urls.Absolute(request, $"/@{user.Username}");
@@ -199,7 +200,7 @@ public sealed class MastodonInstance(
             header_static = header,
             locked = profile.ManuallyApprovesFollowers,
             fields = Array.Empty<object>(),
-            emojis = Array.Empty<object>(),
+            emojis = user.Emojis.Select(x => CustomEmojis.ToMastodon(urls, request, x)).ToArray(),
             bot = false,
             group = false,
             discoverable = (bool?)null,

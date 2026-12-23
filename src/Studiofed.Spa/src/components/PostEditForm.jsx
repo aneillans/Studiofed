@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { formatVisibility, getAuthBase } from '../contexts/AuthContext';
 import { MAX_ALT_TEXT_LENGTH, MAX_CAPTION_LENGTH } from '../config/postOptions';
+import { EmojiButton } from './EmojiButton';
 import { LicensePicker, SensitivityFields, TagInput, VisibilityPicker } from './PostFields';
 import { DEFAULT_LICENSE } from '../config/licenses';
 import { postImages } from '../api/posts';
@@ -68,7 +69,10 @@ export function PostEditForm({ post, token, onSaved, onCancel }) {
           value={caption}
           onChange={e => setCaption(e.target.value)}
         />
-        <span className="char-count">{caption.length} / {MAX_CAPTION_LENGTH}</span>
+        <div className="field__foot">
+          <EmojiButton inputId="edit-caption" value={caption} onChange={setCaption} maxLength={MAX_CAPTION_LENGTH} />
+          <span className="char-count">{caption.length} / {MAX_CAPTION_LENGTH}</span>
+        </div>
       </div>
 
       {images.map((image, i) => (

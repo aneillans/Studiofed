@@ -192,6 +192,10 @@ public sealed class LocalBoosts(
         var localBoosts = await local.OrderByDescending(x => x.CreatedUtc).Take(limit).ToListAsync(cancellationToken);
         var remoteBoosts = await remote.OrderByDescending(x => x.CreatedUtc).Take(limit).ToListAsync(cancellationToken);
         await DomainBlocks.HideRejectedMediaAsync(db, remoteBoosts.Select(x => x.RemotePost), cancellationToken);
+        await CustomEmojis.AttachAsync(
+            db,
+            [.. localBoosts.Select(x => x.LocalUser), .. localBoosts.Select(x => x.Post), .. remoteBoosts.Select(x => x.LocalUser), .. remoteBoosts.Select(x => x.RemotePost)],
+            cancellationToken);
 
         return localBoosts.Select(x => new LocalBoost(x.LocalUser!, x.ActivityId, x.CreatedUtc, x.Post, null))
             .Concat(remoteBoosts.Select(x => new LocalBoost(x.LocalUser!, x.ActivityId, x.CreatedUtc, null, x.RemotePost)))

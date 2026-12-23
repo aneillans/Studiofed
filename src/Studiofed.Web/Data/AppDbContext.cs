@@ -80,6 +80,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<ServerRule> ServerRules => Set<ServerRule>();
     public DbSet<PolicyPage> PolicyPages => Set<PolicyPage>();
     public DbSet<InstanceSetting> InstanceSettings => Set<InstanceSetting>();
+    public DbSet<CustomEmoji> CustomEmojis => Set<CustomEmoji>();
 
     // Rows that belong to a suspended or deleted account (sessions, follows, invites) are meant to drop out with it.
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
@@ -126,6 +127,19 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.HasKey(x => x.Key);
             entity.Property(x => x.Key).HasMaxLength(100);
             entity.Property(x => x.Value).HasMaxLength(2000).IsRequired();
+        });
+
+        modelBuilder.Entity<CustomEmoji>(entity =>
+        {
+            entity.HasIndex(x => new { x.Domain, x.Shortcode }).IsUnique();
+            entity.HasIndex(x => x.FetchDueUtc).HasFilter("\"FetchDueUtc\" IS NOT NULL");
+            entity.Property(x => x.Shortcode).HasMaxLength(Services.CustomEmojis.MaxRemoteShortcodeLength);
+            entity.Property(x => x.Domain).HasMaxLength(255);
+            entity.Property(x => x.Category).HasMaxLength(Services.CustomEmojis.MaxCategoryLength);
+            entity.Property(x => x.ContentType).HasMaxLength(100);
+            entity.Property(x => x.ImageKey).HasMaxLength(100);
+            entity.Property(x => x.StaticKey).HasMaxLength(100);
+            entity.Property(x => x.RemoteImageUrl).HasMaxLength(2048);
         });
 
         modelBuilder.Entity<PolicyPage>(entity =>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { resolveMediaUrl } from '../contexts/AuthContext';
+import { EmojiText } from './EmojiText';
 import { LinkedText } from './LinkedText';
 import { AVATAR_DECORATOR_CLASSES, getDecoratorClassBySeed } from '../config/photoPresentation';
 
@@ -35,7 +36,7 @@ export function ProfileHeader({ profile, actions, children, aside }) {
         : <span className={`profile-head__avatar ${getDecoratorClassBySeed(profile.username, AVATAR_DECORATOR_CLASSES)}`} aria-hidden="true" />}
       <div className="profile-head__body">
         <h1 className="profile-head__name">
-          {profile.displayName}
+          <EmojiText text={profile.displayName} emojis={profile.emojis} />
           {profile.manuallyApprovesFollowers && (
             <svg className="profile-head__lock" aria-label="Approves followers" role="img"><title>Approves followers</title><use href="#i-lock" /></svg>
           )}
@@ -58,7 +59,7 @@ export function ProfileHeader({ profile, actions, children, aside }) {
           </p>
         )}
 
-        {profile.summary && <p className="profile-head__bio"><LinkedText text={profile.summary} /></p>}
+        {profile.summary && <p className="profile-head__bio"><LinkedText text={profile.summary} emojis={profile.emojis} /></p>}
 
         <div className="stats">
           <div className="stat">

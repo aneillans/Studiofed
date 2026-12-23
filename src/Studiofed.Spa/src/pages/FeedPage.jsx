@@ -12,6 +12,7 @@ import { ImageCount } from '../components/ImageCount';
 import { SensitiveCover, WarningLabel, WarningNotice } from '../components/SensitiveCover';
 import { LikeButton } from '../components/LikeButton';
 import { BoostButton } from '../components/BoostButton';
+import { EmojiText } from '../components/EmojiText';
 import { LinkedText } from '../components/LinkedText';
 import { ShareButton } from '../components/ShareButton';
 import { LoadMore } from '../components/LoadMore';
@@ -50,7 +51,7 @@ function FeedCard({ post, index, token }) {
       {post.boostedBy && (
         <p className="feed-card__boost">
           <svg width="16" height="16" aria-hidden="true"><use href="#i-boost" /></svg>
-          <Link className="author-link" to={`/@${post.boostedBy.handle}`} title={`@${post.boostedBy.handle}`}>{post.boostedBy.displayName}</Link>
+          <Link className="author-link" to={`/@${post.boostedBy.handle}`} title={`@${post.boostedBy.handle}`}><EmojiText text={post.boostedBy.displayName} emojis={post.boostedBy.emojis} /></Link>
           <span>boosted</span>
         </p>
       )}
@@ -59,7 +60,7 @@ function FeedCard({ post, index, token }) {
           <Avatar username={post.username} src={post.avatarUrl} />
         </Link>
         <div>
-          <Link className="feed-card__name author-link" to={`/@${post.username}`}>{post.displayName || post.username}</Link>
+          <Link className="feed-card__name author-link" to={`/@${post.username}`}><EmojiText text={post.displayName || post.username} emojis={post.emojis} /></Link>
           <span className="feed-card__sub">@{post.username} · {postedAgo}</span>
         </div>
       </div>
@@ -104,12 +105,12 @@ function FeedCard({ post, index, token }) {
       )}
 
       {sensitivity.hideText ? (
-        <WarningNotice className="feed-card__warning" warning={sensitivity.warning} onReveal={sensitivity.reveal} />
+        <WarningNotice className="feed-card__warning" warning={sensitivity.warning} emojis={post.emojis} onReveal={sensitivity.reveal} />
       ) : post.caption && (
         <p className="feed-card__caption">
           <span className="name">@{post.username}</span>
-          <WarningLabel warning={sensitivity.warning} />
-          <LinkedText text={post.caption} remote={Boolean(post.remote)} />
+          <WarningLabel warning={sensitivity.warning} emojis={post.emojis} />
+          <LinkedText text={post.caption} remote={Boolean(post.remote)} emojis={post.emojis} />
         </p>
       )}
 

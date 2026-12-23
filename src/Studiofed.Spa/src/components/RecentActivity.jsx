@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { listActivity } from '../api/activity';
 import { Avatar } from './Avatar';
+import { EmojiText } from './EmojiText';
 import { ago } from './PostComments';
 
 const VERBS = {
@@ -14,9 +15,10 @@ const VERBS = {
 
 // Local people open their page here; remote people open theirs on their own server.
 function PersonLink({ account }) {
+  const name = <EmojiText text={account.displayName} emojis={account.emojis} />;
   return account.remote
-    ? <a href={account.profileUrl} target="_blank" rel="noreferrer noopener" title={account.handle}>{account.displayName}</a>
-    : <Link to={account.profileUrl} title={account.handle}>{account.displayName}</Link>;
+    ? <a href={account.profileUrl} target="_blank" rel="noreferrer noopener" title={account.handle}>{name}</a>
+    : <Link to={account.profileUrl} title={account.handle}>{name}</Link>;
 }
 
 // The profile owner's latest follows and responses to their posts, shown beside their profile header.
@@ -49,13 +51,13 @@ export function RecentActivity({ token }) {
                   {item.post && (
                     <>
                       {' '}
-                      <Link to={`/photo/${item.post.id}`}>{item.post.caption ? `“${item.post.caption}”` : 'your photo'}</Link>
+                      <Link to={`/photo/${item.post.id}`}>{item.post.caption ? <>“<EmojiText text={item.post.caption} emojis={item.post.emojis} />”</> : 'your photo'}</Link>
                     </>
                   )}
                 </p>
                 {item.comment && (
                   <p className="recent-activity__quote">
-                    {item.comment.contentWarning ? `Content warning: ${item.comment.contentWarning}` : item.comment.text}
+                    <EmojiText text={item.comment.contentWarning ? `Content warning: ${item.comment.contentWarning}` : item.comment.text} emojis={item.comment.emojis} />
                   </p>
                 )}
               </div>

@@ -48,6 +48,14 @@ export interface Media {
   exif: Exif | null;
 }
 
+/** A custom emoji. Its image stands in for `:shortcode:` in the text it came with. The URLs are paths on the server. */
+export interface Emoji {
+  shortcode: string;
+  url: string;
+  /** A still copy when the image is animated, otherwise the same as `url`. */
+  staticUrl: string;
+}
+
 /** A post. The top-level size, alt text and URL describe its first image; `media` lists them all. */
 export interface Post {
   id: string;
@@ -60,6 +68,8 @@ export interface Post {
   visibility: string;
   sensitive: boolean;
   contentWarning: string | null;
+  /** The custom emoji in the caption, content warning and author's name. */
+  emojis: Emoji[];
   license: License;
   tags: string[];
   createdUtc: string;
@@ -110,6 +120,8 @@ export interface AlbumChoice {
 export interface BoostedBy {
   handle: string;
   displayName: string;
+  /** The custom emoji in the name. */
+  emojis: Emoji[];
   avatarUrl: string | null;
   profileUrl: string;
 }
@@ -135,6 +147,8 @@ export interface Comment {
   profileUrl: string | null;
   content: string;
   contentWarning: string | null;
+  /** The custom emoji in the comment, its warning and its author's name. */
+  emojis: Emoji[];
   url: string | null;
   createdUtc: string;
   [key: string]: unknown;

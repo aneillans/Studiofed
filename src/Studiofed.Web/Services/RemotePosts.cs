@@ -173,6 +173,7 @@ public sealed class RemotePosts(
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+            await KeepEmojisAsync(objectId, post, cancellationToken);
         }
         catch (DbUpdateException)
         {
@@ -312,6 +313,7 @@ public sealed class RemotePosts(
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+            await KeepEmojisAsync(objectId, post, cancellationToken);
             return post;
         }
         catch (DbUpdateException)
@@ -353,6 +355,7 @@ public sealed class RemotePosts(
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+            await KeepEmojisAsync(objectId, post, cancellationToken);
             return new FetchPostResult(FetchPostOutcome.Stored, null, post);
         }
         catch (DbUpdateException ex)
@@ -671,6 +674,7 @@ public sealed class RemotePosts(
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+            await KeepEmojisAsync(id, post, cancellationToken);
         }
         catch (DbUpdateException)
         {
@@ -728,7 +732,15 @@ public sealed class RemotePosts(
         }
 
         await db.SaveChangesAsync(cancellationToken);
+        if (edited is not null)
+        {
+            await KeepEmojisAsync(stored.Uri, edited, cancellationToken);
+        }
     }
+
+    // An emoji belongs to the author's server, which the post's id is on too.
+    private Task KeepEmojisAsync(string postUri, RemotePost parsed, CancellationToken cancellationToken)
+        => CustomEmojis.KeepAsync(db, CustomEmojis.DomainOf(postUri), parsed.EmojiTags, cancellationToken);
 
     private async Task DeleteAsync(string actorUri, JsonElement activity, CancellationToken cancellationToken)
     {
@@ -854,7 +866,8 @@ public sealed class RemotePosts(
             Tags = HashtagsOf(obj),
             Visibility = visibility.Value,
             PublishedUtc = published,
-            Media = media
+            Media = media,
+            EmojiTags = CustomEmojis.TagsOf(obj)
         };
     }
 

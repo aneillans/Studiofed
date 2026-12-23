@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { MAX_CONTENT_WARNING_LENGTH, MAX_TAGS, VISIBILITY_HINTS, normalizeTag } from '../config/postOptions';
 import { LICENSES } from '../config/licenses';
+import { EmojiButton } from './EmojiButton';
 
 // Tag chips with a text box. A tag is added on Enter, comma or leaving the box, normalized as the server does.
 export function TagInput({ id, tags, onChange }) {
@@ -120,6 +121,7 @@ export function SensitivityFields({ idPrefix, sensitive, contentWarning, onSensi
           value={contentWarning}
           onChange={e => onContentWarningChange(e.target.value)}
         />
+        <EmojiButton inputId={`${idPrefix}-content-warning`} value={contentWarning} onChange={onContentWarningChange} maxLength={MAX_CONTENT_WARNING_LENGTH} />
       </div>
     </div>
   );

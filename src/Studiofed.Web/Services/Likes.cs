@@ -213,6 +213,7 @@ public sealed class Likes(
             .Where(x => remoteIds.Contains(x.Uri))
             .ToDictionaryAsync(x => x.Uri, cancellationToken);
         var localDomain = urls.HandleDomain(request);
+        await CustomEmojis.AttachAsync(db, [.. likes.Select(x => x.LocalUser), .. actors.Values], cancellationToken);
 
         return likes
             .Where(like => like.LocalUser is not null || like.RemoteActorId is not null)
