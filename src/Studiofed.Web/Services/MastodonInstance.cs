@@ -67,7 +67,7 @@ public sealed class MastodonInstance(
                     supported_mime_types = ImageFormats.Web.Order().ToArray(),
                     description_limit = PostLimits.MaxAltTextLength,
                     image_size_limit = posts.Value.MaxFileBytes,
-                    image_matrix_limit = 0,
+                    image_matrix_limit = posts.Value.MaxPixels,
                     video_size_limit = 0,
                     video_frame_rate_limit = 0,
                     video_matrix_limit = 0
@@ -123,7 +123,7 @@ public sealed class MastodonInstance(
                 {
                     supported_mime_types = ImageFormats.Web.Order().ToArray(),
                     image_size_limit = posts.Value.MaxFileBytes,
-                    image_matrix_limit = 0,
+                    image_matrix_limit = posts.Value.MaxPixels,
                     video_size_limit = 0,
                     video_frame_rate_limit = 0,
                     video_matrix_limit = 0

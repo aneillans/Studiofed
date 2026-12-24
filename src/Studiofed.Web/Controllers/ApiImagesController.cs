@@ -247,6 +247,15 @@ public sealed class ApiImagesController : ControllerBase
             detected = imageProcessor.DetectContentType(header);
         }
 
+        if (detected is not null)
+        {
+            await using var header = upload.OpenReadStream();
+            if (ImageSizes.Problem(imageProcessor, header, postOptions, toJpeg: ImageFormats.Convertible.Contains(detected)) is { } problem)
+            {
+                return (null, null, $"{upload.FileName} {problem}.");
+            }
+        }
+
         if (detected is not null && ImageFormats.Convertible.Contains(detected))
         {
             if (await ConvertToJpegAsync(imageProcessor, upload, cancellationToken) is not { } converted)

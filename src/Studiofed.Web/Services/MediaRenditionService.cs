@@ -22,6 +22,9 @@ public sealed class MediaRenditionService(IMediaStorage storage, IImageProcessor
     // Decoding large originals is CPU and memory heavy; cap how many run at once across all requests.
     private static readonly SemaphoreSlim Gate = new(Math.Max(2, Environment.ProcessorCount / 2));
 
+    // Images that take turns to decode (see LargeImages) queue here, so they don't hold up the rest while they wait.
+    private static readonly SemaphoreSlim LargeGate = new(1);
+
     public static int SnapWidth(int requested, bool animated = false)
     {
         var widths = animated ? AnimatedWidths : Widths;
@@ -140,9 +143,17 @@ public sealed class MediaRenditionService(IMediaStorage storage, IImageProcessor
 
     /// <summary>Renders and stores the renditions that don't exist yet, returning only those it rendered.</summary>
     private async Task<Dictionary<(int Width, bool Animated), byte[]>> CreateMissingAsync(string originalKey, IReadOnlyList<(int Width, bool Animated)> renditions, Watermark? watermark, CancellationToken cancellationToken)
+        => await CreateMissingAsync(originalKey, renditions, watermark, large: false, cancellationToken)
+            ?? await CreateMissingAsync(originalKey, renditions, watermark, large: true, cancellationToken)
+            ?? [];
+
+    // Null when the original turns out to be large and this isn't the large images' queue. It's read again there, so
+    // that nothing is held while it waits.
+    private async Task<Dictionary<(int Width, bool Animated), byte[]>?> CreateMissingAsync(string originalKey, IReadOnlyList<(int Width, bool Animated)> renditions, Watermark? watermark, bool large, CancellationToken cancellationToken)
     {
         var created = new Dictionary<(int Width, bool Animated), byte[]>();
-        await Gate.WaitAsync(cancellationToken);
+        var gate = large ? LargeGate : Gate;
+        await gate.WaitAsync(cancellationToken);
         try
         {
             // Another request may have stored some of these while this one waited.
@@ -170,6 +181,11 @@ public sealed class MediaRenditionService(IMediaStorage storage, IImageProcessor
                 }
 
                 source = await ReadAllAsync(original.Content, cancellationToken);
+            }
+
+            if (!large && processor.EstimateMemory(new MemoryStream(source, writable: false)) >= LargeImages.TurnBytes)
+            {
+                return null;
             }
 
             foreach (var (width, animated) in missing)
@@ -205,7 +221,7 @@ public sealed class MediaRenditionService(IMediaStorage storage, IImageProcessor
         }
         finally
         {
-            Gate.Release();
+            gate.Release();
         }
     }
 

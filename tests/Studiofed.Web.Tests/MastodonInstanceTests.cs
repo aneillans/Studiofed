@@ -63,6 +63,7 @@ public sealed class MastodonInstanceTests
         var media = config.GetProperty("media_attachments");
         Assert.Equal(["image/avif", "image/gif", "image/jpeg", "image/png", "image/webp"], media.GetProperty("supported_mime_types").EnumerateArray().Select(x => x.GetString()));
         Assert.Equal(12_000_000, media.GetProperty("image_size_limit").GetInt64());
+        Assert.Equal(120_000_000, media.GetProperty("image_matrix_limit").GetInt64());
         Assert.Equal(PostLimits.MaxAltTextLength, media.GetProperty("description_limit").GetInt32());
         Assert.Equal(0, media.GetProperty("video_size_limit").GetInt32());
         Assert.Equal(0, config.GetProperty("polls").GetProperty("max_options").GetInt32());

@@ -242,6 +242,48 @@ public sealed class ApiProfileControllerTests
         Assert.Empty(processor.RenderedWidths);
     }
 
+    [Theory]
+    [InlineData(false, 20_000, 0, "The picture has more than 120 megapixels.")]
+    [InlineData(true, 20_000, 0, "The picture has more than 120 megapixels.")]
+    [InlineData(false, 9_000, 1_000_000_001, "The picture takes too much memory to open; try a smaller copy, or an ordinary JPEG.")]
+    [InlineData(true, 9_000, 1_000_000_001, "The picture takes too much memory to open; try a smaller copy, or an ordinary JPEG.")]
+    public async Task UploadedPictures_AreHeldToTheSizeLimits(bool header, int side, long memory, string expected)
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "alice@example.com" };
+        var processor = new FakeImageProcessor { Dimensions = (side, side), Memory = memory };
+        var storage = new InMemoryMediaStorage();
+        var controller = BuildController(userRepo: new FakeUserRepository(user), mediaStorage: storage, authUser: new AuthUser(user.Id, "alice", null, UserRole.User, null), imageProcessor: processor);
+
+        var result = Assert.IsType<ObjectResult>(await UploadPictureAsync(controller, [1], header));
+
+        Assert.Equal(expected, Assert.IsType<ValidationProblemDetails>(result.Value).Detail);
+        Assert.Empty(processor.SquareSizes);
+        Assert.Empty(processor.RenderedWidths);
+        Assert.Empty(storage.Objects);
+    }
+
+    [Theory]
+    [InlineData(false, 2)]
+    [InlineData(true, 1)]
+    public async Task ARealPicture_WithinTheLimit_IsKept(bool header, int stored)
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "alice@example.com" };
+        // The size is read from the same buffer the picture is then made from.
+        using var image = NetVips.Image.Black(600, 500, bands: 3);
+        var storage = new InMemoryMediaStorage();
+        var controller = BuildController(userRepo: new FakeUserRepository(user), mediaStorage: storage, authUser: new AuthUser(user.Id, "alice", null, UserRole.User, null),
+            imageProcessor: new VipsImageProcessor(NullLogger<VipsImageProcessor>.Instance));
+
+        Assert.IsType<OkObjectResult>(await UploadPictureAsync(controller, image.PngsaveBuffer(), header));
+        Assert.Equal(stored, storage.Objects.Count);
+    }
+
+    private static Task<IActionResult> UploadPictureAsync(ApiProfileController controller, byte[] bytes, bool header)
+    {
+        var file = new FormFile(new MemoryStream(bytes), 0, bytes.Length, "file", "picture.png") { Headers = new HeaderDictionary(), ContentType = "image/png" };
+        return header ? controller.UploadHeader(file, CancellationToken.None) : controller.UploadProfileImage(file, CancellationToken.None);
+    }
+
     [Fact]
     public async Task UploadProfileImage_ReturnsValidationProblem_WhenFileNotImage()
     {

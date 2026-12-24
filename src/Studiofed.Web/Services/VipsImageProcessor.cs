@@ -75,6 +75,7 @@ public sealed class VipsImageProcessor : IImageProcessor
     {
         try
         {
+            using var turn = LargeImages.Enter(image, fullSize: true);
             using var loaded = Image.NewFromBuffer(image);
             using var upright = loaded.Autorot();
             // CMYK goes through its own profile (or libvips' default) to sRGB, which replaces the profile. 16-bit and
@@ -98,6 +99,7 @@ public sealed class VipsImageProcessor : IImageProcessor
     {
         try
         {
+            using var turn = LargeImages.Enter(image);
             // A small upright copy is plenty: the hash only keeps 16 colour components.
             using var small = Image.ThumbnailStream(image, 64, height: 64, size: Enums.Size.Down);
             using var srgb = small.Interpretation == Enums.Interpretation.Srgb ? small.Copy() : small.Colourspace(Enums.Interpretation.Srgb);
@@ -113,7 +115,22 @@ public sealed class VipsImageProcessor : IImageProcessor
         }
     }
 
-    public bool IsAnimated(Stream image)
+    public long EstimateMemory(Stream image, bool toJpeg = false)
+    {
+        try
+        {
+            return LargeImages.WorkingBytes(image, fullSize: toJpeg);
+        }
+        catch (Exception ex) when (ex is VipsException or TypeInitializationException or DllNotFoundException)
+        {
+            _logger.LogWarning(ex, "Could not estimate an image's memory");
+            return 0;
+        }
+    }
+
+    public bool IsAnimated(Stream image) => CountFrames(image) > 1;
+
+    public int CountFrames(Stream image)
     {
         try
         {
@@ -121,17 +138,17 @@ public sealed class VipsImageProcessor : IImageProcessor
             var read = image.ReadAtLeast(start, start.Length, throwOnEndOfStream: false);
             if (!Animation.IsAnimatable(start[..read]))
             {
-                return false;
+                return 1;
             }
 
             image.Position = 0;
             using var header = Image.NewFromStream(image, "[n=-1]", access: Enums.Access.Sequential);
-            return header.Height / Math.Max(1, header.PageHeight) > 1;
+            return header.Height / Math.Max(1, header.PageHeight);
         }
         catch (Exception ex) when (ex is VipsException or TypeInitializationException or DllNotFoundException or NotSupportedException)
         {
-            _logger.LogWarning(ex, "Could not read whether an image is animated");
-            return false;
+            _logger.LogWarning(ex, "Could not count an image's frames");
+            return 1;
         }
     }
 
@@ -145,6 +162,7 @@ public sealed class VipsImageProcessor : IImageProcessor
 
         try
         {
+            using var turn = LargeImages.Enter(image);
             using var scaled = Image.ThumbnailBuffer(image, width, optionString: options, height: Unbounded, size: Enums.Size.Down);
             var page = scaled.PageHeight;
             var frames = scaled.Height / Math.Max(1, page);
@@ -192,6 +210,7 @@ public sealed class VipsImageProcessor : IImageProcessor
     {
         try
         {
+            using var turn = LargeImages.Enter(image);
             var options = Animation.LoadOptions(image);
             int width, frameHeight, frames;
             using (var header = Image.NewFromBuffer(image, options, access: Enums.Access.Sequential))
@@ -241,6 +260,7 @@ public sealed class VipsImageProcessor : IImageProcessor
     {
         try
         {
+            using var turn = LargeImages.Enter(image);
             using var thumbnail = Image.ThumbnailBuffer(image, width, height: Unbounded, size: Enums.Size.Down);
             if (watermark is null || string.IsNullOrWhiteSpace(watermark.Text))
             {
