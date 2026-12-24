@@ -4,6 +4,7 @@ import { isRestrictedVisibility, useAuth } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
 import { albumPostsUrl, deleteAlbum, getAlbum, removeFromAlbum, reorderAlbum, updateAlbum } from '../api/albums';
 import { usePagedPosts } from '../hooks/usePagedPosts';
+import { useReloadOnRecovery } from '../hooks/useReloadOnRecovery';
 import { GalleryWall } from '../components/GalleryWall';
 import { LoadMore } from '../components/LoadMore';
 import { AlbumForm } from '../components/AlbumForm';
@@ -23,6 +24,7 @@ export function AlbumPage() {
   const [version, setVersion] = useState(0);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [actionError, setActionError] = useState('');
+  const recovered = useReloadOnRecovery(result.status === 'error');
 
   useEffect(() => {
     let mounted = true;
@@ -30,7 +32,7 @@ export function AlbumPage() {
       .then(album => { if (mounted) setResult({ status: 'ready', album, error: '' }); })
       .catch(err => { if (mounted) setResult({ status: 'error', album: null, error: err.message }); });
     return () => { mounted = false; };
-  }, [token, id, version]);
+  }, [token, id, version, recovered]);
 
   const album = result.album;
   const manual = album?.kind === 'manual';

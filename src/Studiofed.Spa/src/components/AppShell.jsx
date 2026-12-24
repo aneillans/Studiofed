@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
@@ -5,12 +6,14 @@ import { BrandMark } from './BrandMark';
 import { AnnouncementBanners } from './AnnouncementBanners';
 import { Avatar } from './Avatar';
 import { PolicyLinks } from './PolicyLinks';
+import { SessionNotice } from './SessionNotice';
 import { SiteCredits } from './SiteCredits';
 import { TwoFactorSettings } from './TwoFactorSettings';
 
 export function AppShell({ children }) {
-  const { user } = useAuth();
+  const { user, sessionPending } = useAuth();
   const { name } = useBranding();
+  const [codesShown, setCodesShown] = useState(false);
 
   return (
     <div className="app">
@@ -72,6 +75,14 @@ export function AppShell({ children }) {
                <span className="rail__foot-handle">@{user.username}</span>
              </span>
            </NavLink>
+         ) : sessionPending ? (
+           <NavLink className="rail__foot" to="/profile">
+             <Avatar size="sm" />
+             <span>
+               <span className="rail__foot-name">Your account</span>
+               <span className="rail__foot-handle">loading…</span>
+             </span>
+           </NavLink>
          ) : (
            <NavLink className="rail__foot" to="/auth">
              <Avatar size="sm" />
@@ -89,11 +100,13 @@ export function AppShell({ children }) {
             This account has moved and is read-only. <NavLink to="/profile?tab=settings">Manage the move</NavLink>
           </div>
         )}
+        <SessionNotice />
         <AnnouncementBanners />
-        {/* An admin without two-factor sign-in can do nothing else until it's set up (the API refuses the rest). */}
-        {user?.twoFactorRequired ? (
+        {/* An admin without two-factor sign-in can do nothing else until it's set up (the API refuses the rest). It stays
+            open until they've saved their recovery codes, which are shown only once. */}
+        {user && (user.twoFactorRequired || codesShown) ? (
           <div className="page" style={{ maxWidth: '560px', margin: '0 auto', padding: '32px 16px' }}>
-            <TwoFactorSettings />
+            <TwoFactorSettings onCodesShown={setCodesShown} />
           </div>
         ) : children}
       </div>

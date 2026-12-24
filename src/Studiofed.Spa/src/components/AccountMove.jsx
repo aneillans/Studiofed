@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getAuthBase, useAuth } from '../contexts/AuthContext';
+import { StaleNotice } from './StaleNotice';
 
 async function call(token, path, options = {}) {
   const res = await fetch(`${getAuthBase()}${path}`, {
@@ -28,9 +29,13 @@ export function AccountMove() {
   const [move, setMove] = useState({ handle: '', password: '' });
   const [status, setStatus] = useState({ busy: '', error: '', notice: '' });
 
+  // A change was saved, but the details here are from before it.
+  const [stale, setStale] = useState(false);
+
   const load = useCallback(async () => {
     const data = await call(token, '/profile/migration');
     setState({ loading: false, ...data });
+    setStale(false);
   }, [token]);
 
   useEffect(() => {
@@ -41,7 +46,8 @@ export function AccountMove() {
     setStatus({ busy: kind, error: '', notice: '' });
     try {
       await action();
-      await load();
+      // The change is made by now, so a failure from here on doesn't undo the notice.
+      await load().catch(() => setStale(true));
       await refreshUser();
       setStatus({ busy: '', error: '', notice });
       return true;
@@ -49,6 +55,12 @@ export function AccountMove() {
       setStatus({ busy: '', error: err.message, notice: '' });
       return false;
     }
+  }
+
+  async function refresh() {
+    setStatus(s => ({ ...s, busy: 'refresh' }));
+    await load().catch(() => {});
+    setStatus(s => ({ ...s, busy: '' }));
   }
 
   async function addAlias(e) {
@@ -73,6 +85,7 @@ export function AccountMove() {
       <span className="eyebrow">Moving accounts</span>
       {status.error && <div className="auth-error">{status.error}</div>}
       {status.notice && <div className="auth-message" role="status">{status.notice}</div>}
+      {stale && <StaleNotice busy={Boolean(status.busy)} onRefresh={refresh} />}
 
       <div className="stack stack--sm">
         <strong>Moving here from another account</strong>
