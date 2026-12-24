@@ -151,6 +151,8 @@ builder.Services.AddOptions<PostOptions>()
     .Bind(builder.Configuration.GetSection(PostOptions.SectionName))
     .Validate(o => o.MaxImagesPerPost is >= 1 and <= 50, "Posts:MaxImagesPerPost must be between 1 and 50.")
     .Validate(o => o.MaxFileBytes is > 0 and <= PostOptions.MaxRequestBytes, "Posts:MaxFileBytes must be positive and at most 256 MB.")
+    .Validate(o => o.MaxPixels > 0, "Posts:MaxPixels must be positive.")
+    .Validate(o => o.MaxDecodeBytes > 0, "Posts:MaxDecodeBytes must be positive.")
     .ValidateOnStart();
 builder.Services.AddSingleton<FederationWorkerStatus>();
 builder.Services.AddHostedService<FederationDeliveryBackgroundService>();

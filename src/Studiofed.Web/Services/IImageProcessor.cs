@@ -17,6 +17,15 @@ public interface IImageProcessor
     bool IsAnimated(Stream image);
 
     /// <summary>
+    /// Roughly how much memory decoding the image takes, in bytes, from its header; with <paramref name="toJpeg"/>,
+    /// how much <see cref="ConvertToJpeg"/> does. 0 when it's streamed, or can't be read.
+    /// </summary>
+    long EstimateMemory(Stream image, bool toJpeg = false);
+
+    /// <summary>How many frames a GIF or WebP has; 1 for any other image, or one that can't be read. Reads the header only.</summary>
+    int CountFrames(Stream image);
+
+    /// <summary>
     /// An animated WebP at most <paramref name="width"/> pixels wide, never upscaled, with every frame watermarked
     /// when <paramref name="watermark"/> is given. Null when the image isn't animated, has more than
     /// <see cref="Animation.MaxFrames"/> frames, or can't be decoded; the caller then uses a still rendition.

@@ -5,6 +5,8 @@ using Studiofed.Web.Models;
 using Studiofed.Web.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using Studiofed.Web.Options;
 
 namespace Studiofed.Web.Controllers;
 
@@ -21,7 +23,8 @@ public sealed class ApiProfileController(
     ILogger<ApiProfileController> logger,
     IImageProcessor? imageProcessor = null,
     Data.AppDbContext? db = null,
-    IMentions? mentions = null) : ControllerBase
+    IMentions? mentions = null,
+    IOptions<PostOptions>? postOptions = null) : ControllerBase
 {
     [HttpGet]
     public async Task<IActionResult> Get(CancellationToken cancellationToken)
@@ -203,9 +206,20 @@ public sealed class ApiProfileController(
         // Only two small squares are kept (see Avatars): the upload itself is never shown at full size.
         using var buffer = new MemoryStream();
         await file.CopyToAsync(buffer, cancellationToken);
+        if (TooLarge(imageProcessor, buffer) is { } tooLarge)
+        {
+            return (null, tooLarge);
+        }
+
         return Avatars.Create(imageProcessor, buffer.ToArray()) is { } pictures
             ? (await Avatars.SaveAsync(mediaStorage, pictures, cancellationToken), null)
             : (null, "file must be an image.");
+    }
+
+    private string? TooLarge(IImageProcessor processor, MemoryStream picture)
+    {
+        picture.Position = 0;
+        return ImageSizes.Problem(processor, picture, postOptions?.Value ?? new PostOptions()) is { } problem ? $"The picture {problem}." : null;
     }
 
     /// <summary>Removes an avatar <see cref="StoreAvatarAsync"/> stored that was never set.</summary>
@@ -258,6 +272,11 @@ public sealed class ApiProfileController(
 
         using var buffer = new MemoryStream();
         await file.CopyToAsync(buffer, cancellationToken);
+        if (TooLarge(imageProcessor, buffer) is { } tooLarge)
+        {
+            return (null, tooLarge);
+        }
+
         return ProfileHeaders.Create(imageProcessor, buffer.ToArray()) is { } picture
             ? (await ProfileHeaders.SaveAsync(mediaStorage, picture, cancellationToken), null)
             : (null, "file must be an image.");

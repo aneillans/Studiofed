@@ -26,6 +26,7 @@ services:
       Network__TrustCloudflare: ${STUDIOFED_TRUST_CLOUDFLARE:-false}
       Federation__SignedFetch: ${STUDIOFED_SIGNED_FETCH:-true}
       Posts__MaxImagesPerPost: ${STUDIOFED_MAX_IMAGES_PER_POST:-10}
+      Posts__MaxDecodeBytes: ${STUDIOFED_MAX_DECODE_BYTES:-1000000000}
       Federation__VerifyInboundSignatures: ${STUDIOFED_VERIFY_SIGNATURES:-true}
       # Each replica applies pending migrations at start, taking turns. Set false to run "migrate" before rolling out.
       Database__MigrateOnStartup: ${STUDIOFED_MIGRATE_ON_STARTUP:-true}

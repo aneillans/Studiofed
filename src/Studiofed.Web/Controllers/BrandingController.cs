@@ -3,6 +3,8 @@ using Microsoft.Net.Http.Headers;
 using Studiofed.Web.Middleware;
 using Studiofed.Web.Models;
 using Studiofed.Web.Services;
+using Microsoft.Extensions.Options;
+using Studiofed.Web.Options;
 
 namespace Studiofed.Web.Controllers;
 
@@ -38,7 +40,8 @@ public sealed class OpsBrandingController(
     Branding branding,
     IMediaStorage storage,
     ILogger<OpsBrandingController> logger,
-    IImageProcessor? imageProcessor = null) : ControllerBase
+    IImageProcessor? imageProcessor = null,
+    IOptions<PostOptions>? postOptions = null) : ControllerBase
 {
     /// <summary>The logo is kept as a WebP at most this wide; it's shown far smaller.</summary>
     public const int LogoWidth = 512;
@@ -71,6 +74,13 @@ public sealed class OpsBrandingController(
 
         using var buffer = new MemoryStream();
         await file.CopyToAsync(buffer, cancellationToken);
+        buffer.Position = 0;
+        if (imageProcessor is not null
+            && ImageSizes.Problem(imageProcessor, buffer, postOptions?.Value ?? new PostOptions()) is { } problem)
+        {
+            return BadRequest(new { message = $"The logo {problem}." });
+        }
+
         // Re-encoded, so what's served is always an image we made (never an uploaded SVG or HTML).
         if (imageProcessor?.CreateRendition(buffer.ToArray(), LogoWidth) is not { } logo)
         {

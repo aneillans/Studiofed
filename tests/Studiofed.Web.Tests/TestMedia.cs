@@ -45,6 +45,9 @@ internal sealed class FakeImageProcessor : IImageProcessor
     public (int Width, int Height)? Dimensions { get; init; }
     public bool Undecodable { get; init; }
     public List<int> RenderedWidths { get; } = [];
+
+    /// <summary>Called as each still rendition starts, to hold it up.</summary>
+    public Action<byte[]>? Rendering { get; init; }
     public List<Watermark?> Watermarks { get; } = [];
 
     public (int Width, int Height)? ReadDimensions(Stream image) => Undecodable ? null : Dimensions;
@@ -62,7 +65,14 @@ internal sealed class FakeImageProcessor : IImageProcessor
     /// <summary>What ConvertToJpeg returns; null makes the conversion fail.</summary>
     public byte[]? Converted { get; init; } = "converted"u8.ToArray();
 
-    public byte[]? ConvertToJpeg(byte[] image) => Undecodable ? null : Converted;
+    /// <summary>How many images were converted.</summary>
+    public int Conversions { get; private set; }
+
+    public byte[]? ConvertToJpeg(byte[] image)
+    {
+        Conversions++;
+        return Undecodable ? null : Converted;
+    }
 
     public List<int> SquareSizes { get; } = [];
 
@@ -71,6 +81,20 @@ internal sealed class FakeImageProcessor : IImageProcessor
     public List<int> AnimatedWidths { get; } = [];
 
     public bool IsAnimated(Stream image) => !Undecodable && Animated;
+
+    /// <summary>What EstimateMemory answers, for decoding and for converting.</summary>
+    public long Memory { get; init; }
+    public long ConversionMemory { get; init; }
+
+    /// <summary>Set to answer by the image's length instead.</summary>
+    public Func<long, long>? MemoryByLength { get; init; }
+
+    public long EstimateMemory(Stream image, bool toJpeg = false) => MemoryByLength?.Invoke(image.Length) ?? (toJpeg ? ConversionMemory : Memory);
+
+    /// <summary>How many frames an animated image has.</summary>
+    public int Frames { get; init; } = 2;
+
+    public int CountFrames(Stream image) => IsAnimated(image) ? Frames : 1;
 
     /// <summary>Makes CreateAnimatedRendition give up, as it does past Animation.MaxFrames frames.</summary>
     public bool TooManyFrames { get; init; }
@@ -104,6 +128,7 @@ internal sealed class FakeImageProcessor : IImageProcessor
             return null;
         }
 
+        Rendering?.Invoke(image);
         RenderedWidths.Add(width);
         Watermarks.Add(watermark);
         return System.Text.Encoding.UTF8.GetBytes(watermark is null ? $"rendition:{width}" : $"rendition:{width}|{watermark.Text}");
