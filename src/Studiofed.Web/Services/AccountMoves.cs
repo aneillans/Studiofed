@@ -217,6 +217,12 @@ public sealed class AccountMoves(
         }
 
         var target = await FreshTargetAsync(request, targetUri, cancellationToken);
+        if (target?.Remote?.Id == actor.Id)
+        {
+            // Its server gave the same account a new id, and what's kept about it already has it.
+            return;
+        }
+
         var aliases = target?.Local?.AlsoKnownAs ?? target?.Remote?.AlsoKnownAs;
         if (target is null || aliases is null || !aliases.Contains(origin)
             || (target.Remote is { } remote && await InboundChecks.IsBlockedAsync(db, remote.Uri, cancellationToken)))

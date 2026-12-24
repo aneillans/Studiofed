@@ -264,7 +264,7 @@ public sealed partial class CustomEmojis(
         timeout.CancelAfter(FetchTimeout);
         try
         {
-            using var response = await httpClientFactory.CreateClient("federation").GetAsync(target, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            using var response = await httpClientFactory.CreateClient(FederationNetwork.FetchClient).GetAsync(target, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             if (!response.IsSuccessStatusCode)
             {
                 return null;

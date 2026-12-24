@@ -11,12 +11,28 @@ namespace Studiofed.Web.Services;
 /// </summary>
 public static class FederationNetwork
 {
-    public static SocketsHttpHandler CreateHandler(bool allowLocalNetwork)
+    /// <summary>The HttpClient for fetching from other servers.</summary>
+    public const string FetchClient = "federation";
+
+    /// <summary>The HttpClient for sending activities. A signature covers one host and path, so it doesn't follow redirects.</summary>
+    public const string DeliveryClient = "federation-delivery";
+
+    /// <summary>The largest response read into memory. Images are streamed, with limits of their own.</summary>
+    public const int MaxResponseBytes = 1_000_000;
+
+    public static void Configure(HttpClient client)
+    {
+        client.Timeout = TimeSpan.FromSeconds(30);
+        client.MaxResponseContentBufferSize = MaxResponseBytes;
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("Studiofed (+https://github.com/aneillans/Studiofed)");
+    }
+
+    public static SocketsHttpHandler CreateHandler(bool allowLocalNetwork, bool followRedirects = true)
     {
         var handler = new SocketsHttpHandler
         {
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-            AllowAutoRedirect = true,
+            AllowAutoRedirect = followRedirects,
             MaxAutomaticRedirections = 3
         };
 

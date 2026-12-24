@@ -6,6 +6,14 @@ namespace Studiofed.Web.Tests;
 
 public sealed class FederationInboxServiceTests
 {
+    [Theory]
+    [InlineData("""{"id":1,"type":["Follow"],"actor":"https://remote.example/users/bob"}""")]
+    [InlineData("""{"id":1,"type":"Undo","actor":"https://remote.example/users/bob","object":{"type":["Follow"]}}""")]
+    [InlineData("""{"id":1,"type":"Accept","actor":{"id":"https://remote.example/users/bob"},"object":{"type":3,"id":4}}""")]
+    [InlineData("""{"id":[],"type":"Follow","actor":{"id":"https://remote.example/users/bob"},"object":"https://studiofed.example/users/alice"}""")]
+    public async Task ProcessInboundAsync_ReadsFieldsOfAnyKind(string payload)
+        => await BuildService(blocked: false, autoApproveForUser: false).Instance.ProcessInboundAsync("alice", payload);
+
     [Fact]
     public async Task ProcessInboundAsync_BlockedDomain_DropsMessage()
     {

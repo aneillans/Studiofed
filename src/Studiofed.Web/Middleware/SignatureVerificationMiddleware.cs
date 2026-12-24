@@ -317,8 +317,7 @@ public sealed class SignatureVerificationMiddleware(
             using var document = System.Text.Json.JsonDocument.Parse(body);
             var root = document.RootElement;
             if (root.ValueKind != System.Text.Json.JsonValueKind.Object
-                || !root.TryGetProperty("type", out var type)
-                || type.GetString() is not ("Delete" or "Update"))
+                || InboundChecks.Text(root, "type") is not (("Delete" or "Update") and { } type))
             {
                 return null;
             }
@@ -332,10 +331,11 @@ public sealed class SignatureVerificationMiddleware(
                     _ => null
                 }
                 : null;
-            return !string.IsNullOrEmpty(actor) && actor == target ? (type.GetString()!, actor) : null;
+            return !string.IsNullOrEmpty(actor) && actor == target ? (type, actor) : null;
         }
-        catch (System.Text.Json.JsonException)
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException)
         {
+            // Not JSON, or a string in it isn't valid text.
             return null;
         }
     }

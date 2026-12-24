@@ -585,6 +585,37 @@ public sealed class FollowsTests
         Assert.NotEqual(admin.PublicKeyPem, stored.PublicKeyPem);
     }
 
+    [Theory]
+    [InlineData("[]", false)]
+    [InlineData("""{"type":["Follow"],"actor":"https://remote.example/users/carol","object":7}""", true)]
+    [InlineData("""{"type":"Follow","actor":{"id":"https://remote.example/users/carol"},"object":[1],"id":2}""", true)]
+    public async Task InstanceInbox_ReadsFieldsOfAnyKind(string body, bool accepted)
+    {
+        var controller = RelayController(TestInbox.NewDb());
+        controller.HttpContext.Request.Body = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(body));
+        controller.HttpContext.SignedBy("https://remote.example/users/carol");
+
+        var result = await controller.RelayInbox(CancellationToken.None);
+
+        Assert.Equal(accepted, result is AcceptedResult);
+        Assert.Equal(!accepted, result is BadRequestObjectResult);
+    }
+
+    [Fact]
+    public async Task InstanceInbox_AnswersASuspendedServersActivity_With403_WhoeverSendsIt()
+    {
+        var db = TestInbox.NewDb();
+        db.BlockedDomains.Add(new BlockedDomain { Domain = "remote.example", Severity = DomainBlockSeverity.Suspend });
+        await db.SaveChangesAsync();
+        var controller = RelayController(db);
+        controller.HttpContext.Request.Body = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(
+            $$"""{"id":"https://remote.example/follows/1","type":"Follow","actor":"https://remote.example/actor","object":"{{Base}}/actor"}"""));
+        controller.HttpContext.SignedBy("https://third.example/users/frank");
+
+        Assert.Equal(403, Assert.IsType<StatusCodeResult>(await controller.RelayInbox(CancellationToken.None)).StatusCode);
+        Assert.Empty(db.RelaySubscriptions);
+    }
+
     [Fact]
     public async Task InstanceKey_IsMadeOnce()
     {

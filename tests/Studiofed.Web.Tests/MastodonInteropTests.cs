@@ -371,6 +371,9 @@ public sealed class MastodonInteropTests
     [InlineData("""{"type":"Like","actor":"https://a.example/u","object":"https://a.example/u"}""", false)]
     [InlineData("""not json""", false)]
     [InlineData("""[1,2]""", false)]
+    [InlineData("""{"type":"\ud800"}""", false)]
+    [InlineData("""{"type":["Delete"],"actor":"https://a.example/u","object":"https://a.example/u"}""", false)]
+    [InlineData("""{"type":5,"actor":"https://a.example/u","object":"https://a.example/u"}""", false)]
     public void ActorActingOnItself_IsOnlyADeleteOrUpdateOfTheActor(string json, bool matches)
         => Assert.Equal(matches, SignatureVerificationMiddleware.ActorActingOnItself(Encoding.UTF8.GetBytes(json)) is not null);
 

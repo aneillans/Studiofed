@@ -24,6 +24,7 @@ public sealed class Accounts(
     IMediaStorage storage,
     IRelayService relays,
     PublicUrls urls,
+    IActivityPubService activityPub,
     IOptions<AccountOptions> options,
     ILogger<Accounts> logger)
 {
@@ -97,6 +98,7 @@ public sealed class Accounts(
         user.SuspendedUtc = null;
         user.LifecycleBaseUrl = null;
         QueueActorUpdate(user, request);
+        await RemoteActorIds.AskPendingAsync(db, user, activityPub, request, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
         logger.LogInformation("Lifted the suspension of {Username}", user.Username);
         return null;

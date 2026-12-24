@@ -141,8 +141,8 @@ public sealed class RelayService(
         using var document = JsonDocument.Parse(payloadJson);
         var root = document.RootElement;
 
-        var type = root.TryGetProperty("type", out var typeElement) ? typeElement.GetString() ?? string.Empty : string.Empty;
-        var actor = root.TryGetProperty("actor", out var actorElement) ? actorElement.GetString() ?? string.Empty : string.Empty;
+        var type = InboundChecks.Text(root, "type");
+        var actor = InboundChecks.IdOf(root, "actor");
         if (string.IsNullOrWhiteSpace(type) || string.IsNullOrWhiteSpace(actor))
         {
             return;
@@ -152,7 +152,7 @@ public sealed class RelayService(
 
         if (string.Equals(type, "Follow", StringComparison.OrdinalIgnoreCase))
         {
-            var objectId = root.TryGetProperty("object", out var objectElement) ? objectElement.GetString() ?? string.Empty : string.Empty;
+            var objectId = InboundChecks.IdOf(root, "object");
             if (!string.Equals(objectId, actorUrl, StringComparison.OrdinalIgnoreCase))
             {
                 return;
@@ -161,7 +161,7 @@ public sealed class RelayService(
             // The relay's inbox from its actor document, falling back to one named in the Follow.
             var relayActor = remoteActors is null ? null : await remoteActors.GetAsync(actor, refresh: false, cancellationToken);
             var inbox = relayActor?.SharedInbox ?? relayActor?.Inbox
-                ?? (root.TryGetProperty("inbox", out var inboxElement) ? inboxElement.GetString() ?? string.Empty : string.Empty);
+                ?? InboundChecks.Text(root, "inbox");
 
             if (string.IsNullOrWhiteSpace(inbox))
             {
@@ -177,7 +177,7 @@ public sealed class RelayService(
                 actor = actorUrl,
                 @object = new
                 {
-                    id = root.TryGetProperty("id", out var followId) ? followId.GetString() ?? $"follow:{Guid.NewGuid():N}" : $"follow:{Guid.NewGuid():N}",
+                    id = InboundChecks.Text(root, "id") ?? $"follow:{Guid.NewGuid():N}",
                     type = "Follow",
                     actor,
                     @object = actorUrl

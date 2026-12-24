@@ -58,7 +58,7 @@ public sealed class FederationDeliveryService(
 
     public async Task<bool> DeliverClaimedAsync(FederatedActivity activity, CancellationToken cancellationToken = default)
     {
-        var client = httpClientFactory.CreateClient("federation");
+        var client = httpClientFactory.CreateClient(FederationNetwork.DeliveryClient);
 
         if (string.Equals(activity.Type, "ProfileUpdateFanout", StringComparison.Ordinal))
         {
@@ -135,7 +135,8 @@ public sealed class FederationDeliveryService(
             request.Headers.Add("Signature", signature);
             request.Headers.Add("Digest", digest);
 
-            using var response = await client.SendAsync(request, cancellationToken);
+            // Only the status matters, so the body isn't read.
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             stopwatch.Stop();
 
             var success = response.IsSuccessStatusCode;

@@ -31,7 +31,7 @@ public sealed class RemoteGifs(IHttpClientFactory httpClientFactory, ILogger<Rem
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.Range = new RangeHeaderValue(0, PrefixBytes - 1);
-            using var response = await httpClientFactory.CreateClient("federation")
+            using var response = await httpClientFactory.CreateClient(FederationNetwork.FetchClient)
                 .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             if (!response.IsSuccessStatusCode)
             {

@@ -193,20 +193,43 @@ public sealed class Follows(
         }
 
         var actor = target.Remote!;
-        var follow = await db.RemoteFollows.FirstOrDefaultAsync(x => x.LocalUserId == viewer.Id && x.RemoteActorId == actor.Id, cancellationToken);
-        if (follow is not null)
+        RemoteFollow? follow;
+        for (var again = false; ; again = true)
         {
-            return follow.State == RemoteFollowState.Accepted ? FollowState.Following : FollowState.Pending;
+            follow = await db.RemoteFollows.FirstOrDefaultAsync(x => x.LocalUserId == viewer.Id && x.RemoteActorId == actor.Id, cancellationToken);
+            if (follow is not null)
+            {
+                return follow.State == RemoteFollowState.Accepted ? FollowState.Following : FollowState.Pending;
+            }
+
+            follow = new RemoteFollow
+            {
+                LocalUserId = viewer.Id,
+                RemoteActorId = actor.Id,
+                FollowActivityId = $"{urls.Absolute(request, $"/users/{viewer.Username}")}#follows/{Guid.NewGuid():N}"
+            };
+            db.RemoteFollows.Add(follow);
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+                break;
+            }
+            catch (DbUpdateException) when (!again)
+            {
+                // Their row can have been replaced just now by the one of an older id (see RemoteActorIds).
+                db.Entry(follow).State = EntityState.Detached;
+                if (await db.RemoteActors.AnyAsync(x => x.Id == actor.Id, cancellationToken)
+                    || await db.RemoteActors.AsNoTracking().FirstOrDefaultAsync(x => x.Uri == actor.Uri, cancellationToken) is not { } current)
+                {
+                    throw;
+                }
+
+                actor = current;
+            }
         }
 
-        follow = new RemoteFollow
-        {
-            LocalUserId = viewer.Id,
-            RemoteActorId = actor.Id,
-            FollowActivityId = $"{urls.Absolute(request, $"/users/{viewer.Username}")}#follows/{Guid.NewGuid():N}"
-        };
-        db.RemoteFollows.Add(follow);
-        await db.SaveChangesAsync(cancellationToken);
+        // Or it can have been given a new id while this waited to be saved.
+        actor = await db.RemoteActors.AsNoTracking().FirstOrDefaultAsync(x => x.Id == actor.Id, cancellationToken) ?? actor;
 
         await activities.AddOutboundAsync(new FederatedActivity
         {

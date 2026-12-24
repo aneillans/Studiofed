@@ -70,7 +70,7 @@ public sealed class InboxTrust(AppDbContext db, IOptions<FederationOptions> opti
 
     public static string? ActorOf(JsonElement activity)
     {
-        if (!activity.TryGetProperty("actor", out var actor))
+        if (activity.ValueKind != JsonValueKind.Object || !activity.TryGetProperty("actor", out var actor))
         {
             return null;
         }

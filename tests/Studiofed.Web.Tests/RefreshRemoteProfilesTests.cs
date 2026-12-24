@@ -336,7 +336,7 @@ public sealed class RefreshRemoteProfilesTests
             }
 
             return Task.FromResult(_actors.TryGetValue(url, out var json)
-                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) }
+                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, System.Text.Encoding.UTF8, "application/activity+json") }
                 : new HttpResponseMessage(_refused.GetValueOrDefault(url, HttpStatusCode.NotFound)));
         }
     }
