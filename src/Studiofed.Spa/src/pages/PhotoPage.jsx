@@ -23,6 +23,7 @@ import { useBoost } from '../hooks/useBoost';
 import { usePlayback } from '../hooks/usePlayback';
 import { AnimatedBadge } from '../components/AnimatedBadge';
 import { useSensitive } from '../hooks/useSensitive';
+import { useReloadOnRecovery } from '../hooks/useReloadOnRecovery';
 import '../styles/profile-page.css';
 import '../styles/photo-page.css';
 
@@ -67,6 +68,7 @@ export function PhotoPage({ remote = false }) {
   const [albumsOpen, setAlbumsOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+  const recovered = useReloadOnRecovery(Boolean(error));
 
   // Stepping to another image reuses this component, so reset the per-image state.
   if (shownId !== id) {
@@ -110,7 +112,10 @@ export function PhotoPage({ remote = false }) {
         if (res.status === 401 && remote) throw new Error('Sign in to see posts from other servers.');
         if (!res.ok) throw new Error(`Not found (${res.status})`);
         const data = await res.json();
-        if (mounted) setPost(data);
+        if (mounted) {
+          setPost(data);
+          setError('');
+        }
       } catch (err) {
         if (mounted) setError(err.message || 'Failed to load image');
       } finally {
@@ -119,7 +124,7 @@ export function PhotoPage({ remote = false }) {
     }
     if (id) load();
     return () => { mounted = false; };
-  }, [id, token, remote]);
+  }, [id, token, remote, recovered]);
 
   useEffect(() => {
     if (!id || remote) return undefined;
@@ -133,7 +138,7 @@ export function PhotoPage({ remote = false }) {
       })
       .catch(() => {});
     return () => { mounted = false; };
-  }, [id, token, remote]);
+  }, [id, token, remote, recovered]);
 
   // ← and → step through this post's images, then on to the neighbouring post.
   useEffect(() => {

@@ -3,6 +3,7 @@ import { getAuthBase, resolveMediaUrl, useAuth } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
 import { fetchPolicyPage, POLICY_PAGES } from '../api/policies';
 import { removeLogo, saveBranding, uploadLogo } from '../api/branding';
+import { AccountLoading } from '../components/SessionNotice';
 import '../styles/admin-page.css';
 
 const TABS = ['Overview', 'Users', 'Sign-ups', 'Follow requests', 'Moderation', 'Federation', 'Rules & policies', 'Announcements', 'Branding', 'Emoji'];
@@ -1809,7 +1810,7 @@ function EmojiList({ title, remote = false, refreshKey, onChanged }) {
 }
 
 export function AdminPage() {
-  const { user } = useAuth();
+  const { user, sessionPending } = useAuth();
   const tabs = user?.isAdmin ? TABS : MODERATOR_TABS;
   // ?tab=sign-ups (the link in review emails) opens that tab.
   const [tab, setTab] = useState(() => {
@@ -1823,7 +1824,9 @@ export function AdminPage() {
         <div className="topbar">
           <h1 className="topbar__title">Administration</h1>
         </div>
-        <div className="auth-error">You need to be a moderator or admin to see this.</div>
+        {sessionPending
+          ? <AccountLoading />
+          : <div className="auth-error">You need to be a moderator or admin to see this.</div>}
       </main>
     );
   }

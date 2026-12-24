@@ -85,14 +85,14 @@ function RecentWork({ wall = false }) {
 
 // The site's footer: shown on every kind of home page, as it carries the policy links.
 function IndexFoot() {
-  const { user } = useAuth();
+  const { token } = useAuth();
   const { name } = useBranding();
   return (
     <footer className="index-foot">
       <span className="index-foot__word">{name}<span>{window.location.host}</span></span>
       <nav className="index-foot__links" aria-label="Footer">
         <Link to="/explore">Explore</Link>
-        {user ? <Link to="/feed">Your feed</Link> : <Link to="/auth">Sign in</Link>}
+        {token ? <Link to="/feed">Your feed</Link> : <Link to="/auth">Sign in</Link>}
         <Link to="/rules">Rules</Link>
         <Link to="/privacy-policy">Privacy</Link>
         <Link to="/terms-of-service">Terms</Link>
@@ -104,7 +104,7 @@ function IndexFoot() {
 }
 
 export function HomePage() {
-  const { user } = useAuth();
+  const { token } = useAuth();
   const { name, landing, introHeadline, introText, loaded } = useBranding();
 
   // Until the branding loads, so the built-in intro doesn't flash up on a server that replaced it.
@@ -180,7 +180,7 @@ export function HomePage() {
         </section>
 
         <section className="index-cta">
-          {user ? (
+          {token ? (
             <>
               <div>
                 <h2>Got a new frame?</h2>

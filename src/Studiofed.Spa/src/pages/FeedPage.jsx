@@ -171,7 +171,7 @@ export function FeedPage() {
           />
         </div>
         <div className="topbar__actions">
-          {!user && <Link className="btn btn--primary btn--sm" to="/auth">Sign in</Link>}
+          {!token && <Link className="btn btn--primary btn--sm" to="/auth">Sign in</Link>}
         </div>
       </div>
 
@@ -189,7 +189,7 @@ export function FeedPage() {
           )}
           {!loading && filtered.length === 0 && !error && (
             <div style={{ padding: '40px', textAlign: 'center', color: 'var(--muted)' }}>
-              {search ? 'Nothing matches that search.' : user ? (
+              {search ? 'Nothing matches that search.' : token ? (
                 <>
                   Your feed shows your work and the people you follow.{' '}
                   <Link to="/explore" style={{ color: 'var(--accent)' }}>Find people on Explore</Link>

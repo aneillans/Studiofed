@@ -4,6 +4,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { decideAuthorization, describeAuthorization } from '../api/apps';
 import '../styles/authorize-page.css';
 import { BrandMark } from '../components/BrandMark';
+import { SessionNotice } from '../components/SessionNotice';
+import { useReloadOnRecovery } from '../hooks/useReloadOnRecovery';
 
 const PASSED_THROUGH = ['client_id', 'redirect_uri', 'scope', 'response_type', 'code_challenge', 'code_challenge_method', 'state'];
 
@@ -21,9 +23,15 @@ export function AuthorizePage() {
   const [busy, setBusy] = useState(false);
   const [code, setCode] = useState('');
 
+  const recovered = useReloadOnRecovery(Boolean(error) && !request);
+
   useEffect(() => {
-    describeAuthorization(location.search).then(setRequest).catch(err => setError(err.message));
-  }, [location.search]);
+    let mounted = true;
+    describeAuthorization(location.search)
+      .then(found => { if (mounted) { setRequest(found); setError(''); } })
+      .catch(err => { if (mounted) setError(err.message); });
+    return () => { mounted = false; };
+  }, [location.search, recovered]);
 
   // No token: sign in first. (An expired one is cleared by AuthContext, which lands here too.)
   if (!token) {
@@ -53,6 +61,7 @@ export function AuthorizePage() {
         <div className="auth-card__brand">
           <BrandMark wordClassName="auth-card__brand-word" />
         </div>
+        <SessionNotice />
         {error && <div className="auth-error">{error}</div>}
         {code ? (
           <div className="stack stack--sm">

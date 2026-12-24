@@ -5,6 +5,7 @@ import { useBranding } from '../contexts/BrandingContext';
 import { GalleryWall } from '../components/GalleryWall';
 import { LoadMore } from '../components/LoadMore';
 import { usePagedPosts } from '../hooks/usePagedPosts';
+import { useReloadOnRecovery } from '../hooks/useReloadOnRecovery';
 import { ProfileHeader } from '../components/ProfileHeader';
 import { FollowButton } from '../components/FollowButton';
 import { AccountCard } from '../components/AccountCard';
@@ -76,6 +77,7 @@ function RemoteAccount({ username, remoteHost, token }) {
   const host = serverHost(remoteHost);
   const [result, setResult] = useState({ status: token ? 'loading' : 'signed-out', account: null, error: '' });
   const following = result.account?.state === 'following';
+  const recovered = useReloadOnRecovery(result.status === 'error');
 
   // Posts kept here: since someone on this server followed them, or that someone they follow boosted. Reloaded when
   // the viewer's follow changes, since followers see followers-only posts too.
@@ -90,7 +92,7 @@ function RemoteAccount({ username, remoteHost, token }) {
       .then(account => { if (mounted) setResult({ status: 'ready', account, error: '' }); })
       .catch(error => { if (mounted) setResult({ status: 'error', account: null, error: error.message }); });
     return () => { mounted = false; };
-  }, [token, handle]);
+  }, [token, handle, recovered]);
 
   // A handle on this server (people sometimes type the full form) belongs on its own page.
   if (result.account?.kind === 'local') {
@@ -162,6 +164,7 @@ export function PublicProfilePage() {
   const [result, setResult] = useState({ status: 'loading', profile: null, error: '' });
   const [followOpen, setFollowOpen] = useState(false);
   const [tab, setTab] = useState('Posts');
+  const recovered = useReloadOnRecovery(result.status === 'error');
 
   useEffect(() => {
     if (remoteHost) return undefined;
@@ -182,7 +185,7 @@ export function PublicProfilePage() {
       .catch(error => { if (mounted) setResult({ status: 'error', profile: null, error: error.message }); });
 
     return () => { mounted = false; };
-  }, [authBase, token, username, remoteHost]);
+  }, [authBase, token, username, remoteHost, recovered]);
 
   const profile = result.profile;
   const followState = profile?.viewerFollowState;

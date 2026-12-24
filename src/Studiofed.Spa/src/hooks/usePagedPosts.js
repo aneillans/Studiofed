@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useReloadOnRecovery } from './useReloadOnRecovery';
 
 // Loads a newest-first post list a page at a time. `url` is the list address without limit or before;
 // loadMore asks for the posts older than the last one shown (a boost pages by when it was boosted).
@@ -10,6 +11,7 @@ export function usePagedPosts(url, { token, pageSize = 30, reloadKey, cursorPara
   const [state, setState] = useState({ items: [], loading: true, loadingMore: false, error: '', hasMore: false });
   // Infinite scroll can ask again before the state says a page is on its way; this keeps it to one at a time.
   const inFlight = useRef(false);
+  const recovered = useReloadOnRecovery(Boolean(state.error) && state.items.length === 0);
 
   const fetchPage = useCallback(async after => {
     const sep = url.includes('?') ? '&' : '?';
@@ -27,7 +29,7 @@ export function usePagedPosts(url, { token, pageSize = 30, reloadKey, cursorPara
       .then(rows => { if (mounted) setState({ items: rows, loading: false, loadingMore: false, error: '', hasMore: rows.length === pageSize }); })
       .catch(err => { if (mounted) setState({ items: [], loading: false, loadingMore: false, error: err.message || 'Failed to load', hasMore: false }); });
     return () => { mounted = false; };
-  }, [url, fetchPage, pageSize, reloadKey]);
+  }, [url, fetchPage, pageSize, reloadKey, recovered]);
 
   const loadMore = useCallback(async () => {
     const last = state.items[state.items.length - 1];

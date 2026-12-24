@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 function getRuntimeApiBase() {
   if (typeof window === 'undefined') return undefined;
@@ -71,38 +71,90 @@ export function formatVisibility(visibility) {
 
 const AuthContext = createContext(null);
 
+// Waits between attempts to load the account when the server doesn't answer properly; the last one repeats.
+const RETRY_DELAYS_MS = [2000, 5000, 10000, 30000];
+// How long each attempt waits for an answer: longer after a failure, so a slow connection gets there in the end.
+const ACCOUNT_TIMEOUTS_MS = [10000, 20000, 30000];
+// The entry for the number of failures so far; the last one repeats.
+const step = (list, failures) => list[Math.min(failures, list.length - 1)];
+const ACCOUNT_FAILED = 'Your account couldn’t be loaded.';
+
 export function AuthProvider({ children }) {
   const [token, setToken] = useState(() => localStorage.getItem('studiofed_token') || '');
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(false);
+  // The last attempt to load the account failed for a reason other than the session having ended.
+  const [authFailed, setAuthFailed] = useState(false);
+  const [authAttempt, setAuthAttempt] = useState(0);
+  // How many times the account has loaded after failing to: pages use it to repeat loads that failed meanwhile.
+  const [recoveries, setRecoveries] = useState(0);
+  // Failed attempts since the account last loaded.
+  const failuresRef = useRef(0);
+  // Goes up when something here has just updated the user, so an answer asked for before that isn't used over it.
+  const updatesRef = useRef(0);
 
   const authBase = useMemo(() => getAuthBase(), []);
 
-  const fetchCurrentUser = useCallback(async (activeToken) => {
-    const res = await fetch(`${authBase}/auth/me`, {
-      headers: { Authorization: `Bearer ${activeToken}` },
-    });
-    if (!res.ok) throw new Error('Session expired');
-    return res.json();
+  const fetchCurrentUser = useCallback(async (activeToken, failures = 0) => {
+    let status;
+    try {
+      const res = await fetch(`${authBase}/auth/me`, {
+        headers: { Authorization: `Bearer ${activeToken}` },
+        signal: AbortSignal.timeout(step(ACCOUNT_TIMEOUTS_MS, failures)),
+      });
+      status = res.status;
+      if (res.ok) return await res.json();
+    } catch {
+      throw new Error(ACCOUNT_FAILED);
+    }
+    const error = new Error(status === 401 ? 'Session expired' : ACCOUNT_FAILED);
+    error.status = status;
+    throw error;
   }, [authBase]);
+
+  // The account as it is now: asks again if it was updated here while the answer was on its way.
+  const fetchLatestUser = useCallback(async (activeToken, failures) => {
+    let updates;
+    let payload;
+    do {
+      updates = updatesRef.current;
+      payload = await fetchCurrentUser(activeToken, failures);
+    } while (updatesRef.current !== updates);
+    return payload;
+  }, [fetchCurrentUser]);
 
   useEffect(() => {
     let mounted = true;
+    let retryTimer;
 
     async function loadMe() {
       if (!token) {
         setUser(null);
+        setAuthFailed(false);
         return;
       }
       setAuthLoading(true);
       try {
-        const payload = await fetchCurrentUser(token);
-        if (mounted) setUser(payload);
-      } catch {
+        const payload = await fetchLatestUser(token, failuresRef.current);
         if (mounted) {
-          localStorage.removeItem('studiofed_token');
-          setToken('');
+          setUser(payload);
+          setAuthFailed(false);
+          if (failuresRef.current > 0) setRecoveries(n => n + 1);
+          failuresRef.current = 0;
+        }
+      } catch (err) {
+        if (!mounted) return;
+        if (err.status === 401) {
+          // Another tab may have signed in again since this one read the token: use that session, don't remove it.
+          const saved = localStorage.getItem('studiofed_token') || '';
+          if (saved === token) localStorage.removeItem('studiofed_token');
+          setToken(saved === token ? '' : saved);
           setUser(null);
+        } else {
+          // Only a 401 says the session is over. Anything else (a restart, a dropped connection) is tried again.
+          setAuthFailed(true);
+          retryTimer = setTimeout(loadMe, step(RETRY_DELAYS_MS, failuresRef.current));
+          failuresRef.current += 1;
         }
       } finally {
         if (mounted) setAuthLoading(false);
@@ -110,8 +162,17 @@ export function AuthProvider({ children }) {
     }
 
     loadMe();
-    return () => { mounted = false; };
-  }, [fetchCurrentUser, token]);
+    return () => {
+      mounted = false;
+      clearTimeout(retryTimer);
+    };
+  }, [fetchLatestUser, token, authAttempt]);
+
+  // Tries to load the account now rather than at the next automatic attempt.
+  const retryAuth = useCallback(() => setAuthAttempt(n => n + 1), []);
+
+  // There is a saved session, but its account hasn't loaded yet.
+  const sessionPending = Boolean(token) && !user;
 
   function saveToken(t) {
     localStorage.setItem('studiofed_token', t);
@@ -189,15 +250,21 @@ export function AuthProvider({ children }) {
     return payload;
   }
 
+  // Loads the account again after something about it changed. If that fails the change has still been made, so it
+  // isn't reported as an error: the background attempts take over.
   async function refreshUser() {
     if (!token) {
       setUser(null);
-      return null;
+      return;
     }
 
-    const payload = await fetchCurrentUser(token);
-    setUser(payload);
-    return payload;
+    try {
+      const payload = await fetchLatestUser(token);
+      updatesRef.current += 1;
+      setUser(payload);
+    } catch {
+      retryAuth();
+    }
   }
 
   // Sends only the fields given: email, displayName, summary, manuallyApprovesFollowers.
@@ -222,6 +289,7 @@ export function AuthProvider({ children }) {
   // The profile endpoints answer with the profile, which lacks parts of the signed-in user (movedToUri,
   // twoFactorRequired...), so it updates the user rather than replacing it.
   function mergeUser(profile) {
+    updatesRef.current += 1;
     setUser((current) => (current ? { ...current, ...profile } : profile));
   }
 
@@ -264,7 +332,7 @@ export function AuthProvider({ children }) {
   }
 
   return (
-    <AuthContext.Provider value={{ token, user, authLoading, login, register, startSession, logout, forgotPassword, resetPassword, refreshUser, updateProfile, updateProfileImage, updateProfileHeader }}>
+    <AuthContext.Provider value={{ token, user, authLoading, authFailed, sessionPending, recoveries, retryAuth, login, register, startSession, logout, forgotPassword, resetPassword, refreshUser, updateProfile, updateProfileImage, updateProfileHeader }}>
       {children}
     </AuthContext.Provider>
   );

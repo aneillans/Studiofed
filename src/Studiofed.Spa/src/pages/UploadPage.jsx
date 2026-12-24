@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth, getAuthBase } from '../contexts/AuthContext';
+import { useToast } from '../contexts/ToastContext';
 import { MAX_ALT_TEXT_LENGTH, MAX_CAPTION_LENGTH } from '../config/postOptions';
 import { DEFAULT_POST_LIMITS, fetchPostLimits } from '../api/posts';
 import { EmojiButton } from '../components/EmojiButton';
+import { AccountLoading } from '../components/SessionNotice';
 import { LicensePicker, SensitivityFields, TagInput, VisibilityPicker } from '../components/PostFields';
 import { DEFAULT_LICENSE } from '../config/licenses';
 
@@ -11,10 +13,37 @@ function formatUploadLimit(bytes) {
   return `${(bytes / 1_000_000).toFixed(0)} MB`;
 }
 
+// How long the confirmation shows before the new post opens.
+const PUBLISHED_PAUSE_MS = 2200;
+
 let nextItemId = 0;
 
 export function UploadPage() {
+  const { user, sessionPending } = useAuth();
+
+  // The form takes its starting values from the account, so it waits for the account to load.
+  if (user) return <UploadForm />;
+
+  return (
+    <main>
+      <header className="topbar">
+        <h1 className="topbar__title">New work</h1>
+      </header>
+      {sessionPending ? <AccountLoading /> : (
+        <div style={{ padding: '60px 24px', textAlign: 'center' }}>
+          <p style={{ color: 'var(--muted)', marginBottom: '20px' }}>
+            You need to be signed in to publish work.
+          </p>
+          <Link className="btn btn--primary" to="/auth">Sign in</Link>
+        </div>
+      )}
+    </main>
+  );
+}
+
+function UploadForm() {
   const { user, token } = useAuth();
+  const showToast = useToast();
   const navigate = useNavigate();
 
   // The images in post order; the first is the cover. Each keeps its own preview URL and alt text.
@@ -27,15 +56,17 @@ export function UploadPage() {
   const [tags, setTags] = useState([]);
   const [visibility, setVisibility] = useState('Public');
   // Starts from the account's "mark sensitive by default" setting, as Mastodon's composer does.
-  const [sensitive, setSensitive] = useState(Boolean(user?.markSensitiveByDefault));
+  const [sensitive, setSensitive] = useState(Boolean(user.markSensitiveByDefault));
   const [contentWarning, setContentWarning] = useState('');
   // Starts from the account's default licence (Settings).
-  const [license, setLicense] = useState(user?.defaultLicense || DEFAULT_LICENSE);
+  const [license, setLicense] = useState(user.defaultLicense || DEFAULT_LICENSE);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [toast, setToast] = useState(false);
+  // The new post's page, once published. The form stays closed from then until that page opens.
+  const [published, setPublished] = useState('');
   const fileInputRef = useRef(null);
   const itemsRef = useRef(items);
+  const openRef = useRef(true);
 
   useEffect(() => {
     let mounted = true;
@@ -47,21 +78,18 @@ export function UploadPage() {
   useEffect(() => { itemsRef.current = items; }, [items]);
   useEffect(() => () => itemsRef.current.forEach(item => URL.revokeObjectURL(item.previewUrl)), []);
 
-  if (!user) {
-    return (
-      <main>
-        <header className="topbar">
-          <h1 className="topbar__title">New work</h1>
-        </header>
-        <div style={{ padding: '60px 24px', textAlign: 'center' }}>
-          <p style={{ color: 'var(--muted)', marginBottom: '20px' }}>
-            You need to be signed in to publish work.
-          </p>
-          <Link className="btn btn--primary" to="/auth">Sign in</Link>
-        </div>
-      </main>
-    );
-  }
+  // Whether this page is still open when an upload finishes: it carries on if the person goes elsewhere.
+  useEffect(() => {
+    openRef.current = true;
+    return () => { openRef.current = false; };
+  }, []);
+
+  // Leaves the confirmation up for a moment, then opens the post, unless the person has gone elsewhere by then.
+  useEffect(() => {
+    if (!published) return undefined;
+    const timer = setTimeout(() => navigate(published), PUBLISHED_PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [published, navigate]);
 
   const current = items[Math.min(selected, items.length - 1)];
   const room = limits.maxImagesPerPost - items.length;
@@ -157,20 +185,24 @@ export function UploadPage() {
         throw new Error(`Upload failed (${res.status})`);
       }
 
-      // Show toast then navigate
-      setToast(true);
-      setTimeout(() => {
-        setToast(false);
-        navigate(`/photo/${payload.id}`);
-      }, 2200);
+      const postPage = `/photo/${payload.id}`;
+      const text = 'Published to your gallery';
+      if (openRef.current) {
+        setPublished(postPage);
+        showToast({ text, ms: PUBLISHED_PAUSE_MS });
+      } else {
+        showToast({ text, to: postPage });
+      }
     } catch (err) {
-      setError(err.message || 'Upload failed');
+      const message = err.message || 'Upload failed';
+      if (openRef.current) setError(message);
+      else showToast({ text: `Your post couldn’t be published: ${message}`, failed: true });
     } finally {
       setSubmitting(false);
     }
   }
 
-  const canPublish = caption.trim() && items.length > 0 && !submitting;
+  const canPublish = caption.trim() && items.length > 0 && !submitting && !published;
 
   return (
     <main>
@@ -180,6 +212,7 @@ export function UploadPage() {
           <button
             className="btn btn--ghost"
             type="button"
+            disabled={submitting || Boolean(published)}
             onClick={() => navigate(-1)}
           >
             Discard
@@ -190,7 +223,7 @@ export function UploadPage() {
             disabled={!canPublish}
             onClick={handlePublish}
           >
-            {submitting ? 'Publishing…' : 'Publish'}
+            {submitting ? 'Publishing…' : published ? 'Published' : 'Publish'}
           </button>
         </div>
       </header>
@@ -365,17 +398,8 @@ export function UploadPage() {
         </div>
       </div>
 
-      {/* Toast */}
-      <div
-        className={`upload-toast${toast ? ' is-shown' : ''}`}
-        role="status"
-        aria-live="polite"
-      >
-        <svg aria-hidden="true"><use href="#i-check" /></svg>
-        <span>Published to your gallery</span>
-      </div>
-
       <style>{`
+        .topbar__actions .btn:disabled { opacity: 0.55; cursor: default; }
         .upload-wrap { padding: 24px; max-width: 1200px; margin-inline: auto; }
         .upload-preview img { object-fit: contain; }
         .upload-grid {
@@ -452,30 +476,6 @@ export function UploadPage() {
           flex: 1;
           min-width: 0;
         }
-        .upload-toast {
-          position: fixed;
-          left: 50%;
-          bottom: 28px;
-          transform: translateX(-50%) translateY(12px);
-          z-index: 60;
-          display: flex;
-          align-items: center;
-          gap: 12px;
-          padding: 12px 18px;
-          border-radius: 999px;
-          background: var(--surface-2);
-          border: 1px solid var(--border-strong);
-          box-shadow: var(--shadow-lg);
-          opacity: 0;
-          pointer-events: none;
-          transition: opacity 0.22s var(--ease), transform 0.22s var(--ease);
-        }
-        .upload-toast.is-shown {
-          opacity: 1;
-          transform: translateX(-50%) translateY(0);
-          pointer-events: auto;
-        }
-        .upload-toast svg { width: 18px; height: 18px; color: var(--success); }
         @media (max-width: 880px) {
           .upload-grid { grid-template-columns: 1fr; gap: 24px; }
           .upload-media { position: static; top: auto; }

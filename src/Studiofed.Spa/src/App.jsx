@@ -1,6 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { BrandingProvider } from './contexts/BrandingContext';
+import { ToastProvider } from './contexts/ToastContext';
 import { IconSprite } from './components/IconSprite';
 import { AppShell } from './components/AppShell';
 import { HomePage } from './pages/HomePage';
@@ -54,14 +55,16 @@ export function App() {
       <AuthProvider>
         <BrandingProvider>
           <IconSprite />
-          <Routes>
-            <Route path="/auth" element={<AuthPage />} />
-            <Route path="/oauth/authorize" element={<AuthorizePage />} />
-            <Route path="/invite/:code" element={<AuthPage />} />
-            <Route path="/confirm-email" element={<ConfirmEmailPage />} />
-            <Route path="/join/reply" element={<ApplicationReplyPage />} />
-            <Route path="/*" element={<ShellRoutes />} />
-          </Routes>
+          <ToastProvider>
+            <Routes>
+              <Route path="/auth" element={<AuthPage />} />
+              <Route path="/oauth/authorize" element={<AuthorizePage />} />
+              <Route path="/invite/:code" element={<AuthPage />} />
+              <Route path="/confirm-email" element={<ConfirmEmailPage />} />
+              <Route path="/join/reply" element={<ApplicationReplyPage />} />
+              <Route path="/*" element={<ShellRoutes />} />
+            </Routes>
+          </ToastProvider>
         </BrandingProvider>
       </AuthProvider>
     </BrowserRouter>

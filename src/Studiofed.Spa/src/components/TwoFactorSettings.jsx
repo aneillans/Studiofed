@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
+import { StaleNotice } from './StaleNotice';
 import {
   addPasskey,
   answerStepUp,
@@ -16,7 +17,8 @@ import {
 // Two-factor sign-in: an authenticator app, passkeys, and recovery codes for when both are lost.
 // Turning things off, new recovery codes and adding a passkey ask for the password again and, with two-factor on, a
 // code or passkey too, so a session left signed in somewhere can't change how the account signs in.
-export function TwoFactorSettings() {
+// onCodesShown is told whether new recovery codes are on screen, for a page that would otherwise close this one.
+export function TwoFactorSettings({ onCodesShown }) {
   const { token, refreshUser } = useAuth();
   const [status, setStatus] = useState(null);
   const [error, setError] = useState('');
@@ -26,6 +28,20 @@ export function TwoFactorSettings() {
   const [code, setCode] = useState('');
   // Recovery codes just made, shown once.
   const [codes, setCodes] = useState(null);
+  useEffect(() => {
+    if (!codes || !onCodesShown) return undefined;
+    onCodesShown(true);
+    return () => onCodesShown(false);
+  }, [codes, onCodesShown]);
+
+  // The browser asks before a reload or leaving the site, which would lose them.
+  useEffect(() => {
+    if (!codes) return undefined;
+    const ask = event => event.preventDefault();
+    window.addEventListener('beforeunload', ask);
+    return () => window.removeEventListener('beforeunload', ask);
+  }, [codes]);
+
   const [passkeyName, setPasskeyName] = useState('');
   // An action waiting for confirmation: { kind: 'disable-totp' | 'recovery-codes' | 'remove-passkey' | 'add-passkey',
   // id?, name?, label, prompt }, where prompt is the step-up challenge (its methods are empty with two-factor off).
@@ -33,31 +49,40 @@ export function TwoFactorSettings() {
   const [password, setPassword] = useState('');
   const [stepCode, setStepCode] = useState('');
 
+  // A change was saved, but the details here are from before it.
+  const [stale, setStale] = useState(false);
+
   const load = useCallback(async () => {
-    try {
-      setStatus(await getTwoFactor(token));
-    } catch (err) {
-      setError(err.message);
-    }
+    setStatus(await getTwoFactor(token));
+    setStale(false);
   }, [token]);
 
   useEffect(() => {
-    load();
+    load().catch(err => setError(err.message));
   }, [load]);
 
-  async function run(action) {
+  // Runs one step. Those that only open a form or show a code pass changes: false, as there is nothing to load again.
+  async function run(action, { changes = true } = {}) {
     setBusy(true);
     setError('');
     try {
       await action();
-      await load();
-      // The signed-in user carries whether two-factor is on (and whether an admin still needs it).
-      await refreshUser();
+      if (changes) {
+        await load().catch(() => setStale(true));
+        // The signed-in user carries whether two-factor is on (and whether an admin still needs it).
+        await refreshUser();
+      }
     } catch (err) {
       if (err.name !== 'NotAllowedError') setError(err.message);
     } finally {
       setBusy(false);
     }
+  }
+
+  async function refresh() {
+    setBusy(true);
+    await load().catch(() => {});
+    setBusy(false);
   }
 
   const startApp = () => run(async () => {
@@ -66,7 +91,7 @@ export function TwoFactorSettings() {
     const { default: QRCode } = await import('qrcode');
     setSetup({ secret, uri, qr: await QRCode.toDataURL(uri, { margin: 1, width: 200 }) });
     setCode('');
-  });
+  }, { changes: false });
 
   const confirmApp = e => {
     e.preventDefault();
@@ -82,7 +107,7 @@ export function TwoFactorSettings() {
     setPassword('');
     setStepCode('');
     setConfirming({ ...action, prompt: await beginStepUp(token) });
-  });
+  }, { changes: false });
 
   const closeConfirmation = () => {
     setConfirming(null);
@@ -133,6 +158,7 @@ export function TwoFactorSettings() {
       {status.required && (
         <div className="auth-error">Admin accounts must use two-factor sign-in. Set up an authenticator app or a passkey to carry on.</div>
       )}
+      {stale && <StaleNotice busy={busy} onRefresh={refresh} />}
       {error && <div className="auth-error">{error}</div>}
       <p className="muted" style={{ margin: 0 }}>
         {status.enabled
@@ -144,7 +170,7 @@ export function TwoFactorSettings() {
         <div className="auth-message stack stack--md">
           <span>Save these recovery codes somewhere safe. Each signs in once if you lose your app and passkeys. They won’t be shown again.</span>
           <pre style={{ margin: 0, fontSize: '14px', columns: 2 }}>{codes.join('\n')}</pre>
-          <button className="btn" type="button" onClick={() => setCodes(null)}>I’ve saved them</button>
+          <button className="btn" type="button" disabled={busy} onClick={() => setCodes(null)}>I’ve saved them</button>
         </div>
       )}
 

@@ -8,9 +8,10 @@ import { SiteCredits } from '../components/SiteCredits';
 import { SecondFactorForm } from '../components/SecondFactorForm';
 import { passkeySignIn, passkeysSupported } from '../api/twoFactor';
 import { BrandMark } from '../components/BrandMark';
+import { AccountLoading, SessionNotice } from '../components/SessionNotice';
 
 export function AuthPage() {
-  const { user, login, startSession, forgotPassword, resetPassword } = useAuth();
+  const { user, sessionPending, authFailed, login, startSession, forgotPassword, resetPassword } = useAuth();
   // /invite/:code opens the sign-up form with the invite filled in.
   const { code: inviteCode = '' } = useParams();
   const navigate = useNavigate();
@@ -66,7 +67,7 @@ export function AuthPage() {
                <p style={{ margin: 0, fontSize: '18px', fontWeight: 600 }}>@{user.username}</p>
              </div>
            </div>
-           <Link className="btn btn--primary" to="/feed" style={{ width: '100%', justifyContent: 'center' }}>
+           <Link className="btn btn--primary" to="/feed" replace style={{ width: '100%', justifyContent: 'center' }}>
              Open your feed
            </Link>
          </div>
@@ -74,12 +75,26 @@ export function AuthPage() {
      );
    }
 
+  // A saved session may still turn out to be good, which would replace a form someone had begun to fill in.
+  if (sessionPending && activeTab !== 'Reset password') {
+    return (
+      <div className="auth-wrap">
+        <div className="auth-card">
+          <div className="auth-card__brand">
+            <BrandMark wordClassName="auth-card__brand-word" />
+          </div>
+          {authFailed ? <SessionNotice /> : <AccountLoading />}
+        </div>
+      </div>
+    );
+  }
+
   async function handleLogin(e) {
     e.preventDefault();
     setError(''); setErrorCode(''); setMessage(''); setSubmitting(true);
     try {
       await login(loginForm.usernameOrEmail, loginForm.password);
-      navigate(next || '/feed');
+      navigate(next || '/feed', { replace: true });
     } catch (err) {
       if (err.secondFactor) {
         setSecondFactor(err.secondFactor);
@@ -94,7 +109,7 @@ export function AuthPage() {
 
   function signedIn(token, signedInUser) {
     startSession(token, signedInUser);
-    navigate(next || '/feed');
+    navigate(next || '/feed', { replace: true });
   }
 
   async function handlePasskey() {

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth, getAuthBase } from '../contexts/AuthContext';
+import { AccountLoading } from '../components/SessionNotice';
 import { GalleryWall } from '../components/GalleryWall';
 import { ProfileHeader } from '../components/ProfileHeader';
 import { FollowingPanel } from '../components/FollowingPanel';
@@ -20,14 +21,35 @@ import { EmojiButton } from '../components/EmojiButton';
 import { EmojiText } from '../components/EmojiText';
 import { LoadMore } from '../components/LoadMore';
 import { usePagedPosts } from '../hooks/usePagedPosts';
+import { useReloadOnRecovery } from '../hooks/useReloadOnRecovery';
 import { DEFAULT_LICENSE } from '../config/licenses';
 import '../styles/profile-page.css';
 
 const TABS = ['Gallery', 'Albums', 'Settings', 'Followers', 'Following'];
 const TAB_PARAMS = { albums: 'Albums', settings: 'Settings', followers: 'Followers', following: 'Following' };
 
+// The settings form's fields, from the profile the API sends.
+function settingsFrom(data) {
+  return {
+    displayName: data.displayName || '',
+    summary: data.summary || '',
+    email: data.email || '',
+    manuallyApprovesFollowers: Boolean(data.manuallyApprovesFollowers),
+    showSensitiveMedia: Boolean(data.showSensitiveMedia),
+    expandContentWarnings: Boolean(data.expandContentWarnings),
+    autoPlayAnimations: Boolean(data.autoPlayAnimations),
+    markSensitiveByDefault: Boolean(data.markSensitiveByDefault),
+    defaultLicense: data.defaultLicense || DEFAULT_LICENSE,
+    watermarkLicense: data.watermarkLicense !== false,
+    watermarkHandle: Boolean(data.watermarkHandle),
+    watermarkPosition: data.watermarkPosition || 'bottom-right',
+    watermarkStyle: data.watermarkStyle || 'strip',
+    watermarkSize: data.watermarkSize || 'medium',
+  };
+}
+
 export function ProfilePage() {
-  const { user, token, logout, updateProfile, updateProfileImage, updateProfileHeader } = useAuth();
+  const { user, token, sessionPending, logout, updateProfile, updateProfileImage, updateProfileHeader } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const authBase = useMemo(() => getAuthBase(), []);
@@ -60,34 +82,23 @@ export function ProfilePage() {
     return () => { mounted = false; };
   }, [user, authBase, token, profileVersion]);
 
+  // Once per account, not each time its details change, which would replace edits that haven't been saved.
+  const userId = user?.id;
+  const [settingsFailed, setSettingsFailed] = useState(false);
+  const recovered = useReloadOnRecovery(settingsFailed);
   useEffect(() => {
-    if (!user) return undefined;
+    if (!userId) return undefined;
     let mounted = true;
     fetch(`${authBase}/profile`, { headers: { Authorization: `Bearer ${token}` } })
-      .then(response => (response.ok ? response.json() : null))
+      .then(response => (response.ok ? response.json() : Promise.reject(new Error(`API returned ${response.status}`))))
       .then(data => {
-        if (mounted && data) {
-          setSettings({
-            displayName: data.displayName || '',
-            summary: data.summary || '',
-            email: data.email || '',
-            manuallyApprovesFollowers: Boolean(data.manuallyApprovesFollowers),
-            showSensitiveMedia: Boolean(data.showSensitiveMedia),
-            expandContentWarnings: Boolean(data.expandContentWarnings),
-            autoPlayAnimations: Boolean(data.autoPlayAnimations),
-            markSensitiveByDefault: Boolean(data.markSensitiveByDefault),
-            defaultLicense: data.defaultLicense || DEFAULT_LICENSE,
-            watermarkLicense: data.watermarkLicense !== false,
-            watermarkHandle: Boolean(data.watermarkHandle),
-            watermarkPosition: data.watermarkPosition || 'bottom-right',
-            watermarkStyle: data.watermarkStyle || 'strip',
-            watermarkSize: data.watermarkSize || 'medium',
-          });
-        }
+        if (!mounted) return;
+        setSettings(settingsFrom(data));
+        setSettingsFailed(false);
       })
-      .catch(() => {});
+      .catch(() => { if (mounted) setSettingsFailed(true); });
     return () => { mounted = false; };
-  }, [user, authBase, token]);
+  }, [userId, authBase, token, recovered]);
 
   // Loaded up front so the tab can say how many requests are waiting.
   useEffect(() => {
@@ -134,7 +145,9 @@ export function ProfilePage() {
 
     const wasManual = publicProfile?.manuallyApprovesFollowers;
     try {
-      await updateProfile(settings);
+      const saved = settingsFrom(await updateProfile(settings));
+      // Shows each field as the server kept it (trimmed, say), except any changed again while saving.
+      setSettings(current => Object.fromEntries(Object.entries(current).map(([field, value]) => [field, value === settings[field] ? saved[field] : value])));
       setProfileVersion(v => v + 1);
       const approvedWaiting = wasManual && !settings.manuallyApprovesFollowers && pendingCount > 0;
       if (approvedWaiting) {
@@ -260,12 +273,14 @@ export function ProfilePage() {
         <div className="topbar">
           <span className="topbar__title">Profile</span>
         </div>
-        <div className="profile-login-empty">
-          <p className="profile-login-empty__text">
-            Sign in to view your profile and gallery.
-          </p>
-          <Link className="btn btn--primary" to="/auth">Sign in</Link>
-        </div>
+        {sessionPending ? <AccountLoading /> : (
+          <div className="profile-login-empty">
+            <p className="profile-login-empty__text">
+              Sign in to view your profile and gallery.
+            </p>
+            <Link className="btn btn--primary" to="/auth">Sign in</Link>
+          </div>
+        )}
       </main>
     );
   }
