@@ -30,6 +30,7 @@ public sealed class AccountMoves(
     IRemoteActors remoteActors,
     IRelayService relays,
     PublicUrls urls,
+    IClusterLock clusterLock,
     IOptions<AccountOptions> options,
     ILogger<AccountMoves> logger)
 {
@@ -193,34 +194,35 @@ public sealed class AccountMoves(
 
     /// <summary>
     /// A <c>Move</c> from another server, already checked as signed by its actor. People here who follow the actor
-    /// follow its target instead, if the target (fetched afresh) lists the actor as an alias.
+    /// follow its target instead, if the target (fetched afresh) lists the actor as an alias. False when
+    /// it isn't done and should be sent again.
     /// </summary>
-    public async Task HandleAsync(HttpRequest request, JsonElement activity, CancellationToken cancellationToken = default)
+    public async Task<bool> HandleAsync(HttpRequest request, JsonElement activity, CancellationToken cancellationToken = default)
     {
         if (InboundChecks.Text(activity, "type") != "Move")
         {
-            return;
+            return true;
         }
 
         var origin = InboxTrust.ActorOf(activity);
         var targetUri = InboundChecks.IdOf(activity, "target");
         if (origin is null || targetUri is null || InboundChecks.IdOf(activity, "object") != origin || origin == targetUri)
         {
-            return;
+            return true;
         }
 
         var actor = await db.RemoteActors.FirstOrDefaultAsync(x => x.Uri == origin, cancellationToken);
         var cooldown = TimeSpan.FromDays(Math.Max(0, options.Value.IncomingMoveCooldownDays));
-        if (actor is null || (actor.MoveHandledUtc is { } handled && DateTimeOffset.UtcNow - handled < cooldown))
+        if (actor is null || HandledLately())
         {
-            return;
+            return true;
         }
 
         var target = await FreshTargetAsync(request, targetUri, cancellationToken);
         if (target?.Remote?.Id == actor.Id)
         {
             // Its server gave the same account a new id, and what's kept about it already has it.
-            return;
+            return true;
         }
 
         var aliases = target?.Local?.AlsoKnownAs ?? target?.Remote?.AlsoKnownAs;
@@ -228,26 +230,81 @@ public sealed class AccountMoves(
             || (target.Remote is { } remote && await InboundChecks.IsBlockedAsync(db, remote.Uri, cancellationToken)))
         {
             logger.LogInformation("Ignored a Move from {Origin} to {Target}: the target doesn't list it as an alias", origin, targetUri);
-            return;
+            return true;
         }
 
-        actor.MovedToUri = target.Local is { } local ? ActorUrl(request, local) : target.Remote!.Uri;
-        actor.MoveHandledUtc = DateTimeOffset.UtcNow;
+        // One at a time for each account. Another that arrives meanwhile is to be sent again: if this one leaves anyone
+        // behind, its own sender may have stopped listening.
+        await using var held = await clusterLock.TryAcquireAsync($"move:{origin}", cancellationToken);
+        if (held is null)
+        {
+            return false;
+        }
+
+        // As it is now: one may have finished since, or the account's row been replaced.
+        db.ChangeTracker.Clear();
+        actor = await db.RemoteActors.FirstOrDefaultAsync(x => x.Uri == origin, cancellationToken);
+        if (actor is null || HandledLately() || target.Remote?.Id == actor.Id)
+        {
+            return true;
+        }
+
+        var movedTo = actor.MovedToUri = target.Local is { } local ? ActorUrl(request, local) : target.Remote!.Uri;
         await db.SaveChangesAsync(cancellationToken);
 
-        var followerIds = await db.RemoteFollows.Where(x => x.RemoteActorId == actor.Id).Select(x => x.LocalUserId).ToListAsync(cancellationToken);
+        var followerIds = await Following().Select(x => x.LocalUserId).ToListAsync(cancellationToken);
         var moved = 0;
-        foreach (var follower in await db.LocalUsers.Where(x => followerIds.Contains(x.Id)).ToListAsync(cancellationToken))
+        List<Exception> failures = [];
+        foreach (var followerId in followerIds)
         {
-            if (await RefollowAsync(request, follower, target, cancellationToken))
+            // Each on their own: what one left unsaved isn't the next one's to save.
+            db.ChangeTracker.Clear();
+            try
             {
-                moved++;
-            }
+                if (await db.LocalUsers.FirstOrDefaultAsync(x => x.Id == followerId, cancellationToken) is not { } follower)
+                {
+                    continue;
+                }
 
-            await follows.UnfollowAsync(request, follower, new FollowTarget(null, actor), cancellationToken);
+                if (await RefollowAsync(request, follower, target, cancellationToken))
+                {
+                    moved++;
+                }
+
+                await follows.UnfollowAsync(request, follower, new FollowTarget(null, actor), cancellationToken);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                failures.Add(ex);
+            }
         }
 
-        logger.LogInformation("{Origin} moved to {Target}; {Count} people here now follow the new account", origin, actor.MovedToUri, moved);
+        db.ChangeTracker.Clear();
+        if (failures.Count > 0)
+        {
+            // Not handled yet: the sender is told, and when it sends the Move again, those left behind are moved.
+            throw new AggregateException($"{failures.Count} people here couldn't be moved from {origin} to {movedTo}", failures);
+        }
+
+        // Followers can join it while this runs, when its rows under two ids become one.
+        if (await Following().AnyAsync(x => x.LocalUser != null, cancellationToken))
+        {
+            return false;
+        }
+
+        if (await db.RemoteActors.FirstOrDefaultAsync(x => x.Uri == origin, cancellationToken) is { } handledActor)
+        {
+            handledActor.MoveHandledUtc = DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
+        logger.LogInformation("{Origin} moved to {Target}; {Count} people here now follow the new account", origin, movedTo, moved);
+
+        return true;
+
+        bool HandledLately() => actor?.MoveHandledUtc is { } handled && DateTimeOffset.UtcNow - handled < cooldown;
+
+        IQueryable<RemoteFollow> Following() => db.RemoteFollows.Where(x => x.RemoteActor!.Uri == origin);
     }
 
     // People here who follow a local account that moved: they follow the new account, and stop following this one.

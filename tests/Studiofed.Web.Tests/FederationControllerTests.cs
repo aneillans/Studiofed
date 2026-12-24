@@ -111,31 +111,6 @@ public sealed class FederationControllerTests
         Assert.Contains("b.example/users/two", payload);
     }
 
-    [Fact]
-    public async Task SharedInbox_FlagRoutesToDefaultAdminUser()
-    {
-        var inbox = new FakeFederationInboxService();
-        var controller = BuildController(
-            federationOptions: new FederationOptions { DefaultAdminUsername = "admin" },
-            federationInboxService: inbox);
-
-        controller.ControllerContext.HttpContext.Request.Body = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("""
-        {
-          "type":"Flag",
-          "actor":"https://remote.example/users/mod",
-          "object":"https://remote.example/posts/123",
-          "content":"spam"
-        }
-        """));
-        controller.HttpContext.SignedBy("https://remote.example/users/mod");
-
-        var result = await controller.SharedInbox(CancellationToken.None);
-
-        Assert.IsType<AcceptedResult>(result);
-        var call = Assert.Single(inbox.Calls);
-        Assert.Equal("admin", call.username);
-    }
-
     [Theory]
     [InlineData("bad.example", true)]
     [InlineData("sub.bad.example", true)]

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { getAuthBase, resolveMediaUrl, useAuth } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
 import { fetchPolicyPage, POLICY_PAGES } from '../api/policies';
@@ -114,6 +115,28 @@ function Table({ columns, rows, empty, renderRow }) {
         <tbody>{rows.map(renderRow)}</tbody>
       </table>
     </div>
+  );
+}
+
+// Who was reported, and links to the photos and comments the report names.
+function ReportTarget({ report }) {
+  return (
+    <>
+      {report.targetActorId && <div>{report.targetActorId}</div>}
+      {(report.posts ?? []).map((p, i) => (
+        <div key={p.id}>
+          {p.found ? <Link to={`/photo/${p.id}`}>Photo {i + 1}</Link> : `Photo ${i + 1} (no longer available)`}
+        </div>
+      ))}
+      {(report.comments ?? []).map((c, i) => (
+        <div key={c.id}>
+          {c.found
+            ? <Link to={c.postId ? `/photo/${c.postId}` : `/remote/${c.remotePostId}`}>Comment {i + 1}</Link>
+            : `Comment ${i + 1} (no longer available)`}
+          {c.content && `: “${c.content.length > 200 ? `${c.content.slice(0, 200)}…` : c.content}”`}
+        </div>
+      ))}
+    </>
   );
 }
 
@@ -701,8 +724,8 @@ function Moderation() {
           empty="No open reports."
           renderRow={r => (
             <tr key={r.id}>
-              <td>@{r.reporterUsername}</td>
-              <td className="admin-wrap">{r.targetActorId || r.targetPostId || ''}</td>
+              <td className="admin-wrap">{r.reporterUsername.startsWith('remote:') ? r.reporterUsername.slice('remote:'.length) : `@${r.reporterUsername}`}</td>
+              <td className="admin-wrap"><ReportTarget report={r} /></td>
               <td>{r.reason}</td>
               <td>{formatDate(r.createdUtc)}</td>
               <td className="admin-actions">

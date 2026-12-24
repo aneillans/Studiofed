@@ -56,12 +56,47 @@ public sealed class EmailNotificationServiceTests
             NullLogger<EmailNotificationService>.Instance);
 
         await service.QueueRemoteModerationReportAsync(
-            new ModerationReport { Reason = "spam" },
             "https://remote.example/users/mod",
-            "https://remote.example/posts/123");
+            [
+                new ReportNotice(new ModerationReport { Reason = "spam", TargetActorId = "https://studiofed.example/users/alice" }, ["Photo: https://studiofed.example/photo/1"]),
+                new ReportNotice(new ModerationReport { Reason = "spam", TargetActorId = "https://studiofed.example/users/bob" }, [])
+            ]);
 
         Assert.Equal(2, queue.Messages.Count);
+        Assert.All(queue.Messages, msg => Assert.Contains("Photo: https://studiofed.example/photo/1", msg.BodyText));
+        Assert.All(queue.Messages, msg => Assert.Contains("Target: https://studiofed.example/users/bob", msg.BodyText));
         Assert.All(queue.Messages, msg => Assert.Contains("remote moderation report", msg.Subject, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task ANoticeToEveryone_LeavesRoomForOtherMail()
+    {
+        var queue = new ChannelEmailQueue();
+        var service = new EmailNotificationService(
+            queue,
+            new FakeAdminRecipientResolver([]),
+            Microsoft.Extensions.Options.Options.Create(new EmailOptions()),
+            NullLogger<EmailNotificationService>.Instance);
+        var queued = 0;
+        while (queued < ChannelEmailQueue.Capacity && await service.QueuePolicyChangeAsync("a@example.com", "a", "Terms", null, null, "https://studiofed.example/terms"))
+        {
+            queued++;
+        }
+
+        Assert.Equal(ChannelEmailQueue.BulkCapacity, queued);
+        Assert.True(queue.TryQueue(new EmailMessage("b@example.com", "Password reset", "Hello")));
+    }
+
+    [Fact]
+    public void AFullQueue_SaysSo()
+    {
+        var queue = new ChannelEmailQueue();
+        for (var i = 0; i < ChannelEmailQueue.Capacity; i++)
+        {
+            Assert.True(queue.TryQueue(new EmailMessage("a@example.com", "Hi", "Hello")));
+        }
+
+        Assert.False(queue.TryQueue(new EmailMessage("a@example.com", "Hi", "Hello")));
     }
 
     [Fact]
@@ -79,7 +114,7 @@ public sealed class EmailNotificationServiceTests
             branding: branding);
 
         await service.QueuePasswordResetAsync(new LocalUser { Username = "alice", Email = "alice@example.com" }, "token-1", DateTimeOffset.UtcNow);
-        await service.QueueRemoteModerationReportAsync(new ModerationReport { Id = Guid.NewGuid(), Reason = "spam" }, "https://remote.example/users/bob", null);
+        await service.QueueRemoteModerationReportAsync("https://remote.example/users/bob", [new ReportNotice(new ModerationReport { Id = Guid.NewGuid(), Reason = "spam" }, [])]);
 
         Assert.Equal(["Fox Photos password reset", "Fox Photos remote moderation report received"], queue.Messages.Select(x => x.Subject));
         Assert.Contains("your Fox Photos account", queue.Messages[0].BodyText);
@@ -91,7 +126,7 @@ public sealed class EmailNotificationServiceTests
     {
         public List<EmailMessage> Messages { get; } = [];
 
-        public bool TryQueue(EmailMessage message)
+        public bool TryQueue(EmailMessage message, bool bulk = false)
         {
             Messages.Add(message);
             return true;

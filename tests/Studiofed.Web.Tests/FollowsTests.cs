@@ -1000,8 +1000,6 @@ public sealed class FollowsTests
             new PostgresFollowRequestRepository(db),
             new PostgresBlockedDomainRepository(db),
             new PostgresBlockedUserRepository(db),
-            new PostgresModerationRepository(db),
-            new NoEmail(),
             new PostgresActivityRepository(db),
             new ActivityPubService(options),
             accessor,

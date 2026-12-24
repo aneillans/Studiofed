@@ -68,25 +68,6 @@ public sealed class FederationInboxServiceTests
     }
 
     [Fact]
-    public async Task ProcessInboundAsync_FlagFromAServerWithRejectReports_IsIgnored()
-    {
-        var service = BuildService(blocked: false, domainRule: new BlockedDomain { Domain = "remote.example", Severity = DomainBlockSeverity.Noop, RejectReports = true });
-
-        await service.Instance.ProcessInboundAsync("alice", """
-        {
-          "id":"https://remote.example/activities/flag-1",
-          "type":"Flag",
-          "actor":"https://remote.example/users/mod",
-          "object":"https://remote.example/posts/123",
-          "content":"spam"
-        }
-        """);
-
-        Assert.Empty(service.ModerationRepository.Items);
-        Assert.Empty(service.EmailNotificationService.RemoteReportCalls);
-    }
-
-    [Fact]
     public async Task ProcessInboundAsync_FollowStoresPendingRequest()
     {
         var service = BuildService(blocked: false, autoApproveForUser: false);
@@ -193,28 +174,6 @@ public sealed class FederationInboxServiceTests
         Assert.Equal("Accept", service.ActivityRepository.Outbound[0].Type);
     }
 
-    [Fact]
-    public async Task ProcessInboundAsync_Flag_CreatesModerationReportAndQueuesAdminEmail()
-    {
-        var service = BuildService(blocked: false, autoApproveForUser: false);
-
-        await service.Instance.ProcessInboundAsync("alice", """
-        {
-          "id":"https://remote.example/activities/flag-1",
-          "type":"Flag",
-          "actor":"https://remote.example/users/mod",
-          "object":"https://remote.example/posts/123",
-          "content":"copyright violation"
-        }
-        """);
-
-        Assert.Single(service.ModerationRepository.Items);
-        Assert.Equal("copyright violation", service.ModerationRepository.Items[0].Reason);
-        Assert.Single(service.EmailNotificationService.RemoteReportCalls);
-        Assert.Equal("https://remote.example/users/mod", service.EmailNotificationService.RemoteReportCalls[0].remoteActorId);
-        Assert.Equal("https://remote.example/posts/123", service.EmailNotificationService.RemoteReportCalls[0].remoteTargetId);
-    }
-
     private static TestContext BuildService(bool blocked, bool autoApproveForUser = false, string? blockedUser = null, BlockedDomain? domainRule = null)
     {
         var userRepository = new FakeUserRepository(autoApproveForUser);
@@ -222,8 +181,6 @@ public sealed class FederationInboxServiceTests
         var followRepository = new FakeFollowRequestRepository();
         var blockedRepository = new FakeBlockedDomainRepository(domainRule ?? (blocked ? new BlockedDomain { Domain = "remote.example" } : null));
         var blockedUserRepository = new FakeBlockedUserRepository(blockedUser);
-        var moderationRepository = new FakeModerationRepository();
-        var emailNotificationService = new FakeEmailNotificationService();
         var contextAccessor = new HttpContextAccessor { HttpContext = new DefaultHttpContext() };
         contextAccessor.HttpContext.Request.Scheme = "https";
         contextAccessor.HttpContext.Request.Host = new HostString("studiofed.example");
@@ -233,8 +190,6 @@ public sealed class FederationInboxServiceTests
             followRepository,
             blockedRepository,
             blockedUserRepository,
-            moderationRepository,
-            emailNotificationService,
             activityRepository,
             new ActivityPubService(),
             contextAccessor,
@@ -242,15 +197,13 @@ public sealed class FederationInboxServiceTests
             new NoFollows(),
             new StubRemoteActors());
 
-        return new TestContext(service, activityRepository, followRepository, moderationRepository, emailNotificationService);
+        return new TestContext(service, activityRepository, followRepository);
     }
 
     private sealed record TestContext(
         FederationInboxService Instance,
         FakeActivityRepository ActivityRepository,
-        FakeFollowRequestRepository FollowRequestRepository,
-        FakeModerationRepository ModerationRepository,
-        FakeEmailNotificationService EmailNotificationService);
+        FakeFollowRequestRepository FollowRequestRepository);
 
     private sealed class FakeUserRepository : IUserRepository
     {
@@ -413,46 +366,6 @@ public sealed class FederationInboxServiceTests
 
         public Task<IReadOnlyList<BlockedUser>> ListAsync(int limit, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<BlockedUser>>(new List<BlockedUser>());
-    }
-
-    private sealed class FakeModerationRepository : IModerationRepository
-    {
-        public List<ModerationReport> Items { get; } = [];
-
-        public Task<ModerationReport> AddReportAsync(ModerationReport report, CancellationToken cancellationToken = default)
-        {
-            Items.Add(report);
-            return Task.FromResult(report);
-        }
-
-        public Task<IReadOnlyList<ModerationReport>> ListReportsAsync(string? status, int limit, CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<ModerationReport>>(Items);
-
-        public Task<ModerationReport?> ResolveReportAsync(Guid id, CancellationToken cancellationToken = default)
-            => Task.FromResult<ModerationReport?>(Items.FirstOrDefault(x => x.Id == id));
-    }
-
-    private sealed class FakeEmailNotificationService : IEmailNotificationService
-    {
-        public Task QueueEmailConfirmationAsync(string email, string username, string confirmLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task QueueEmailChangeAsync(string newEmail, string username, string confirmLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task QueueEmailChangeNoticeAsync(string currentEmail, string username, string newEmail, CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task QueueSignUpForReviewAsync(SignUp signUp, bool answered, string reviewLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task QueueSignUpApprovedAsync(string email, string username, string signInLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task QueueSignUpRejectedAsync(string email, string username, string? message, CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task QueueSignUpQuestionAsync(string email, string username, string message, string replyLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task<bool> QueuePolicyChangeAsync(string email, string username, string title, DateOnly? effectiveDate, string? changelog, string pageLink, CancellationToken cancellationToken = default) => Task.FromResult(true);
-
-        public List<(ModerationReport report, string remoteActorId, string? remoteTargetId)> RemoteReportCalls { get; } = [];
-
-        public Task QueuePasswordResetAsync(LocalUser user, string resetToken, DateTimeOffset expiresUtc, CancellationToken cancellationToken = default)
-            => Task.CompletedTask;
-
-        public Task QueueRemoteModerationReportAsync(ModerationReport report, string remoteActorId, string? remoteTargetId, CancellationToken cancellationToken = default)
-        {
-            RemoteReportCalls.Add((report, remoteActorId, remoteTargetId));
-            return Task.CompletedTask;
-        }
     }
 }
 

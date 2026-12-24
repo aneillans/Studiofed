@@ -10,8 +10,6 @@ public sealed class FederationInboxService(
     IFollowRequestRepository followRequestRepository,
     IBlockedDomainRepository blockedDomainRepository,
     IBlockedUserRepository blockedUserRepository,
-    IModerationRepository moderationRepository,
-    IEmailNotificationService emailNotificationService,
     IActivityRepository activityRepository,
     IActivityPubService activityPubService,
     IHttpContextAccessor httpContextAccessor,
@@ -96,29 +94,6 @@ public sealed class FederationInboxService(
             }
 
             await activityRepository.SaveAsync(cancellationToken);
-            return;
-        }
-
-        if (string.Equals(type, "Flag", StringComparison.OrdinalIgnoreCase))
-        {
-            // One report for each Flag.
-            if (recorded || domainBlock?.RejectReports == true)
-            {
-                await activityRepository.SaveAsync(cancellationToken);
-                return;
-            }
-
-            var remoteTargetId = TryGetTargetId(root);
-            var reason = TryGetFlagReason(root);
-            var report = await moderationRepository.AddReportAsync(new ModerationReport
-            {
-                ReporterUsername = string.IsNullOrWhiteSpace(actor) ? "remote:unknown" : $"remote:{actor}",
-                TargetActorId = remoteTargetId,
-                TargetPostId = TryGetLocalPostId(remoteTargetId, httpContextAccessor.HttpContext?.Request),
-                Reason = reason
-            }, cancellationToken);
-
-            await emailNotificationService.QueueRemoteModerationReportAsync(report, actor, remoteTargetId, cancellationToken);
             return;
         }
 
@@ -208,85 +183,4 @@ public sealed class FederationInboxService(
 
         return false;
     }
-
-    private static string TryGetFlagReason(JsonElement root)
-    {
-        if (root.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String)
-        {
-            var text = content.GetString();
-            if (!string.IsNullOrWhiteSpace(text))
-            {
-                return text.Trim();
-            }
-        }
-
-        if (root.TryGetProperty("summary", out var summary) && summary.ValueKind == JsonValueKind.String)
-        {
-            var text = summary.GetString();
-            if (!string.IsNullOrWhiteSpace(text))
-            {
-                return text.Trim();
-            }
-        }
-
-        return "Remote moderation report received via ActivityPub Flag.";
-    }
-
-    private static string? TryGetTargetId(JsonElement root)
-    {
-        if (!root.TryGetProperty("object", out var objectElement))
-        {
-            return null;
-        }
-
-        if (objectElement.ValueKind == JsonValueKind.String)
-        {
-            return objectElement.GetString();
-        }
-
-        if (objectElement.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var item in objectElement.EnumerateArray())
-            {
-                if (item.ValueKind == JsonValueKind.String)
-                {
-                    var id = item.GetString();
-                    if (!string.IsNullOrWhiteSpace(id))
-                    {
-                        return id;
-                    }
-                }
-            }
-        }
-
-        if (objectElement.ValueKind == JsonValueKind.Object
-            && objectElement.TryGetProperty("id", out var idElement)
-            && idElement.ValueKind == JsonValueKind.String)
-        {
-            return idElement.GetString();
-        }
-
-        return null;
-    }
-
-    private Guid? TryGetLocalPostId(string? targetId, HttpRequest? request)
-    {
-        if (string.IsNullOrWhiteSpace(targetId)
-            || !Uri.TryCreate(targetId, UriKind.Absolute, out var uri)
-            || !urls.IsLocalHost(uri.Host, request))
-        {
-            return null;
-        }
-
-        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (segments.Length == 2
-            && string.Equals(segments[0], "posts", StringComparison.OrdinalIgnoreCase)
-            && Guid.TryParse(segments[1], out var postId))
-        {
-            return postId;
-        }
-
-        return null;
-    }
 }
-

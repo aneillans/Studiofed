@@ -37,7 +37,7 @@ public sealed class EmailNotificationService(
         }
     }
 
-    public async Task QueueRemoteModerationReportAsync(ModerationReport report, string remoteActorId, string? remoteTargetId, CancellationToken cancellationToken = default)
+    public async Task QueueRemoteModerationReportAsync(string remoteActorId, IReadOnlyList<ReportNotice> reports, CancellationToken cancellationToken = default)
     {
         if (!emailOptions.Value.NotifyAdminsOnRemoteReport)
         {
@@ -47,19 +47,19 @@ public sealed class EmailNotificationService(
         var recipients = await adminRecipientResolver.GetAdminRecipientsAsync(cancellationToken);
         if (recipients.Count == 0)
         {
-            logger.LogDebug("Remote report {ReportId} received but no admin recipients are configured.", report.Id);
+            logger.LogDebug("Remote report {ReportId} received but no admin recipients are configured.", reports[0].Report.Id);
             return;
         }
 
         var siteName = await SiteNameAsync(cancellationToken);
-        var body = BuildRemoteReportBody(siteName, report, remoteActorId, remoteTargetId);
+        var body = BuildRemoteReportBody(siteName, remoteActorId, reports);
         var subject = $"{siteName} remote moderation report received";
         foreach (var recipient in recipients)
         {
             var queued = emailQueue.TryQueue(new EmailMessage(recipient, subject, body));
             if (!queued)
             {
-                logger.LogWarning("Email queue is full, dropping remote report alert for report {ReportId} to {Recipient}.", report.Id, recipient);
+                logger.LogWarning("Email queue is full, dropping remote report alert for report {ReportId} to {Recipient}.", reports[0].Report.Id, recipient);
             }
         }
     }
@@ -182,7 +182,7 @@ public sealed class EmailNotificationService(
 
         body.AppendLine();
         body.AppendLine($"Read it here: {pageLink}");
-        return Task.FromResult(emailQueue.TryQueue(new EmailMessage(email, $"Updates to our {title}", body.ToString())));
+        return Task.FromResult(emailQueue.TryQueue(new EmailMessage(email, $"Updates to our {title}", body.ToString()), bulk: true));
     }
 
     private void Queue(string to, string subject, string body)
@@ -216,25 +216,25 @@ public sealed class EmailNotificationService(
         return sb.ToString();
     }
 
-    private static string BuildRemoteReportBody(string siteName, ModerationReport report, string remoteActorId, string? remoteTargetId)
+    private static string BuildRemoteReportBody(string siteName, string remoteActorId, IReadOnlyList<ReportNotice> reports)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"A remote moderation report was received by your {siteName} instance.");
         sb.AppendLine();
-        sb.AppendLine($"Report ID: {report.Id}");
         sb.AppendLine($"Remote actor: {remoteActorId}");
-        if (!string.IsNullOrWhiteSpace(remoteTargetId))
+        sb.AppendLine($"Reason: {reports[0].Report.Reason}");
+        sb.AppendLine($"Created (UTC): {reports[0].Report.CreatedUtc:O}");
+        foreach (var (report, links) in reports)
         {
-            sb.AppendLine($"Target: {remoteTargetId}");
+            sb.AppendLine();
+            sb.AppendLine($"Report ID: {report.Id}");
+            sb.AppendLine($"Target: {report.TargetActorId}");
+            foreach (var link in links)
+            {
+                sb.AppendLine(link);
+            }
         }
 
-        if (report.TargetPostId is not null)
-        {
-            sb.AppendLine($"Local post ID: {report.TargetPostId}");
-        }
-
-        sb.AppendLine($"Reason: {report.Reason}");
-        sb.AppendLine($"Created (UTC): {report.CreatedUtc:O}");
         return sb.ToString();
     }
 }

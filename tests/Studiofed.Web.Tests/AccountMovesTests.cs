@@ -167,6 +167,150 @@ public sealed class AccountMovesTests
 
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task IncomingMove_ThatFailsForSomeone_MovesTheRest_AndThemWhenItsSentAgain(bool here)
+    {
+        var kit = new Kit();
+        var carol = AddCarol(kit.Db);
+        var people = new[] { "bob", "dan", "eve" }.Select(x => kit.User(x)).ToList();
+        foreach (var person in people)
+        {
+            kit.Db.RemoteFollows.Add(new RemoteFollow { LocalUserId = person.Id, RemoteActorId = carol.Id, FollowActivityId = $"https://studiofed.example/users/{person.Username}#follows/1", State = RemoteFollowState.Accepted });
+        }
+
+        var target = here ? $"{Base}/users/carol" : "https://new.example/users/carol";
+        if (here)
+        {
+            kit.User("carol").AlsoKnownAs = [Carol];
+        }
+
+        kit.Remote.Aliases[target] = [Carol];
+        kit.Remote.Aliases["https://third.example/users/carol"] = [Carol];
+        kit.Db.SaveChanges();
+
+        // Dan's new follow can't be saved.
+        kit.Saves.Refuse = x => x is RemoteFollow follow && follow.LocalUserId == people[1].Id || x is FollowRequest request && request.FollowerUserId == people[1].Id;
+        await Assert.ThrowsAsync<AggregateException>(() => kit.Moves.HandleAsync(Request(), MoveActivity(Carol, target)));
+        Assert.Equal([people[1].Id], kit.Db.RemoteFollows.AsNoTracking().Where(x => x.RemoteActor!.Uri == Carol).Select(x => x.LocalUserId));
+        Assert.Equal(2, Moved());
+
+        kit.Saves.Refuse = null;
+        await kit.Moves.HandleAsync(Request(), MoveActivity(Carol, target));
+        Assert.Empty(kit.Db.RemoteFollows.AsNoTracking().Where(x => x.RemoteActor!.Uri == Carol));
+        Assert.Equal(3, Moved());
+
+        // Handled now, so another one waits for the cooldown.
+        await kit.Moves.HandleAsync(Request(), MoveActivity(Carol, "https://third.example/users/carol"));
+        Assert.Equal(target, kit.Db.RemoteActors.AsNoTracking().Single(x => x.Uri == Carol).MovedToUri);
+
+        int Moved() => here
+            ? kit.Db.FollowRequests.AsNoTracking().Count(x => x.LocalUser!.Username == "carol" && x.Approved)
+            : kit.Db.RemoteFollows.AsNoTracking().Count(x => x.RemoteActor!.Uri == target);
+    }
+
+    [Fact]
+    public async Task IncomingMove_IsToBeSentAgain_WhileAnotherOfTheSameAccountIsHandled()
+    {
+        var kit = new Kit();
+        var bob = kit.User("bob");
+        var carol = AddCarol(kit.Db);
+        kit.Db.RemoteFollows.Add(new RemoteFollow { LocalUserId = bob.Id, RemoteActorId = carol.Id, FollowActivityId = "https://studiofed.example/users/bob#follows/1", State = RemoteFollowState.Accepted });
+        kit.Db.SaveChanges();
+        const string target = "https://new.example/users/carol";
+        kit.Remote.Aliases[target] = [Carol];
+
+        await using (await kit.Lock.AcquireAsync($"move:{Carol}"))
+        {
+            Assert.False(await kit.Moves.HandleAsync(Request(), MoveActivity(Carol, target)));
+
+            // Which its sender is told, whichever inbox it used.
+            foreach (var shared in new[] { true, false })
+            {
+                var controller = Federation(kit.Db, MoveActivity(Carol, target).GetRawText(), moves: kit.Moves);
+                controller.HttpContext.SignedBy(Carol);
+                var result = shared ? await controller.SharedInbox(CancellationToken.None) : await controller.Inbox("bob", CancellationToken.None);
+                Assert.Equal(StatusCodes.Status503ServiceUnavailable, Assert.IsType<StatusCodeResult>(result).StatusCode);
+            }
+        }
+
+        Assert.Null(kit.Db.RemoteActors.AsNoTracking().Single(x => x.Uri == Carol).MovedToUri);
+        Assert.Equal(carol.Id, kit.Db.RemoteFollows.AsNoTracking().Single().RemoteActorId);
+
+        Assert.True(await kit.Moves.HandleAsync(Request(), MoveActivity(Carol, target)));
+        Assert.Equal(target, kit.Db.RemoteActors.AsNoTracking().Single(x => x.Uri == Carol).MovedToUri);
+    }
+
+    [Theory]
+    [InlineData("fetching")]
+    [InlineData("moving")]
+    public async Task IncomingMove_MovesEveryone_WhenTheAccountsRowIsReplacedMeanwhile(string when)
+    {
+        var kit = new Kit();
+        var (bob, dan) = (kit.User("bob"), kit.User("dan"));
+        var carol = AddCarol(kit.Db);
+        // Kept under an older id, with a follower of its own.
+        var older = new RemoteActor { Uri = "https://remote.example/users/carol-old", Username = "carol", Domain = "remote.example", Inbox = $"{Carol}/inbox" };
+        kit.Db.AddRange(older,
+            new RemoteFollow { LocalUserId = bob.Id, RemoteActorId = carol.Id, FollowActivityId = "f1", State = RemoteFollowState.Accepted },
+            new RemoteFollow { LocalUserId = dan.Id, RemoteActorId = older.Id, FollowActivityId = "f2", State = RemoteFollowState.Accepted });
+        kit.Db.SaveChanges();
+        const string target = "https://new.example/users/carol";
+        kit.Remote.Aliases[target] = [Carol];
+
+        // The older row takes the id, and the followers, of the one it replaces.
+        var done = false;
+        void Replace()
+        {
+            if (done)
+            {
+                return;
+            }
+
+            done = true;
+            using var db = new AppDbContext(kit.Options);
+            foreach (var follow in db.RemoteFollows.Where(x => x.RemoteActorId == carol.Id))
+            {
+                follow.RemoteActorId = older.Id;
+            }
+
+            db.SaveChanges();
+            db.RemoteActors.Remove(db.RemoteActors.Single(x => x.Id == carol.Id));
+            db.SaveChanges();
+            db.RemoteActors.Single(x => x.Id == older.Id).Uri = Carol;
+            db.SaveChanges();
+        }
+
+        if (when == "fetching")
+        {
+            kit.Remote.Fetching = Replace;
+        }
+        else
+        {
+            // Bob is following the new account by now.
+            kit.Saves.Refuse = x =>
+            {
+                if (x is RemoteFollow { FollowActivityId: not "f1" and not "f2" })
+                {
+                    Replace();
+                }
+
+                return false;
+            };
+        }
+
+        if (!await kit.Moves.HandleAsync(Request(), MoveActivity(Carol, target)))
+        {
+            Assert.Equal("moving", when);
+            Assert.True(await kit.Moves.HandleAsync(Request(), MoveActivity(Carol, target)));
+        }
+
+        Assert.True(done);
+        Assert.Equal([target, target], kit.Db.RemoteFollows.AsNoTracking().Select(x => x.RemoteActor!.Uri));
+        Assert.NotNull(kit.Db.RemoteActors.AsNoTracking().Single(x => x.Uri == Carol).MoveHandledUtc);
+    }
+
     [Fact]
     public void RemoteActors_ReadAliasesAndMovedTo()
     {
@@ -211,15 +355,20 @@ public sealed class AccountMovesTests
 
     private sealed class Kit
     {
-        public AppDbContext Db { get; } = new(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        public AppDbContext Db { get; }
+        public DbContextOptions<AppDbContext> Options { get; }
+        public FailingSaves Saves { get; } = new();
+        public LocalClusterLock Lock { get; } = new();
         public AliasedRemoteActors Remote { get; }
         public AccountMoves Moves { get; }
 
         public Kit(IReadOnlyList<string>? relays = null)
         {
+            Options = TestInbox.NewOptions(Saves);
+            Db = new AppDbContext(Options);
             Remote = new AliasedRemoteActors(Db);
             var follows = new Follows(Db, Remote, new ActivityPubService(InteractionKit.Options()), new PostgresActivityRepository(Db), new PublicUrls(InteractionKit.Options()));
-            Moves = new AccountMoves(Db, follows, Remote, new Relays(relays ?? []), new PublicUrls(InteractionKit.Options()),
+            Moves = new AccountMoves(Db, follows, Remote, new Relays(relays ?? []), new PublicUrls(InteractionKit.Options()), Lock,
                 Microsoft.Extensions.Options.Options.Create(new AccountOptions()), NullLogger<AccountMoves>.Instance);
         }
 
@@ -250,6 +399,7 @@ public sealed class AccountMovesTests
     private sealed class AliasedRemoteActors(AppDbContext db) : IRemoteActors
     {
         public Dictionary<string, List<string>> Aliases { get; } = [];
+        public Action? Fetching { get; set; }
 
         public Task<RemoteActor?> ResolveHandleAsync(string username, string domain, CancellationToken cancellationToken = default)
             => GetAsync($"https://{domain}/users/{username}", false, cancellationToken);
@@ -261,6 +411,7 @@ public sealed class AccountMovesTests
                 return null;
             }
 
+            Fetching?.Invoke();
             var actor = await db.RemoteActors.FirstOrDefaultAsync(x => x.Uri == actorUri, cancellationToken);
             if (actor is null)
             {

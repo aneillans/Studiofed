@@ -536,7 +536,7 @@ internal sealed class SignUpEmail : IEmailNotificationService
     public List<(string Message, string Link)> Questions { get; } = [];
 
     public Task QueuePasswordResetAsync(LocalUser user, string resetToken, DateTimeOffset expiresUtc, CancellationToken cancellationToken = default) => Task.CompletedTask;
-    public Task QueueRemoteModerationReportAsync(ModerationReport report, string remoteActorId, string? remoteTargetId, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task QueueRemoteModerationReportAsync(string remoteActorId, IReadOnlyList<ReportNotice> reports, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
     public Task QueueEmailConfirmationAsync(string email, string username, string confirmLink, CancellationToken cancellationToken = default)
     {
@@ -587,8 +587,17 @@ internal sealed class SignUpEmail : IEmailNotificationService
 
     public List<(string Email, string Title)> PolicyNotices { get; } = [];
 
+    /// <summary>How many notices are refused, as by a full queue, before one is taken.</summary>
+    public int PolicyRefusals { get; set; }
+
     public Task<bool> QueuePolicyChangeAsync(string email, string username, string title, DateOnly? effectiveDate, string? changelog, string pageLink, CancellationToken cancellationToken = default)
     {
+        if (PolicyRefusals > 0)
+        {
+            PolicyRefusals--;
+            return Task.FromResult(false);
+        }
+
         lock (PolicyNotices)
         {
             PolicyNotices.Add((email, title));

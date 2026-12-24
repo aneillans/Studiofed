@@ -104,6 +104,25 @@ public sealed class PoliciesTests
     }
 
     [Fact]
+    public async Task ANotice_WaitsForRoomInTheQueue_AndLeavesNobodyOut()
+    {
+        var kit = new Kit();
+        kit.Db.LocalUsers.AddRange(
+            new LocalUser { Username = "alice", Email = "alice@example.com" },
+            new LocalUser { Username = "bob", Email = "bob@example.com" });
+        await kit.Db.SaveChangesAsync();
+        kit.Email.PolicyRefusals = 500;
+
+        await kit.Policies.SavePageAsync(PolicyPages.TermsOfService, new PolicyPageEdit("Be nice.", NotifyUsers: true), "https://photos.example/terms-of-service");
+        for (var i = 0; i < 200 && kit.Email.PolicyNotices.Count < 2; i++)
+        {
+            await Task.Delay(20);
+        }
+
+        Assert.Equal(["alice@example.com", "bob@example.com"], kit.Email.PolicyNotices.Select(x => x.Email).Order());
+    }
+
+    [Fact]
     public async Task Terms_KeepTheirEffectiveDateAndChangelog_AndCanEmailEveryAccount()
     {
         var kit = new Kit();
@@ -194,7 +213,7 @@ public sealed class PoliciesTests
             services.AddSingleton<IEmailNotificationService>(Email);
             var provider = services.BuildServiceProvider();
             Db = provider.CreateScope().ServiceProvider.GetRequiredService<AppDbContext>();
-            Policies = new Policies(Db, provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<Policies>.Instance);
+            Policies = new Policies(Db, provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<Policies>.Instance) { QueueWait = TimeSpan.Zero };
         }
 
         public AppDbContext Db { get; }

@@ -27,6 +27,9 @@ public sealed record PolicyPageEdit(string? Markdown, DateOnly? EffectiveDate = 
 /// </summary>
 public sealed class Policies(AppDbContext db, IServiceScopeFactory scopes, ILogger<Policies> logger)
 {
+    /// <summary>How long a notice waits before it tries a full email queue again.</summary>
+    public TimeSpan QueueWait { get; init; } = TimeSpan.FromSeconds(1);
+
     public async Task<IReadOnlyList<RuleView>> ListRulesAsync(CancellationToken cancellationToken = default)
         => await db.ServerRules
             .AsNoTracking()
@@ -207,22 +210,16 @@ public sealed class Policies(AppDbContext db, IServiceScopeFactory scopes, ILogg
                 .Where(x => x.Email != null && x.Email != "" && x.MovedToUri == null)
                 .Select(x => new { x.Email, x.Username })
                 .ToListAsync();
-            var sent = 0;
             foreach (var recipient in recipients)
             {
-                for (var attempt = 0; attempt < 120; attempt++)
+                // However long it takes: the queue empties even when mail can't be sent, and nobody is to be left out.
+                while (!await scopedEmail.QueuePolicyChangeAsync(recipient.Email!, recipient.Username, title, effective, changelog, pageUrl))
                 {
-                    if (await scopedEmail.QueuePolicyChangeAsync(recipient.Email!, recipient.Username, title, effective, changelog, pageUrl))
-                    {
-                        sent++;
-                        break;
-                    }
-
-                    await Task.Delay(TimeSpan.FromSeconds(1));
+                    await Task.Delay(QueueWait);
                 }
             }
 
-            logger.LogInformation("Queued the {Title} notice to {Sent} of {Total} accounts.", title, sent, recipients.Count);
+            logger.LogInformation("Queued the {Title} notice to {Total} accounts.", title, recipients.Count);
         }
         catch (Exception ex)
         {
