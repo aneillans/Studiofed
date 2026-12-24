@@ -286,33 +286,38 @@ public sealed class FederationDeliveryService(
                 return;
             }
 
-            var followers = await followRequestRepository.ListApprovedForUserAsync(user.Id, 500, cancellationToken);
-            foreach (var follower in followers.Where(x => !string.IsNullOrWhiteSpace(x.RemoteInbox)))
-            {
-                var requestContext = new DefaultHttpContext();
-                requestContext.Request.Scheme = scheme;
-                requestContext.Request.Host = new HostString(host);
-                var updatePayload = activityPubService.BuildUpdateActorActivity(
-                    requestContext.Request,
-                    user);
+            var requestContext = new DefaultHttpContext();
+            requestContext.Request.Scheme = scheme;
+            requestContext.Request.Host = new HostString(host);
+            var updatePayload = System.Text.Json.JsonSerializer.Serialize(activityPubService.BuildUpdateActorActivity(requestContext.Request, user));
 
-                await activityRepository.AddOutboundAsync(new FederatedActivity
+            var followers = await followRequestRepository.ListFollowerInboxesAsync([user.Id], cancellationToken);
+            var deliveries = followers.Select(x => x.Destination).Distinct(StringComparer.Ordinal)
+                .Select(inbox => new FederatedActivity
                 {
-                    ActivityId = $"profile-update:{activity.Id}:{follower.Id}",
+                    ActivityId = $"profile-update:{activity.Id}:{Guid.NewGuid():N}",
                     Username = user.Username,
                     Type = "Update",
-                    PayloadJson = System.Text.Json.JsonSerializer.Serialize(updatePayload),
+                    PayloadJson = updatePayload,
                     Direction = ActivityDirection.Outbound,
-                    DestinationInbox = follower.RemoteInbox
-                }, cancellationToken);
-            }
-
-            await activityRepository.MarkDeliveredAsync(activity.Id, true, "fanout-enqueued", cancellationToken);
+                    DestinationInbox = inbox,
+                    ObjectKey = $"profile:{user.Id}"
+                })
+                .ToList();
+            await activityRepository.CompleteFanoutAsync(activity.Id, deliveries, cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
+            // Nothing was queued, so it can simply be done again.
             logger.LogError(ex, "Failed to expand profile update fanout activity {ActivityId}", activity.ActivityId);
-            await activityRepository.MarkAsDeadLetterAsync(activity.Id, $"ProfileUpdateFanoutFailed:{ex.GetType().Name}", cancellationToken);
+            if (activity.DeliveryAttempts >= 4)
+            {
+                await activityRepository.MarkAsDeadLetterAsync(activity.Id, $"ProfileUpdateFanoutFailed:{ex.GetType().Name}", cancellationToken);
+            }
+            else
+            {
+                await activityRepository.MarkDeliveredAsync(activity.Id, false, $"ProfileUpdateFanoutFailed:{ex.GetType().Name}", cancellationToken);
+            }
         }
     }
 

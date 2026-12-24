@@ -404,14 +404,14 @@ public sealed class FederationControllerTests
 
     private sealed class FakeImageRepository : IImageRepository
     {
-        public Task UpdateAsync(ImagePost post, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task UpdateAsync(ImagePost post, Func<Task>? queue = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<bool> DeleteAsync(Guid id, Func<Task>? queue = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<PostMedia>> ListMissingExifAsync(int limit, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task SetExifAsync(Guid id, PhotoExif exif, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
         public ImagePost? Post { get; set; }
 
-        public Task<ImagePost> AddAsync(ImagePost post, CancellationToken cancellationToken = default)
+        public Task<ImagePost> AddAsync(ImagePost post, Func<Task>? queue = null, CancellationToken cancellationToken = default)
             => Task.FromResult(post);
 
         public Task<IReadOnlyList<ImagePost>> ListPublicAsync(int limit, string? tag = null, DateTimeOffset? before = null, CancellationToken cancellationToken = default)

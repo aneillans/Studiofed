@@ -22,6 +22,63 @@ public sealed class PostgresActivityRepository(AppDbContext dbContext) : IActivi
         return activity;
     }
 
+    public void QueueOutbound(FederatedActivity activity)
+    {
+        activity.Direction = ActivityDirection.Outbound;
+        dbContext.FederatedActivities.Add(activity);
+    }
+
+    public async Task<IReadOnlyList<string>> ListWaitingInboxesAsync(string objectKey, CancellationToken cancellationToken = default)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return await dbContext.FederatedActivities
+            .Where(x => x.ObjectKey == objectKey
+                && x.Direction == ActivityDirection.Outbound
+                && x.DestinationInbox != null
+                && (x.Type == "Create" || x.Type == "Update" || x.Type == "Announce" || x.Type == "Like")
+                && (x.DeliveryStatus == "pending" || x.DeliveryStatus.StartsWith("failed:") || x.ClaimedUntilUtc >= now))
+            .Select(x => x.DestinationInbox!)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task CancelWaitingAsync(string objectKey, IReadOnlyCollection<string>? inboxes = null, CancellationToken cancellationToken = default)
+    {
+        var waiting = await dbContext.FederatedActivities
+            .Where(x => x.ObjectKey == objectKey
+                && x.Direction == ActivityDirection.Outbound
+                && (x.Type == "Create" || x.Type == "Update" || x.Type == "Announce" || x.Type == "Like")
+                && (inboxes == null || inboxes.Contains(x.DestinationInbox!))
+                && (x.DeliveryStatus == "pending" || x.DeliveryStatus.StartsWith("failed:")))
+            .ToListAsync(cancellationToken);
+        foreach (var row in waiting)
+        {
+            // A worker's hold is left alone: what comes after waits for it.
+            row.DeliveryStatus = DeliveryStates.Cancelled;
+            row.NextRetryUtc = null;
+        }
+    }
+
+    public async Task CompleteFanoutAsync(Guid jobId, IReadOnlyList<FederatedActivity> deliveries, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            foreach (var delivery in deliveries)
+            {
+                QueueOutbound(delivery);
+            }
+
+            // Saves the deliveries too.
+            await MarkDeliveredAsync(jobId, true, "fanout-enqueued", cancellationToken);
+        }
+        catch
+        {
+            // Or recording the failure would try to save them again.
+            dbContext.ChangeTracker.Clear();
+            throw;
+        }
+    }
+
     public Task<bool> HasOutboundAsync(string activityId, CancellationToken cancellationToken = default)
         => dbContext.FederatedActivities.AnyAsync(x => x.ActivityId == activityId && x.Direction == ActivityDirection.Outbound, cancellationToken);
 
@@ -35,7 +92,6 @@ public sealed class PostgresActivityRepository(AppDbContext dbContext) : IActivi
         }
 
         dbContext.FederatedActivities.Remove(stored);
-        await dbContext.SaveChangesAsync(cancellationToken);
         return true;
     }
 
@@ -81,12 +137,23 @@ public sealed class PostgresActivityRepository(AppDbContext dbContext) : IActivi
             return await dbContext.FederatedActivities.FromSql($"""
                 UPDATE "FederatedActivities" SET "ClaimedUntilUtc" = {until}
                 WHERE "Id" IN (
-                    SELECT "Id" FROM "FederatedActivities"
+                    SELECT "Id" FROM "FederatedActivities" due
                     WHERE "Direction" = {outbound}
                       AND ("ClaimedUntilUtc" IS NULL OR "ClaimedUntilUtc" < {now})
                       AND ("DestinationInbox" IS NOT NULL OR "Type" = 'ProfileUpdateFanout')
                       AND (("DeliveryStatus" = 'pending' AND ("NextRetryUtc" IS NULL OR "NextRetryUtc" <= {now}))
                         OR ("DeliveryStatus" LIKE 'failed:%' AND "DeliveryAttempts" < 5 AND "NextRetryUtc" <= {now}))
+                      -- Not while an earlier one about the same object is still to go to the same inbox, or going.
+                      -- The digest matches the index: an inbox can be too long to index as it is.
+                      AND (due."ObjectKey" IS NULL OR NOT EXISTS (
+                        SELECT 1 FROM "FederatedActivities" earlier
+                        WHERE earlier."ObjectKey" = due."ObjectKey"
+                          AND md5(earlier."DestinationInbox") = md5(due."DestinationInbox")
+                          AND earlier."Direction" = {outbound}
+                          AND (earlier."CreatedUtc", earlier."Id") < (due."CreatedUtc", due."Id")
+                          AND (earlier."DeliveryStatus" = 'pending'
+                            OR (earlier."DeliveryStatus" LIKE 'failed:%' AND earlier."DeliveryAttempts" < 5)
+                            OR earlier."ClaimedUntilUtc" >= {now})))
                     ORDER BY COALESCE("NextRetryUtc", "CreatedUtc")
                     LIMIT {limit}
                     FOR UPDATE SKIP LOCKED)
@@ -101,6 +168,11 @@ public sealed class PostgresActivityRepository(AppDbContext dbContext) : IActivi
                 && (x.DestinationInbox != null || x.Type == "ProfileUpdateFanout")
                 && ((x.DeliveryStatus == "pending" && (x.NextRetryUtc == null || x.NextRetryUtc <= now))
                     || (x.DeliveryStatus.StartsWith("failed:") && x.DeliveryAttempts < 5 && x.NextRetryUtc <= now)))
+            .Where(x => x.ObjectKey == null || !dbContext.FederatedActivities.Any(e => e.ObjectKey == x.ObjectKey
+                && e.DestinationInbox == x.DestinationInbox
+                && e.Direction == ActivityDirection.Outbound
+                && e.CreatedUtc < x.CreatedUtc
+                && (e.DeliveryStatus == "pending" || (e.DeliveryStatus.StartsWith("failed:") && e.DeliveryAttempts < 5) || e.ClaimedUntilUtc >= now)))
             .OrderBy(x => x.NextRetryUtc ?? x.CreatedUtc)
             .Take(limit)
             .ToListAsync(cancellationToken);
@@ -124,7 +196,13 @@ public sealed class PostgresActivityRepository(AppDbContext dbContext) : IActivi
 
     public async Task MarkDeliveredAsync(Guid id, bool success, string? statusMessage, CancellationToken cancellationToken = default)
     {
-        var row = await dbContext.FederatedActivities.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+        // Locked, so one cancelled at this moment stays cancelled.
+        await using var transaction = dbContext.Database.IsNpgsql() && dbContext.Database.CurrentTransaction is null
+            ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+        var row = dbContext.Database.IsNpgsql()
+            ? (await dbContext.FederatedActivities.FromSql($"""SELECT * FROM "FederatedActivities" WHERE "Id" = {id} FOR UPDATE""").ToListAsync(cancellationToken)).FirstOrDefault()
+            : await dbContext.FederatedActivities.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
         if (row is null)
         {
             return;
@@ -138,7 +216,7 @@ public sealed class PostgresActivityRepository(AppDbContext dbContext) : IActivi
             row.DeliveredUtc = DateTimeOffset.UtcNow;
             row.NextRetryUtc = null;
         }
-        else
+        else if (row.DeliveryStatus != DeliveryStates.Cancelled)
         {
             row.DeliveryStatus = $"failed:{statusMessage ?? "unknown"}";
             // Schedule retry using exponential backoff: 30s, 5m, 1h, 6h, 24h
@@ -146,6 +224,10 @@ public sealed class PostgresActivityRepository(AppDbContext dbContext) : IActivi
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
     }
 
     public async Task<IReadOnlyList<FederatedActivity>> ListReadyForRetryAsync(int limit, CancellationToken cancellationToken = default)

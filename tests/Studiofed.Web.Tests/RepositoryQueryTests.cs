@@ -267,6 +267,7 @@ public sealed class RepositoryQueryTests
         var activities = new PostgresActivityRepository(db);
 
         Assert.True(await activities.RemoveOutboundAsync("p:create"));
+        await db.SaveChangesAsync();
         Assert.False(await activities.RemoveOutboundAsync("p:create"));
         Assert.Equal(["other"], await db.FederatedActivities.Select(x => x.ActivityId).ToListAsync());
     }

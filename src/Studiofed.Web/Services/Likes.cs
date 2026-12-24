@@ -95,20 +95,19 @@ public sealed class Likes(
                 ActivityId = $"{ActorUrl(request, viewer.Username)}#likes/{Guid.NewGuid():N}"
             };
             db.RemotePostLikes.Add(like);
-
-            // A second click that raced this one already sent the Like.
-            if (await SaveIgnoringDuplicateAsync(cancellationToken))
+            activities.QueueOutbound(new FederatedActivity
             {
-                await activities.AddOutboundAsync(new FederatedActivity
-                {
-                    ActivityId = like.ActivityId,
-                    Username = viewer.Username,
-                    Type = "Like",
-                    PayloadJson = JsonSerializer.Serialize(activityPub.BuildLikeActivity(request, viewer.Username, post.Uri, like.ActivityId)),
-                    Direction = ActivityDirection.Outbound,
-                    DestinationInbox = post.RemoteActor!.Inbox
-                }, cancellationToken);
-            }
+                ActivityId = like.ActivityId,
+                Username = viewer.Username,
+                Type = "Like",
+                PayloadJson = JsonSerializer.Serialize(activityPub.BuildLikeActivity(request, viewer.Username, post.Uri, like.ActivityId)),
+                Direction = ActivityDirection.Outbound,
+                DestinationInbox = post.RemoteActor!.Inbox,
+                ObjectKey = like.ActivityId
+            });
+
+            // The like and its activity are saved together. If a second click raced this one, neither is: that one's went.
+            await SaveIgnoringDuplicateAsync(cancellationToken);
         }
 
         return await RemoteStatsAsync(post.Id, viewer.Id, cancellationToken);
@@ -120,9 +119,8 @@ public sealed class Likes(
         if (like is not null)
         {
             db.RemotePostLikes.Remove(like);
-            await db.SaveChangesAsync(cancellationToken);
-
-            await activities.AddOutboundAsync(new FederatedActivity
+            await activities.CancelWaitingAsync(like.ActivityId, cancellationToken: cancellationToken);
+            activities.QueueOutbound(new FederatedActivity
             {
                 ActivityId = $"{like.ActivityId}/undo",
                 Username = viewer.Username,
@@ -135,8 +133,10 @@ public sealed class Likes(
                     @object = post.Uri
                 })),
                 Direction = ActivityDirection.Outbound,
-                DestinationInbox = post.RemoteActor!.Inbox
-            }, cancellationToken);
+                DestinationInbox = post.RemoteActor!.Inbox,
+                ObjectKey = like.ActivityId
+            });
+            await db.SaveChangesAsync(cancellationToken);
         }
 
         return await RemoteStatsAsync(post.Id, viewer.Id, cancellationToken);
@@ -322,7 +322,7 @@ public sealed class Likes(
             await db.SaveChangesAsync(cancellationToken);
             return true;
         }
-        catch (DbUpdateException)
+        catch (DbUpdateException ex) when (ex.IsDuplicate())
         {
             db.ChangeTracker.Clear();
             return false;

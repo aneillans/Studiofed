@@ -174,7 +174,11 @@ internal sealed class NoBoosts : ILocalBoosts
 internal static class TestInbox
 {
     public static AppDbContext NewDb()
-        => new(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        => new(NewOptions());
+
+    /// <summary>Options for contexts that share one new database.</summary>
+    public static DbContextOptions<AppDbContext> NewOptions(params Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
+        => new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).AddInterceptors(interceptors).Options;
 
     public static InboxTrust Trust(AppDbContext? db = null, bool verify = true)
         => new(db ?? NewDb(), Microsoft.Extensions.Options.Options.Create(new FederationOptions { VerifyInboundSignatures = verify }));

@@ -6,12 +6,24 @@ namespace Studiofed.Web.Services;
 
 public sealed class PostgresImageRepository(AppDbContext dbContext) : IImageRepository
 {
-    public async Task<ImagePost> AddAsync(ImagePost post, CancellationToken cancellationToken = default)
+    public async Task<ImagePost> AddAsync(ImagePost post, Func<Task>? queue = null, CancellationToken cancellationToken = default)
     {
         dbContext.ImagePosts.Add(post);
-        await dbContext.SaveChangesAsync(cancellationToken);
         await CustomEmojis.AttachAsync(dbContext, [post], cancellationToken);
+        await SaveAsync(queue, cancellationToken);
         return post;
+    }
+
+    // Once the save starts it isn't cancelled: whether it went through would be unknown.
+    private async Task SaveAsync(Func<Task>? queue, CancellationToken cancellationToken)
+    {
+        if (queue is not null)
+        {
+            await queue();
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        await dbContext.SaveChangesAsync(CancellationToken.None);
     }
 
     public async Task<IReadOnlyList<ImagePost>> ListPublicAsync(int limit, string? tag = null, DateTimeOffset? before = null, CancellationToken cancellationToken = default)
@@ -74,7 +86,7 @@ public sealed class PostgresImageRepository(AppDbContext dbContext) : IImageRepo
         return post;
     }
 
-    public async Task UpdateAsync(ImagePost post, CancellationToken cancellationToken = default)
+    public async Task UpdateAsync(ImagePost post, Func<Task>? queue = null, CancellationToken cancellationToken = default)
     {
         // Copy onto a tracked row rather than attaching the caller's object, which may carry a detached Owner graph.
         var stored = await dbContext.ImagePosts.Include(x => x.Media).FirstOrDefaultAsync(x => x.Id == post.Id, cancellationToken)
@@ -94,11 +106,11 @@ public sealed class PostgresImageRepository(AppDbContext dbContext) : IImageRepo
         stored.License = post.License;
         stored.SetSensitivity(post.Sensitive, post.ContentWarning);
         stored.UpdatedUtc = post.UpdatedUtc;
-        await dbContext.SaveChangesAsync(cancellationToken);
         await CustomEmojis.AttachAsync(dbContext, [post], cancellationToken);
+        await SaveAsync(queue, cancellationToken);
     }
 
-    public async Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default)
+    public async Task<bool> DeleteAsync(Guid id, Func<Task>? queue = null, CancellationToken cancellationToken = default)
     {
         var stored = await dbContext.ImagePosts.Include(x => x.Media).FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
         if (stored is null)
@@ -110,7 +122,7 @@ public sealed class PostgresImageRepository(AppDbContext dbContext) : IImageRepo
         dbContext.AnnounceActivities.RemoveRange(dbContext.AnnounceActivities.Where(x => x.PostId == id));
         dbContext.Comments.RemoveRange(dbContext.Comments.Where(x => x.PostId == id));
         dbContext.ImagePosts.Remove(stored);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        await SaveAsync(queue, cancellationToken);
         return true;
     }
 
