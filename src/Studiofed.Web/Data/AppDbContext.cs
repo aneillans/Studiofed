@@ -99,6 +99,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.Property(x => x.WatermarkPosition).HasConversion<string>().HasMaxLength(16);
             entity.Property(x => x.WatermarkStyle).HasConversion<string>().HasMaxLength(16);
             entity.Property(x => x.WatermarkSize).HasConversion<string>().HasMaxLength(16);
+            entity.Property(x => x.PendingEmail).HasMaxLength(320);
+            entity.Property(x => x.EmailChangeTokenHash).HasMaxLength(64);
+            entity.HasIndex(x => x.EmailChangeTokenHash);
             entity.Property(x => x.RenditionSweepDomain).HasMaxLength(253);
             entity.HasIndex(x => x.Username).IsUnique();
             entity.HasIndex(x => x.Email).IsUnique();

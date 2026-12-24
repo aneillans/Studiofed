@@ -10,6 +10,7 @@ import { MAX_BIO_LENGTH, MAX_DISPLAY_NAME_LENGTH } from '../config/profileOption
 import { LicensePicker } from '../components/PostFields';
 import { WatermarkSettings } from '../components/WatermarkSettings';
 import { InvitesPanel } from '../components/InvitesPanel';
+import { EmailChange } from '../components/EmailChange';
 import { PasswordChange } from '../components/PasswordChange';
 import { TwoFactorSettings } from '../components/TwoFactorSettings';
 import { AccountDeletion } from '../components/AccountDeletion';
@@ -33,7 +34,6 @@ function settingsFrom(data) {
   return {
     displayName: data.displayName || '',
     summary: data.summary || '',
-    email: data.email || '',
     manuallyApprovesFollowers: Boolean(data.manuallyApprovesFollowers),
     showSensitiveMedia: Boolean(data.showSensitiveMedia),
     expandContentWarnings: Boolean(data.expandContentWarnings),
@@ -503,21 +503,6 @@ export function ProfilePage() {
                   />
                   <span className="field-hint">Watermark changes apply to all your photos. Their old watermarked copies are deleted and new ones made, which can take a few minutes.</span>
 
-                  <span className="eyebrow">Account</span>
-                  <div className="field">
-                    <label htmlFor="profile-email">Email</label>
-                    <input
-                      className="input"
-                      id="profile-email"
-                      type="email"
-                      autoComplete="email"
-                      value={settings.email}
-                      onChange={setField('email')}
-                      required
-                    />
-                    <span className="field-hint">Private: used for sign-in and password resets.</span>
-                  </div>
-
                   <button className="btn btn--primary" type="submit" disabled={profileSaving}>
                     {profileSaving ? 'Saving…' : 'Save profile'}
                   </button>
@@ -565,6 +550,8 @@ export function ProfilePage() {
                   )}
                 </div>
               </form>
+
+              <EmailChange />
 
               <PasswordChange />
 

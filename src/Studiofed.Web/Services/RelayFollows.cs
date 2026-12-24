@@ -41,21 +41,24 @@ public sealed class RelayFollows(AppDbContext db, IActivityRepository activities
             throw new ArgumentException("The relay inbox must be an https URL on another server, such as https://relay.example/inbox.");
         }
 
-        if (await db.RelaySubscriptions.FirstOrDefaultAsync(x => x.RelayInbox == inbox, cancellationToken) is { } existing)
+        var known = await db.RelaySubscriptions.Where(x => x.RelayInbox == inbox).ToListAsync(cancellationToken);
+        if (known.FirstOrDefault(x => x.FollowActivityId is not null) is { } existing)
         {
             return existing;
         }
 
-        var actorUrl = urls.Absolute(request, "/actor");
-        var follow = new RelaySubscription
+        // One that only followed us becomes a subscription like any other, once it accepts our Follow.
+        var follow = known.FirstOrDefault();
+        if (follow is null)
         {
-            // Stands in for the relay's actor until its Accept says who it is.
-            RelayActorId = inbox,
-            RelayInbox = inbox,
-            Approved = false,
-            FollowActivityId = $"{actorUrl}#relay-follows/{Guid.NewGuid():N}"
-        };
-        db.RelaySubscriptions.Add(follow);
+            // The inbox stands in for the relay's actor until its Accept says who it is.
+            follow = new RelaySubscription { RelayActorId = inbox, RelayInbox = inbox };
+            db.RelaySubscriptions.Add(follow);
+        }
+
+        var actorUrl = urls.Absolute(request, "/actor");
+        follow.Approved = false;
+        follow.FollowActivityId = $"{actorUrl}#relay-follows/{Guid.NewGuid():N}";
         await db.SaveChangesAsync(cancellationToken);
 
         await activities.AddOutboundAsync(new FederatedActivity
@@ -128,8 +131,9 @@ public sealed class RelayFollows(AppDbContext db, IActivityRepository activities
         }
         else if (await db.RelaySubscriptions.FirstOrDefaultAsync(x => x.RelayActorId == actor && x.Id != pending.Id, cancellationToken) is { } known)
         {
-            // The relay already follows us (LitePub style): one subscription covers both directions.
+            // Known already, by another inbox: one subscription, at the inbox the admin gave.
             known.FollowActivityId = pending.FollowActivityId;
+            known.RelayInbox = pending.RelayInbox;
             known.Approved = true;
             db.RelaySubscriptions.Remove(pending);
             await db.SaveChangesAsync(cancellationToken);

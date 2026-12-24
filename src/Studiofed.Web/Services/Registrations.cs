@@ -529,7 +529,7 @@ public sealed class Registrations(
         => signUp.Messages.OrderBy(m => m.CreatedUtc).Select(m => new SignUpMessageView(m.FromAdmin, m.AuthorUsername, m.Text, m.CreatedUtc)).ToList();
 
     // Enough to catch typos; the confirmation email is the real check.
-    private static bool LooksLikeEmail(string address)
+    internal static bool LooksLikeEmail(string address)
     {
         var at = address.IndexOf('@');
         return address.Length <= 320 && at > 0 && at == address.LastIndexOf('@') && address.IndexOf('.', at) > at + 1

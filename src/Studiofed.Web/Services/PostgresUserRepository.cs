@@ -46,7 +46,12 @@ public sealed class PostgresUserRepository(AppDbContext dbContext) : IUserReposi
 
     public async Task<LocalUser> UpdateAsync(LocalUser user, CancellationToken cancellationToken = default)
     {
-        dbContext.LocalUsers.Update(user);
+        // Only what changed, for one read here: writing every column would undo what another request saved meanwhile.
+        if (dbContext.Entry(user).State == EntityState.Detached)
+        {
+            dbContext.LocalUsers.Update(user);
+        }
+
         await dbContext.SaveChangesAsync(cancellationToken);
         await CustomEmojis.AttachAsync(dbContext, [user], cancellationToken);
         return user;

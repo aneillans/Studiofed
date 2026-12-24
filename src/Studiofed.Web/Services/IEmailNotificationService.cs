@@ -10,6 +10,12 @@ public interface IEmailNotificationService
     /// <summary>The link that confirms a new account's email address.</summary>
     Task QueueEmailConfirmationAsync(string email, string username, string confirmLink, CancellationToken cancellationToken = default);
 
+    /// <summary>The link that confirms an account's new address, sent to that address.</summary>
+    Task QueueEmailChangeAsync(string newEmail, string username, string confirmLink, CancellationToken cancellationToken = default);
+
+    /// <summary>Tells an account's current address that it's being changed.</summary>
+    Task QueueEmailChangeNoticeAsync(string currentEmail, string username, string newEmail, CancellationToken cancellationToken = default);
+
     /// <summary>Tells admins an application is waiting for review (or the applicant has answered a question).</summary>
     Task QueueSignUpForReviewAsync(SignUp signUp, bool answered, string reviewLink, CancellationToken cancellationToken = default);
 

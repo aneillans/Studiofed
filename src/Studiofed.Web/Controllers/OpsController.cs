@@ -492,7 +492,8 @@ public sealed class OpsController(
                 relayActorId = x.Approved || x.FollowActivityId is null ? x.RelayActorId : null,
                 x.RelayInbox,
                 x.CreatedUtc,
-                state = x.Approved ? "active" : "pending",
+                // One that only followed us isn't used.
+                state = x.FollowActivityId is null ? "inactive" : x.Approved ? "active" : "pending",
                 followedByUs = x.FollowActivityId is not null
             })
         });

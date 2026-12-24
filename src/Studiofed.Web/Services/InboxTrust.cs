@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Studiofed.Web.Data;
 using Studiofed.Web.Middleware;
+using Studiofed.Web.Models;
 using Studiofed.Web.Options;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -55,14 +56,14 @@ public sealed class InboxTrust(AppDbContext db, IOptions<FederationOptions> opti
         }
 
         // Only a relay that accepted our subscription may forward others' activities.
-        return await db.RelaySubscriptions.AnyAsync(x => x.RelayActorId == signer && x.Approved, cancellationToken)
+        return await IsRelayAsync(signer, cancellationToken)
             ? InboxSender.Relay
             : InboxSender.Forwarded;
     }
 
     /// <summary>Whether <paramref name="actorUri"/> is a relay this instance subscribes to and that has accepted.</summary>
     public Task<bool> IsRelayAsync(string? actorUri, CancellationToken cancellationToken = default)
-        => actorUri is null ? Task.FromResult(false) : db.RelaySubscriptions.AnyAsync(x => x.RelayActorId == actorUri && x.Approved, cancellationToken);
+        => actorUri is null ? Task.FromResult(false) : db.RelaySubscriptions.Where(RelaySubscription.IsActive).AnyAsync(x => x.RelayActorId == actorUri, cancellationToken);
 
     /// <summary>Whether an activity's actor is on a suspended server, whose deliveries are refused with 403 as on Mastodon.</summary>
     public Task<bool> IsSuspendedAsync(JsonElement activity, CancellationToken cancellationToken = default)

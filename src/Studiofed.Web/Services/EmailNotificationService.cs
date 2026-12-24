@@ -77,6 +77,31 @@ public sealed class EmailNotificationService(
         return Task.CompletedTask;
     }
 
+    public Task QueueEmailChangeAsync(string newEmail, string username, string confirmLink, CancellationToken cancellationToken = default)
+    {
+        Queue(newEmail, "Confirm your new email address", $"""
+            Hello {username},
+
+            Follow this link to use this address for your account:
+            {confirmLink}
+
+            The link works for {EmailChanges.LinkLifetime.TotalDays:0} days. Until then your account keeps its old address. If you didn't ask for this, ignore this email.
+            """);
+        return Task.CompletedTask;
+    }
+
+    public Task QueueEmailChangeNoticeAsync(string currentEmail, string username, string newEmail, CancellationToken cancellationToken = default)
+    {
+        Queue(currentEmail, "Your email address is being changed", $"""
+            Hello {username},
+
+            The email address for your account is being changed to {newEmail}. It changes once the link sent there is opened.
+
+            If this wasn't you, change or reset your password now: that cancels it.
+            """);
+        return Task.CompletedTask;
+    }
+
     public async Task QueueSignUpForReviewAsync(SignUp signUp, bool answered, string reviewLink, CancellationToken cancellationToken = default)
     {
         var recipients = await adminRecipientResolver.GetAdminRecipientsAsync(cancellationToken);

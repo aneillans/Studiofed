@@ -273,13 +273,41 @@ public sealed class BoostsTests
         Assert.Equal(JsonValueKind.Null, feed[1].GetProperty("boostedBy").ValueKind);
     }
 
+    [Theory]
+    [InlineData(PostVisibility.Public, null, true)]
+    [InlineData(PostVisibility.Unlisted, null, true)]
+    [InlineData(PostVisibility.FollowersOnly, null, false)]
+    [InlineData(PostVisibility.FollowersOnly, "bob", false)]
+    [InlineData(PostVisibility.FollowersOnly, "alice", true)]
+    [InlineData(PostVisibility.Private, "bob", false)]
+    [InlineData(PostVisibility.Private, "alice", true)]
+    public async Task WhoBoostedAPost_IsShownToThoseWhoCanSeeIt(PostVisibility visibility, string? viewer, bool shown)
+    {
+        var db = TestInbox.NewDb();
+        var alice = AddUser(db, "alice");
+        var bob = AddUser(db, "bob");
+        var post = AddPost(db, alice, visibility);
+        db.AnnounceActivities.Add(new AnnounceActivity { PostId = post.Id, RemoteActorId = Carol, ActivityId = "1" });
+        await db.SaveChangesAsync();
+        var controller = new ApiImagesController(new PostgresImageRepository(db), null!, TestLikes.For(db), new PostgresAnnounceActivityRepository(db),
+            new Viewers(viewer is null ? null : viewer == "bob" ? bob : alice), new NoFollows(), Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.PostOptions()), TestBoosts.For(db))
+        {
+            ControllerContext = Context()
+        };
+
+        var result = await controller.PostShares(post.Id);
+
+        Assert.Equal(shown ? typeof(OkObjectResult) : typeof(NotFoundResult), result.GetType());
+        Assert.IsType<NotFoundResult>(await controller.PostShares(Guid.NewGuid()));
+    }
+
     [Fact]
     public async Task SharedInbox_TakesABoostSignedByItsBooster_ButNotOneARelayForwards()
     {
         var (db, _, remote) = New();
         FollowCarol(db);
         remote.Objects[DaveNote] = PhotoNote(Dave, DaveNote).ToJsonString();
-        db.RelaySubscriptions.Add(new RelaySubscription { RelayActorId = "https://relay.example/actor", RelayInbox = "https://relay.example/inbox" });
+        db.RelaySubscriptions.Add(new RelaySubscription { RelayActorId = "https://relay.example/actor", RelayInbox = "https://relay.example/inbox", FollowActivityId = "relay-follow" });
         await db.SaveChangesAsync();
 
         var relayed = Federation(db, Announce(Carol, DaveNote).GetRawText(), remote);

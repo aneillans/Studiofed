@@ -956,6 +956,9 @@ function DeliveryActions({ activity, onChanged, onError }) {
   );
 }
 
+// An inactive relay only followed this server, before that stopped being enough to get its posts.
+const RELAY_STATES = { active: 'Active', pending: 'Pending', inactive: 'Not used: subscribe to its inbox to use it' };
+
 function Federation() {
   const ops = useOps();
   const [refreshKey, setRefreshKey] = useState(0);
@@ -1143,8 +1146,8 @@ function Federation() {
         )}
       >
         <p className="muted">
-          Participation is {relay.rows?.enabled ? 'on' : 'off'}. This resets when the API restarts. Public posts go to
-          active relays while it&apos;s on.
+          Participation is {relay.rows?.enabled ? 'on' : 'off'}. Public posts go to active relays while it&apos;s on. Relays
+          you haven&apos;t subscribed to can&apos;t follow this server.
         </p>
         <form className="admin-form" onSubmit={subscribeToRelay}>
           <div className="field">
@@ -1161,7 +1164,7 @@ function Federation() {
             <tr key={r.id}>
               <td className="admin-wrap">{r.relayActorId || 'Waiting for the relay to accept'}</td>
               <td className="admin-wrap">{r.relayInbox}</td>
-              <td>{r.state === 'active' ? 'Active' : 'Pending'}{r.followedByUs ? '' : ' (follows us)'}</td>
+              <td>{RELAY_STATES[r.state] || r.state}</td>
               <td>{formatDate(r.createdUtc)}</td>
               <td>
                 {leavingRelayId === r.id ? (
@@ -1170,7 +1173,7 @@ function Federation() {
                     <button className="btn btn--sm" type="button" onClick={() => setLeavingRelayId(null)}>Cancel</button>
                   </span>
                 ) : (
-                  <button className="btn btn--sm" type="button" onClick={() => setLeavingRelayId(r.id)}>Unsubscribe</button>
+                  <button className="btn btn--sm" type="button" onClick={() => setLeavingRelayId(r.id)}>{r.followedByUs ? 'Unsubscribe' : 'Remove'}</button>
                 )}
               </td>
             </tr>

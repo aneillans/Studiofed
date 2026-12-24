@@ -1,5 +1,4 @@
 using Studiofed.Web.Middleware;
-using System.Net.Mail;
 using System.Text.Json;
 using Studiofed.Web.Models;
 using Studiofed.Web.Services;
@@ -54,25 +53,10 @@ public sealed class ApiProfileController(
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "Apps can't change the email address." });
         }
 
-        string? normalizedEmail = null;
-        if (requestBody.Email is not null)
+        // Older pages send it back with every save.
+        if (requestBody.Email is not null && !string.Equals(requestBody.Email.Trim(), user.Email ?? string.Empty, StringComparison.OrdinalIgnoreCase))
         {
-            if (string.IsNullOrWhiteSpace(requestBody.Email))
-            {
-                return ValidationProblem("email is required.");
-            }
-
-            normalizedEmail = requestBody.Email.Trim().ToLowerInvariant();
-            if (!IsValidEmail(normalizedEmail))
-            {
-                return ValidationProblem("email is invalid.");
-            }
-
-            var existing = await userRepository.FindByEmailAsync(normalizedEmail, cancellationToken);
-            if (existing is not null && existing.Id != user.Id)
-            {
-                return Conflict(new { error = "Email is already registered." });
-            }
+            return ValidationProblem("Change the email address at /api/auth/email, which asks for the password.");
         }
 
         var displayName = requestBody.DisplayName?.Trim();
@@ -137,7 +121,6 @@ public sealed class ApiProfileController(
             user.RenditionSweepRequestedUtc = DateTimeOffset.UtcNow;
             user.RenditionSweepDomain = Watermarks.HandleDomain(Request);
         }
-        user.Email = normalizedEmail ?? user.Email;
         user.DisplayName = displayName ?? user.DisplayName;
         user.Summary = summary ?? user.Summary;
         user.SummaryMentions = summaryMentions;
@@ -600,19 +583,6 @@ public sealed class ApiProfileController(
         {
             // Profile updates stay successful even if enqueue fails; federation is best-effort.
             logger.LogWarning(ex, "Failed to enqueue profile update fanout for user {Username}.", user.Username);
-        }
-    }
-
-    private static bool IsValidEmail(string email)
-    {
-        try
-        {
-            _ = new MailAddress(email);
-            return true;
-        }
-        catch
-        {
-            return false;
         }
     }
 }

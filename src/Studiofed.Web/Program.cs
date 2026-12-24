@@ -108,6 +108,7 @@ builder.Services.AddSingleton<IReplayProtectionService, RedisReplayProtectionSer
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<TwoFactor>();
 builder.Services.AddScoped<Registrations>();
+builder.Services.AddScoped<EmailChanges>();
 builder.Services.AddScoped<Invites>();
 builder.Services.AddHostedService<SignUpCleanupService>();
 builder.Services.AddScoped<Accounts>();

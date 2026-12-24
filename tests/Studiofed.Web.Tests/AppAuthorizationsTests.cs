@@ -216,6 +216,29 @@ public sealed class AppAuthorizationsTests
         Assert.NotNull((await h.Apps.ExchangeCodeAsync(app.ClientId, secret, code, Callback, null)).Grant);
     }
 
+    [Theory]
+    [InlineData("reset")]
+    [InlineData("suspend")]
+    public async Task Code_EndsWithTheAccountsOtherAccess(string how)
+    {
+        var h = new Harness();
+        var (app, _) = await h.RegisterAsync("read");
+        var code = await h.CodeAsync(app, "read", Challenge(Verifier));
+
+        if (how == "reset")
+        {
+            Assert.True(await h.Auth.SetPasswordAsync(h.User.Id, "another long password"));
+        }
+        else
+        {
+            h.User.SuspendedUtc = DateTimeOffset.UtcNow;
+            await h.Db.SaveChangesAsync();
+        }
+
+        Assert.Equal("invalid_grant", (await h.Apps.ExchangeCodeAsync(app.ClientId, null, code, Callback, Verifier)).Error!.Error);
+        Assert.Empty(h.Db.AppTokens);
+    }
+
     [Fact]
     public async Task Code_Expires()
     {

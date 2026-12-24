@@ -19,6 +19,13 @@ public static class Passwords
         return $"PBKDF2-SHA256${Pbkdf2Iterations}${Convert.ToBase64String(salt)}${Convert.ToBase64String(hash)}";
     }
 
+    /// <summary>
+    /// Whether a password that matched <paramref name="proven"/> still does, now that the account holds
+    /// <paramref name="current"/>. The same password can have a new hash, as when a first sign-in replaces Pixelfed's.
+    /// </summary>
+    public static bool StillMatches(string? password, string? proven, string? current)
+        => current == proven || (!string.IsNullOrEmpty(password) && !string.IsNullOrWhiteSpace(current) && Verify(password, current));
+
     public static bool Verify(string password, string storedHash)
     {
         if (IsBcrypt(storedHash))

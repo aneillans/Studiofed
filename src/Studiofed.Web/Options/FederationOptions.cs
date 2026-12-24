@@ -31,6 +31,9 @@ public sealed class FederationOptions
     // How long a post a relay brought is kept when nothing else keeps it (nobody here follows its author and no
     // followed account boosted it). 0 keeps it, as Mastodon does unless its content retention is set.
     public int RelayedPostRetentionDays { get; set; }
+
+    // Relays that are sent public posts without being followed. Nothing is taken from them as a relay: for that,
+    // subscribe to the relay in Admin.
     public string[] RelayInboxes { get; set; } = [];
 
     /// <summary>

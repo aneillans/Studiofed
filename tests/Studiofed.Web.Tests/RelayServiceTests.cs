@@ -7,53 +7,61 @@ namespace Studiofed.Web.Tests;
 
 public sealed class RelayServiceTests
 {
-    [Fact]
-    public async Task ProcessRelayInboxAsync_Follow_AddsSubscription_AndQueuesAccept()
+    [Theory]
+    [InlineData(true, "Accept")]
+    [InlineData(false, "Reject")]
+    public async Task ProcessRelayInboxAsync_AnswersAFollow_AndRecordsNothing(bool followed, string answer)
     {
         var repo = new FakeRelaySubscriptionRepository();
+        if (followed)
+        {
+            repo.Subscriptions.Add(new RelaySubscription { RelayActorId = "https://relay.example/actor", RelayInbox = "https://relay.example/inbox", FollowActivityId = "relay-follow" });
+        }
+
         var activityRepo = new FakeActivityRepository();
         var service = BuildService(repo, activityRepo, enabled: true);
-        var request = BuildRequest();
 
-        await service.ProcessRelayInboxAsync(request, """
+        // The inbox it names isn't used: the actor's own is.
+        await service.ProcessRelayInboxAsync(BuildRequest(), """
         {
           "id": "https://relay.example/activities/1",
           "type": "Follow",
           "actor": "https://relay.example/actor",
           "object": "https://gallery.example/actor",
-          "inbox": "https://relay.example/inbox"
+          "inbox": "https://elsewhere.example/inbox"
         }
         """);
 
-        Assert.Single(repo.Subscriptions);
-        Assert.Equal("https://relay.example/inbox", repo.Subscriptions[0].RelayInbox);
-        Assert.Single(activityRepo.Outbound);
-        Assert.Equal("Accept", activityRepo.Outbound[0].Type);
+        Assert.Equal(followed ? 1 : 0, repo.Subscriptions.Count);
+        var sent = Assert.Single(activityRepo.Outbound);
+        Assert.Equal((answer, "https://relay.example/actor/inbox"), (sent.Type, sent.DestinationInbox));
+        Assert.Contains("https://relay.example/activities/1", sent.PayloadJson);
     }
 
-    [Fact]
-    public async Task ProcessRelayInboxAsync_Undo_RemovesSubscription()
+    [Theory]
+    [InlineData(null, 0)]
+    [InlineData("relay-follow", 1)]
+    public async Task ProcessRelayInboxAsync_Undo_RemovesOnlyARelayWeDontFollow(string? followId, int left)
     {
         var repo = new FakeRelaySubscriptionRepository();
-        repo.Subscriptions.Add(new RelaySubscription { RelayActorId = "https://relay.example/actor", RelayInbox = "https://relay.example/inbox" });
+        repo.Subscriptions.Add(new RelaySubscription { RelayActorId = "https://relay.example/actor", RelayInbox = "https://relay.example/inbox", FollowActivityId = followId });
         var service = BuildService(repo, new FakeActivityRepository(), enabled: true);
-        var request = BuildRequest();
 
-        await service.ProcessRelayInboxAsync(request, """
+        await service.ProcessRelayInboxAsync(BuildRequest(), """
         {
           "type": "Undo",
           "actor": "https://relay.example/actor"
         }
         """);
 
-        Assert.Empty(repo.Subscriptions);
+        Assert.Equal(left, repo.Subscriptions.Count);
     }
 
     [Fact]
     public async Task ListRelayInboxesAsync_MergesConfiguredAndSubscribed_WhenEnabled()
     {
         var repo = new FakeRelaySubscriptionRepository();
-        repo.Subscriptions.Add(new RelaySubscription { RelayActorId = "https://relay-a.example/actor", RelayInbox = "https://relay-a.example/inbox" });
+        repo.Subscriptions.Add(new RelaySubscription { RelayActorId = "https://relay-a.example/actor", RelayInbox = "https://relay-a.example/inbox", FollowActivityId = "relay-follow" });
         var options = Microsoft.Extensions.Options.Options.Create(new FederationOptions
         {
             DefaultAdminUsername = "admin",
@@ -79,7 +87,7 @@ public sealed class RelayServiceTests
             RelayInboxes = []
         });
 
-        return new RelayService(options, new TestRelayParticipationStore { Enabled = enabled }, repo, activityRepo);
+        return new RelayService(options, new TestRelayParticipationStore { Enabled = enabled }, repo, activityRepo, new StubRemoteActors());
     }
 
     private static HttpRequest BuildRequest()
@@ -107,28 +115,16 @@ public sealed class RelayServiceTests
     {
         public List<RelaySubscription> Subscriptions { get; } = [];
 
-        public Task<RelaySubscription> UpsertAsync(string relayActorId, string relayInbox, CancellationToken cancellationToken = default)
-        {
-            var existing = Subscriptions.FirstOrDefault(x => x.RelayActorId == relayActorId);
-            if (existing is not null)
-            {
-                existing.RelayInbox = relayInbox;
-                return Task.FromResult(existing);
-            }
+        public Task<bool> IsFollowedAsync(string actorId, CancellationToken cancellationToken = default)
+            => Task.FromResult(Subscriptions.Any(x => x.RelayActorId == actorId && x.FollowActivityId is not null));
 
-            var row = new RelaySubscription { RelayActorId = relayActorId, RelayInbox = relayInbox, Approved = true };
-            Subscriptions.Add(row);
-            return Task.FromResult(row);
-        }
+        public Task<IReadOnlyList<string>> ListUnusedInboxesAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
-        public Task<bool> RemoveAsync(string relayActorId, CancellationToken cancellationToken = default)
-        {
-            var removed = Subscriptions.RemoveAll(x => x.RelayActorId == relayActorId);
-            return Task.FromResult(removed > 0);
-        }
+        public Task<bool> RemoveFollowerAsync(string relayActorId, CancellationToken cancellationToken = default)
+            => Task.FromResult(Subscriptions.RemoveAll(x => x.RelayActorId == relayActorId && x.FollowActivityId is null) > 0);
 
-        public Task<IReadOnlyList<RelaySubscription>> ListApprovedAsync(int limit, CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<RelaySubscription>>(Subscriptions.Take(limit).ToList());
+        public Task<IReadOnlyList<RelaySubscription>> ListActiveAsync(int limit, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<RelaySubscription>>([.. Subscriptions.AsQueryable().Where(RelaySubscription.IsActive).Take(limit)]);
     }
 
     private sealed class FakeActivityRepository : IActivityRepository

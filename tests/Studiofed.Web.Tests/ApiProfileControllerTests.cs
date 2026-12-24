@@ -9,19 +9,21 @@ namespace Studiofed.Web.Tests;
 
 public sealed class ApiProfileControllerTests
 {
-    [Fact]
-    public async Task Update_UpdatesEmailForCurrentUser()
+    [Theory]
+    [InlineData("old@example.com", "new@example.com", false)]
+    [InlineData("old@example.com", "", false)]
+    [InlineData(null, "new@example.com", false)]
+    [InlineData("old@example.com", " Old@example.com", true)]
+    [InlineData(null, "", true)]
+    public async Task Update_DoesntChangeTheEmail(string? email, string sent, bool saved)
     {
-        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "old@example.com" };
-        var userRepo = new FakeUserRepository(user);
-        var controller = BuildController(userRepo: userRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null));
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = email };
+        var controller = BuildController(userRepo: new FakeUserRepository(user), authUser: AuthFor(user));
 
-        var result = await controller.Update(new UpdateProfileRequest("new@example.com"), CancellationToken.None);
+        var result = await controller.Update(new UpdateProfileRequest(sent, DisplayName: "Alice"), CancellationToken.None);
 
-        var ok = Assert.IsType<OkObjectResult>(result);
-        var payload = System.Text.Json.JsonSerializer.Serialize(ok.Value);
-        Assert.Contains("new@example.com", payload);
-        Assert.Equal("new@example.com", userRepo.User.Email);
+        Assert.Equal(saved, result is OkObjectResult);
+        Assert.Equal((email, saved ? "Alice" : string.Empty), (user.Email, user.DisplayName));
     }
 
     [Fact]
@@ -42,33 +44,6 @@ public sealed class ApiProfileControllerTests
         var result = await controller.Followers(20, CancellationToken.None);
 
         Assert.IsType<UnauthorizedResult>(result);
-    }
-
-    [Fact]
-    public async Task Update_ReturnsValidationProblem_WhenEmailInvalid()
-    {
-        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "old@example.com" };
-        var controller = BuildController(userRepo: new FakeUserRepository(user), authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null));
-
-        var result = await controller.Update(new UpdateProfileRequest("invalid-email"), CancellationToken.None);
-
-        Assert.IsType<ObjectResult>(result);
-        Assert.Equal("old@example.com", user.Email);
-    }
-
-    [Fact]
-    public async Task Update_ReturnsConflict_WhenEmailAlreadyInUse()
-    {
-        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "old@example.com" };
-        var userRepo = new FakeUserRepository(user)
-        {
-            EmailLookupOverride = new LocalUser { Id = Guid.NewGuid(), Username = "eve", Email = "taken@example.com" }
-        };
-        var controller = BuildController(userRepo: userRepo, authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null));
-
-        var result = await controller.Update(new UpdateProfileRequest("taken@example.com"), CancellationToken.None);
-
-        Assert.IsType<ConflictObjectResult>(result);
     }
 
     [Fact]
@@ -396,18 +371,6 @@ public sealed class ApiProfileControllerTests
     }
 
     [Fact]
-    public async Task Update_EmailOnly_IsNotSentToOtherServers()
-    {
-        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "old@example.com" };
-        var activityRepo = new FakeActivityRepository();
-        var controller = BuildController(userRepo: new FakeUserRepository(user), activityRepo: activityRepo, authUser: AuthFor(user));
-
-        _ = await controller.Update(new UpdateProfileRequest("new@example.com"), CancellationToken.None);
-
-        Assert.Empty(activityRepo.Outbound);
-    }
-
-    [Fact]
     public async Task Update_ChangesOnlyTheFieldsSent()
     {
         var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", Email = "a@example.com", DisplayName = "Alice", Summary = "old bio", AutoApproveFollows = true };
@@ -499,11 +462,11 @@ public sealed class ApiProfileControllerTests
             activityRepo: new FakeActivityRepository { ThrowOnAddOutbound = true },
             authUser: new AuthUser(user.Id, user.Username, user.Email, UserRole.User, null));
 
-        var result = await controller.Update(new UpdateProfileRequest("new@example.com"), CancellationToken.None);
+        var result = await controller.Update(new UpdateProfileRequest(DisplayName: "Alice"), CancellationToken.None);
 
         var ok = Assert.IsType<OkObjectResult>(result);
         Assert.NotNull(ok.Value);
-        Assert.Equal("new@example.com", user.Email);
+        Assert.Equal("Alice", user.DisplayName);
     }
 
     [Fact]

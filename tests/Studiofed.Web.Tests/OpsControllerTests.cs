@@ -186,6 +186,13 @@ public sealed class AdminControllerTests
         Assert.True(row.GetProperty("followedByUs").GetBoolean());
         Assert.Equal(System.Text.Json.JsonValueKind.Null, row.GetProperty("relayActorId").ValueKind);
 
+        db.RelaySubscriptions.Add(new RelaySubscription { RelayActorId = "https://old.example/actor", RelayInbox = "https://old.example/inbox", CreatedUtc = DateTimeOffset.UtcNow.AddDays(-1) });
+        await db.SaveChangesAsync();
+        status = System.Text.Json.JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await controller.RelayStatus(cancellationToken: CancellationToken.None)).Value);
+        var followsUs = status.GetProperty("subscriptions")[1];
+        Assert.Equal("inactive", followsUs.GetProperty("state").GetString());
+        Assert.IsType<NoContentResult>(await controller.UnsubscribeFromRelay(followsUs.GetProperty("Id").GetGuid(), CancellationToken.None));
+
         Assert.IsType<NoContentResult>(await controller.UnsubscribeFromRelay(id, CancellationToken.None));
         Assert.IsType<NotFoundResult>(await controller.UnsubscribeFromRelay(id, CancellationToken.None));
         Assert.Empty(db.RelaySubscriptions);

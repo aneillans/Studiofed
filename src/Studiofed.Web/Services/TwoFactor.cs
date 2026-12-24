@@ -373,7 +373,7 @@ public sealed class TwoFactor(
     private static AuthResult Failed(string error) => new(false, error, null, null);
 
     // The password, then (with two-factor on) an answer to a step-up challenge for this account. Null when both pass.
-    private async Task<string?> ProveAsync(HttpRequest request, LocalUser user, string? password, StepUp? stepUp, CancellationToken cancellationToken)
+    public async Task<string?> ProveAsync(HttpRequest request, LocalUser user, string? password, StepUp? stepUp, CancellationToken cancellationToken)
     {
         if (!PasswordMatches(user, password))
         {
@@ -543,6 +543,9 @@ public sealed class TwoFactor(
             {
                 session.RevokedUtc = now;
             }
+
+            // So may a change of email address.
+            EmailChanges.Drop(db, user);
         }
 
         user.TwoFactorEnabled = true;

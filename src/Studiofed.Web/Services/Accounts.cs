@@ -56,8 +56,9 @@ public sealed class Accounts(
             return "You're the only admin. Make someone else an admin before deleting your account.";
         }
 
-        await MarkDeletedAsync(user, urls.Base(request), cancellationToken);
-        return null;
+        // It may have been reset while the old one was being checked.
+        var proven = user.PasswordHash;
+        return await MarkDeletedAsync(user, urls.Base(request), () => Passwords.StillMatches(password, proven, user.PasswordHash) ? null : "Current password is incorrect.", cancellationToken);
     }
 
     public async Task<string?> SuspendAsync(HttpRequest request, Guid userId, Guid? actingUserId, CancellationToken cancellationToken = default)
@@ -73,13 +74,26 @@ public sealed class Accounts(
             return null;
         }
 
-        user.SuspendedUtc = DateTimeOffset.UtcNow;
-        user.LifecycleBaseUrl = urls.Base(request);
-        await EndSessionsAsync(user.Id, cancellationToken);
-        QueueActorUpdate(user, request);
-        await db.SaveChangesAsync(cancellationToken);
-        logger.LogInformation("Suspended account {Username}", user.Username);
-        return null;
+        return await AccountLock.RunAsync(db, user, async () =>
+        {
+            if (user.DeletedUtc is not null)
+            {
+                return "Account not found.";
+            }
+
+            if (user.SuspendedUtc is not null)
+            {
+                return null;
+            }
+
+            user.SuspendedUtc = DateTimeOffset.UtcNow;
+            user.LifecycleBaseUrl = urls.Base(request);
+            await EndSessionsAsync(user.Id, cancellationToken);
+            QueueActorUpdate(user, request);
+            await db.SaveChangesAsync(cancellationToken);
+            logger.LogInformation("Suspended account {Username}", user.Username);
+            return null;
+        }, cancellationToken);
     }
 
     public async Task<string?> UnsuspendAsync(HttpRequest request, Guid userId, Guid? actingUserId = null, CancellationToken cancellationToken = default)
@@ -113,7 +127,7 @@ public sealed class Accounts(
             return error;
         }
 
-        await MarkDeletedAsync(user, urls.Base(request), cancellationToken);
+        await MarkDeletedAsync(user, urls.Base(request), () => null, cancellationToken);
         return null;
     }
 
@@ -165,7 +179,7 @@ public sealed class Accounts(
                 .ToListAsync(cancellationToken);
             foreach (var user in expired)
             {
-                await MarkDeletedAsync(user, user.LifecycleBaseUrl, cancellationToken);
+                await MarkDeletedAsync(user, user.LifecycleBaseUrl, () => user.SuspendedUtc is null ? "No longer suspended." : null, cancellationToken);
                 worked++;
             }
         }
@@ -304,12 +318,24 @@ public sealed class Accounts(
     private Task<bool> OtherAdminExistsAsync(Guid userId, CancellationToken cancellationToken)
         => db.LocalUsers.AnyAsync(x => x.Role == UserRole.Admin && x.Id != userId, cancellationToken);
 
-    private async Task MarkDeletedAsync(LocalUser user, string? baseUrl, CancellationToken cancellationToken)
+    // refused says why not to after all, from the account as it is now.
+    private Task<string?> MarkDeletedAsync(LocalUser user, string? baseUrl, Func<string?> refused, CancellationToken cancellationToken) => AccountLock.RunAsync(db, user, async () =>
     {
+        if (user.DeletedUtc is not null)
+        {
+            return "Already deleted.";
+        }
+
+        if (refused() is { } reason)
+        {
+            return reason;
+        }
+
         var request = RequestFor(baseUrl);
         user.DeletedUtc = DateTimeOffset.UtcNow;
         user.LifecycleBaseUrl = baseUrl;
         user.Email = null;
+        EmailChanges.Drop(db, user);
         user.PasswordHash = null;
         user.DisplayName = string.Empty;
         user.Summary = string.Empty;
@@ -334,7 +360,8 @@ public sealed class Accounts(
 
         await db.SaveChangesAsync(cancellationToken);
         logger.LogInformation("Deleted account {Username}; telling {Count} inboxes", user.Username, inboxes.Count);
-    }
+        return null;
+    }, cancellationToken);
 
     // Mastodon's reach for a Delete of the actor: followers' inboxes and relays, then the inboxes of those it follows
     // and of those its posts and comments mention.
@@ -358,7 +385,7 @@ public sealed class Accounts(
                 .ToListAsync(cancellationToken))
             .SelectMany(x => x)
             .Select(x => x.Inbox ?? string.Empty);
-        var relayInboxes = await relays.ListRelayInboxesAsync(cancellationToken);
+        var relayInboxes = (await relays.ListRelayInboxesAsync(cancellationToken)).Concat(await relays.ListUnusedRelayInboxesAsync(cancellationToken));
         return followers.Concat(relayInboxes).Concat(following).Concat(mentioned)
             .Where(x => !string.IsNullOrWhiteSpace(x))
             .Distinct(StringComparer.Ordinal)
@@ -400,10 +427,7 @@ public sealed class Accounts(
         }
 
         // Apps and personal tokens too: they'd otherwise keep acting for the account.
-        foreach (var token in await db.AppTokens.Where(x => x.LocalUserId == userId && x.RevokedUtc == null).ToListAsync(cancellationToken))
-        {
-            token.RevokedUtc = now;
-        }
+        await AppAuthorizations.EndAccessAsync(db, userId, cancellationToken);
     }
 
     private async Task DeleteObjectAsync(string key, bool renditions, CancellationToken cancellationToken)

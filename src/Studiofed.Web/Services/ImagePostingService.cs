@@ -123,7 +123,7 @@ public sealed class ImagePostingService : IImagePostingService
                 if (audience != Audience.None)
                 {
                     var create = _activityPubService.BuildCreateActivity(request, post);
-                    var known = await KnownInboxesAsync(post, audience, [], cancellationToken);
+                    var known = await KnownInboxesAsync(post, audience, cancellationToken);
                     QueueOutboxEntry(post, audience, create);
                     QueueDeliveries(post, "Create", create, known.Of(audience).Concat(known.OfMentioned(post.Mentions)));
                 }
@@ -281,7 +281,7 @@ public sealed class ImagePostingService : IImagePostingService
     {
         var before = AudienceFor(previousVisibility);
         var after = AudienceFor(post.Visibility);
-        var known = await KnownInboxesAsync(post, before | after, [], cancellationToken);
+        var known = await KnownInboxesAsync(post, before | after, cancellationToken);
         var waiting = await _activityRepository.ListWaitingInboxesAsync(ObjectKey(post), cancellationToken);
         var kept = post.Mentions.Where(x => held.Any(h => h.Uri == x.Uri)).ToList();
         var dropped = known.OfMentioned(held.Where(x => kept.All(k => k.Uri != x.Uri))).ToList();
@@ -311,8 +311,12 @@ public sealed class ImagePostingService : IImagePostingService
 
         // A server keeps one copy of a post for everyone on it, and may not take it again after a Delete, so there's none
         // where someone keeps it. A relay passes it on to other servers, which are to lose it whoever is on the relay's.
+        // One we no longer send posts to may be any server that once followed us, so it counts as those do.
+        // Once it can't be boosted, servers that have it through a boost, like or comment lose it too.
         var keeping = has.Select(ServerOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var lost = known.Of(before & ~after & Audience.Followers).Concat(losing).Where(x => !keeping.Contains(ServerOf(x)))
+        var elsewhere = narrower && !after.HasFlag(Audience.Outbox) ? await HeldElsewhereAsync(post, cancellationToken) : [];
+        var unused = (before & ~after).HasFlag(Audience.Relays) ? await _relayService.ListUnusedRelayInboxesAsync(cancellationToken) : [];
+        var lost = known.Of(before & ~after & Audience.Followers).Concat(losing).Concat(elsewhere).Concat(unused).Where(x => !keeping.Contains(ServerOf(x)))
             .Concat(known.Of(before & ~after & Audience.Relays).Where(x => !has.Contains(x)));
         QueueDeliveries(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, previousVisibility), lost);
 
@@ -344,21 +348,19 @@ public sealed class ImagePostingService : IImagePostingService
 
     public async Task DeletePostAsync(HttpRequest request, ImagePost post, CancellationToken cancellationToken = default)
     {
-        // As Mastodon does, the Delete also goes to the followers of people here who boosted the post: their
-        // servers may hold it only because of the boost. The boosts go with the post, so they're read first.
-        var boosters = (await _announces.GetByPostAsync(post.Id, int.MaxValue, cancellationToken))
-            .Where(x => x.LocalUserId is { } id && id != post.OwnerId)
-            .Select(x => x.LocalUserId!.Value)
-            .ToList();
+        // Read first, as the boosts, likes and comments go with the post. Whoever can see it now, they may hold it from
+        // when more people could.
+        var elsewhere = await HeldElsewhereAsync(post, cancellationToken);
         var deleted = await _imageRepository.DeleteAsync(post.Id, async () =>
         {
             // What hasn't gone out yet no longer should; servers may hold the post all the same, so they get a Delete.
             var audience = AudienceFor(post.Visibility);
-            var known = await KnownInboxesAsync(post, audience, boosters, cancellationToken);
+            var known = await KnownInboxesAsync(post, audience, cancellationToken);
             var waiting = await _activityRepository.ListWaitingInboxesAsync(ObjectKey(post), cancellationToken);
             await _activityRepository.CancelWaitingAsync(ObjectKey(post), cancellationToken: cancellationToken);
             await _activityRepository.RemoveOutboundAsync(OutboxActivityId(post.Id), cancellationToken);
-            QueueDeliveries(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, post.Visibility), known.Of(audience).Concat(known.OfMentioned(post.Mentions)).Concat(waiting));
+            var unused = audience.HasFlag(Audience.Relays) ? await _relayService.ListUnusedRelayInboxesAsync(cancellationToken) : [];
+            QueueDeliveries(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, post.Visibility), known.Of(audience).Concat(unused).Concat(known.OfMentioned(post.Mentions)).Concat(waiting).Concat(elsewhere));
         }, cancellationToken);
         if (deleted)
         {
@@ -405,7 +407,7 @@ public sealed class ImagePostingService : IImagePostingService
         }
     }
 
-    // Where followers (the owner's, and those of any boosters) and relays are reached.
+    // Where the owner's followers and relays are reached.
     private sealed record KnownInboxes(IReadOnlyList<FollowerInbox> Followers, IReadOnlyList<string> Relays)
     {
         public IEnumerable<string> Of(Audience audience)
@@ -417,9 +419,21 @@ public sealed class ImagePostingService : IImagePostingService
             => mentions.Select(x => x.Inbox).OfType<string>().Except(Followers.Select(x => x.Inbox), StringComparer.Ordinal);
     }
 
-    private async Task<KnownInboxes> KnownInboxesAsync(ImagePost post, Audience audience, IReadOnlyList<Guid> boosters, CancellationToken cancellationToken) => new(
-        audience.HasFlag(Audience.Followers) ? await _followRequestRepository.ListFollowerInboxesAsync([post.OwnerId, .. boosters], cancellationToken) : [],
+    private async Task<KnownInboxes> KnownInboxesAsync(ImagePost post, Audience audience, CancellationToken cancellationToken) => new(
+        audience.HasFlag(Audience.Followers) ? await _followRequestRepository.ListFollowerInboxesAsync([post.OwnerId], cancellationToken) : [],
         audience.HasFlag(Audience.Relays) ? await _relayService.ListRelayInboxesAsync(cancellationToken) : []);
+
+    // Where else a post is held, whoever follows its owner. As on Mastodon, that's by the people elsewhere who boosted,
+    // liked or commented on it, and by the followers of people here who boosted it.
+    private async Task<IReadOnlyList<string>> HeldElsewhereAsync(ImagePost post, CancellationToken cancellationToken)
+    {
+        var boosters = (await _announces.GetByPostAsync(post.Id, int.MaxValue, cancellationToken))
+            .Where(x => x.LocalUserId is { } id && id != post.OwnerId)
+            .Select(x => x.LocalUserId!.Value)
+            .ToList();
+        var followers = boosters.Count > 0 ? await _followRequestRepository.ListFollowerInboxesAsync(boosters, cancellationToken) : [];
+        return [.. followers.Concat(await _announces.ListInteractingInboxesAsync(post.Id, cancellationToken)).Select(x => x.Destination).Distinct(StringComparer.Ordinal)];
+    }
 
     private static string ServerOf(string inbox) => PostgresFederationMonitor.HostOf(inbox);
 

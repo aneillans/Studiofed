@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261224170500_DeliveryOrder";
+    public override string LastMigrationId => "20261224193846_EmailChange";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -946,6 +946,13 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<string>("Email")
                     .HasColumnType("text");
 
+                b.Property<DateTimeOffset?>("EmailChangeExpiresUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("EmailChangeTokenHash")
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
                 b.Property<bool>("ExpandContentWarnings")
                     .HasColumnType("boolean");
 
@@ -971,6 +978,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<string>("PasswordHash")
                     .HasColumnType("text");
+
+                b.Property<string>("PendingEmail")
+                    .HasMaxLength(320)
+                    .HasColumnType("character varying(320)");
 
                 b.Property<DateTimeOffset?>("PoliciesAcceptedUtc")
                     .HasColumnType("timestamp with time zone");
@@ -1057,6 +1068,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("Email")
                     .IsUnique();
+
+                b.HasIndex("EmailChangeTokenHash");
 
                 b.HasIndex("SuspendedUtc");
 
