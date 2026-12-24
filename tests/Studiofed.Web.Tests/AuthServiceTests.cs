@@ -508,7 +508,7 @@ public sealed class AuthServiceTests
             return Task.CompletedTask;
         }
 
-        public Task QueueRemoteModerationReportAsync(ModerationReport report, string remoteActorId, string? remoteTargetId, CancellationToken cancellationToken = default)
+        public Task QueueRemoteModerationReportAsync(string remoteActorId, IReadOnlyList<ReportNotice> reports, CancellationToken cancellationToken = default)
             => Task.CompletedTask;
     }
 }

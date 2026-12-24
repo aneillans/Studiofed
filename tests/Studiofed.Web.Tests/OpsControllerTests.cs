@@ -332,6 +332,9 @@ public sealed class AdminControllerTests
         public Task<IReadOnlyList<ModerationReport>> ListReportsAsync(string? status, int limit, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<ModerationReport>>(new List<ModerationReport>());
 
+        public Task<(IReadOnlySet<Guid> Posts, IReadOnlyDictionary<Guid, Comment> Comments)> FindReportedAsync(IReadOnlyCollection<ModerationReport> reports, CancellationToken cancellationToken = default)
+            => Task.FromResult<(IReadOnlySet<Guid>, IReadOnlyDictionary<Guid, Comment>)>((new HashSet<Guid>(), new Dictionary<Guid, Comment>()));
+
         public Task<ModerationReport?> ResolveReportAsync(Guid id, CancellationToken cancellationToken = default)
             => Task.FromResult<ModerationReport?>(null);
     }

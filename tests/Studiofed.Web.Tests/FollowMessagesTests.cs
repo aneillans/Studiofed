@@ -247,21 +247,6 @@ public sealed class FollowMessagesTests
     }
 
     [Fact]
-    public async Task AFlagThatArrivesTwice_IsOneReport_AndSomeoneElsesIdDoesntCount()
-    {
-        var (db, _) = New();
-        AddUser(db, "alice");
-        var flag = Json(new { id = "https://remote.example/flags/1", type = "Flag", actor = Carol, @object = $"{Base}/users/alice", content = "spam" });
-        // The id is on another server than its actor's, so it isn't taken as given.
-        await Receive(db, "alice", Json(new { id = "https://remote.example/flags/1", type = "Create", actor = Dave }));
-
-        await Receive(db, "alice", flag);
-        await Receive(db, "alice", flag);
-
-        Assert.Single(db.ModerationReports);
-    }
-
-    [Fact]
     public async Task WhatWasSavedAtTheSameMomentByAnotherRequest_IsAppliedAgain()
     {
         var (db, saves) = New();
@@ -539,8 +524,6 @@ public sealed class FollowMessagesTests
             new PostgresFollowRequestRepository(db),
             new PostgresBlockedDomainRepository(db),
             new PostgresBlockedUserRepository(db),
-            new PostgresModerationRepository(db),
-            new NoEmail(),
             new PostgresActivityRepository(db),
             ActivityPub,
             new HttpContextAccessor { HttpContext = Request().HttpContext },

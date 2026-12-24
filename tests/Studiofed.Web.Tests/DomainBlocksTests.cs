@@ -238,6 +238,37 @@ public sealed class DomainBlocksTests
     }
 
     [Fact]
+    public async Task Purge_ThatFailsForSomeServers_GoesOnWithTheRest_AndTriesThemAgain()
+    {
+        var saves = new FailingSaves();
+        var db = new AppDbContext(TestInbox.NewOptions(saves));
+        var alice = AddUser(db, "alice");
+        var start = DateTimeOffset.UtcNow.AddDays(-1);
+        for (var i = 0; i < 7; i++)
+        {
+            var uri = $"https://s{i}.example/users/bob";
+            db.RemoteActors.Add(new RemoteActor { Uri = uri, Username = "bob", Domain = $"s{i}.example", Inbox = $"{uri}/inbox" });
+            AddRemoteFollower(db, alice, uri);
+            db.BlockedDomains.Add(new BlockedDomain { Domain = $"s{i}.example", Severity = DomainBlockSeverity.Suspend, CreatedUtc = start.AddMinutes(i) });
+        }
+
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var blocks = TestDomainBlocks.For(db);
+
+        // The six oldest fail.
+        saves.Refuse = x => x is FollowRequest follow && !follow.RemoteActorId.Contains("s6.");
+        Assert.Equal(1, await blocks.RunDueAsync());
+        Assert.Equal(["s6.example"], db.BlockedDomains.AsNoTracking().Where(x => x.PurgedUtc != null).Select(x => x.Domain));
+        Assert.Equal(6, db.FollowRequests.AsNoTracking().Count());
+
+        saves.Refuse = null;
+        Assert.Equal(6, await blocks.RunDueAsync());
+        Assert.Empty(db.FollowRequests.AsNoTracking());
+        Assert.Equal(7, db.FederatedActivities.AsNoTracking().Count(x => x.Type == "Reject"));
+    }
+
+    [Fact]
     public async Task Purge_IsNotNeededForALimitedServer_OrABlockMadeBeforePurgesExisted()
     {
         var db = TestInbox.NewDb();

@@ -27,6 +27,7 @@ public sealed class FederationController : ControllerBase
     private readonly IBoosts? _boosts;
     private readonly ILocalBoosts? _localBoosts;
     private readonly AccountMoves? _moves;
+    private readonly RemoteReports? _reports;
     private readonly IRelayFollows? _relayFollows;
     private readonly IRelayParticipationStore? _relayParticipation;
     private readonly ForwardedActivities? _forwarded;
@@ -52,12 +53,14 @@ public sealed class FederationController : ControllerBase
         IRelayParticipationStore? relayParticipation = null,
         ILocalBoosts? localBoosts = null,
         ForwardedActivities? forwarded = null,
-        ILogger<FederationController>? logger = null)
+        ILogger<FederationController>? logger = null,
+        RemoteReports? reports = null)
     {
         _forwarded = forwarded;
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<FederationController>.Instance;
         _localBoosts = localBoosts;
         _moves = moves;
+        _reports = reports;
         _relayFollows = relayFollows;
         _relayParticipation = relayParticipation;
         _remotePosts = remotePosts;
@@ -491,11 +494,14 @@ public sealed class FederationController : ControllerBase
         // servers (above), and nothing else it sends is acted on.
         if (!relayed)
         {
-            await HandleInteractionsAsync(root, cancellationToken);
+            if (!await HandleInteractionsAsync(root, cancellationToken))
+            {
+                return StatusCode(StatusCodes.Status503ServiceUnavailable);
+            }
 
             // A suspended account's inbox still takes deliveries for the instance (above), but follows and the like
             // for the account itself wait until it's back.
-            if (recipient.SuspendedUtc is null)
+            if (recipient.SuspendedUtc is null && !RemoteReports.IsReport(root))
             {
                 await _federationInboxService.ProcessInboundAsync(recipient.Username, body, cancellationToken);
             }
@@ -566,7 +572,10 @@ public sealed class FederationController : ControllerBase
             return Accepted();
         }
 
-        await HandleInteractionsAsync(root, cancellationToken);
+        if (!await HandleInteractionsAsync(root, cancellationToken))
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
 
         // A relay answering the instance actor's Follow. Relays deliver to the shared inbox the instance actor
         // advertises (AodeRelay does), not only to /actor/inbox; answers to anything but a pending relay Follow
@@ -576,10 +585,8 @@ public sealed class FederationController : ControllerBase
             await _relayFollows.HandleResponseAsync(root, cancellationToken);
         }
 
-        if (string.Equals(InboundChecks.Text(root, "type"), "Flag", StringComparison.OrdinalIgnoreCase)
-            && !string.IsNullOrWhiteSpace(_federationOptions.DefaultAdminUsername))
+        if (RemoteReports.IsReport(root))
         {
-            await _federationInboxService.ProcessInboundAsync(_federationOptions.DefaultAdminUsername, body, cancellationToken);
             return Accepted();
         }
 
@@ -634,7 +641,8 @@ public sealed class FederationController : ControllerBase
     }
 
     // Likes, comments and boosts concern a post, not an addressee, so they're applied once whichever inbox they reach.
-    private async Task HandleInteractionsAsync(JsonElement root, CancellationToken cancellationToken)
+    // False when the activity can't be handled yet, and should be sent again.
+    private async Task<bool> HandleInteractionsAsync(JsonElement root, CancellationToken cancellationToken)
     {
         await _likes.HandleAsync(Request, root, cancellationToken);
         if (_comments is not null)
@@ -648,10 +656,18 @@ public sealed class FederationController : ControllerBase
         }
 
         // A Move concerns everyone here who follows its actor, so it's also handled once.
-        if (_moves is not null)
+        if (_moves is not null && !await _moves.HandleAsync(Request, root, cancellationToken))
         {
-            await _moves.HandleAsync(Request, root, cancellationToken);
+            return false;
         }
+
+        // A report is for whoever runs the server, so it needs no recipient.
+        if (_reports is not null)
+        {
+            await _reports.HandleAsync(Request, root, cancellationToken);
+        }
+
+        return true;
     }
 
     // Local accounts an activity names: in to and cc, as its object (a Follow), or inside its object

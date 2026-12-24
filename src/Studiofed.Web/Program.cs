@@ -113,6 +113,7 @@ builder.Services.AddScoped<Invites>();
 builder.Services.AddHostedService<SignUpCleanupService>();
 builder.Services.AddScoped<Accounts>();
 builder.Services.AddScoped<AccountMoves>();
+builder.Services.AddScoped<RemoteReports>();
 builder.Services.AddScoped<Albums>();
 builder.Services.AddScoped<Policies>();
 builder.Services.AddScoped<Announcements>();

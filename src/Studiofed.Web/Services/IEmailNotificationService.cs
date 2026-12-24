@@ -2,10 +2,13 @@ using Studiofed.Web.Models;
 
 namespace Studiofed.Web.Services;
 
+/// <summary>A stored report, and links to what it names, for the email about it.</summary>
+public sealed record ReportNotice(ModerationReport Report, IReadOnlyList<string> Links);
+
 public interface IEmailNotificationService
 {
     Task QueuePasswordResetAsync(LocalUser user, string resetToken, DateTimeOffset expiresUtc, CancellationToken cancellationToken = default);
-    Task QueueRemoteModerationReportAsync(ModerationReport report, string remoteActorId, string? remoteTargetId, CancellationToken cancellationToken = default);
+    Task QueueRemoteModerationReportAsync(string remoteActorId, IReadOnlyList<ReportNotice> reports, CancellationToken cancellationToken = default);
 
     /// <summary>The link that confirms a new account's email address.</summary>
     Task QueueEmailConfirmationAsync(string email, string username, string confirmLink, CancellationToken cancellationToken = default);

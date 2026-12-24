@@ -387,7 +387,7 @@ public sealed class FederationHttpTests
         var urls = new PublicUrls(options);
         var follows = new Follows(db, actors, new ActivityPubService(options), new PostgresActivityRepository(db), urls);
         // Relays are only told of moves from here.
-        var moves = new AccountMoves(db, follows, actors, null!, urls, Microsoft.Extensions.Options.Options.Create(new AccountOptions()), NullLogger<AccountMoves>.Instance);
+        var moves = new AccountMoves(db, follows, actors, null!, urls, new LocalClusterLock(), Microsoft.Extensions.Options.Options.Create(new AccountOptions()), NullLogger<AccountMoves>.Instance);
 
         await moves.HandleAsync(new DefaultHttpContext().Request, System.Text.Json.JsonSerializer.SerializeToElement(
             new { id = $"{OldCarol}#moves/1", type = "Move", actor = OldCarol, @object = OldCarol, target = Carol }));

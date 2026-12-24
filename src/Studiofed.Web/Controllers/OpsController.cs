@@ -225,7 +225,22 @@ public sealed class OpsController(
         }
 
         var rows = await moderationRepository.ListReportsAsync(status, Math.Clamp(limit, 1, 500), cancellationToken);
-        return Ok(rows.Select(x => new { x.Id, x.ReporterUsername, x.TargetActorId, x.TargetPostId, x.Reason, x.Status, x.CreatedUtc, x.ResolvedUtc }));
+        var (posts, comments) = await moderationRepository.FindReportedAsync(rows, cancellationToken);
+        return Ok(rows.Select(x => new
+        {
+            x.Id,
+            x.ReporterUsername,
+            x.TargetActorId,
+            x.TargetPostId,
+            Posts = PostgresModerationRepository.PostsOf(x).Select(id => new { Id = id, Found = posts.Contains(id) }),
+            Comments = x.TargetCommentIds.Select(id => comments.TryGetValue(id, out var comment)
+                ? new { Id = id, Found = true, comment.PostId, comment.RemotePostId, Content = PostgresModerationRepository.OpenText(comment) }
+                : new { Id = id, Found = false, PostId = (Guid?)null, RemotePostId = (Guid?)null, Content = (string?)null }),
+            x.Reason,
+            x.Status,
+            x.CreatedUtc,
+            x.ResolvedUtc
+        }));
     }
 
     [HttpPost("moderation/reports/{id:guid}/resolve")]

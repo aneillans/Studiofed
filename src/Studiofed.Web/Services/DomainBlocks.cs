@@ -366,21 +366,35 @@ public sealed class DomainBlocks(AppDbContext db, IActivityPubService activityPu
                 withComment && x.PublicComment.Length > 0 ? x.PublicComment : null))];
     }
 
-    /// <summary>Purges servers suspended, or blocked with reject media, since the last run. Returns how many it did.</summary>
-    public async Task<int> RunDueAsync(int maxBlocks = 5, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Purges servers suspended, or blocked with reject media, since the last run, each on its own: one that fails is
+    /// logged and left for the next run. Returns how many it did.
+    /// </summary>
+    public async Task<int> RunDueAsync(CancellationToken cancellationToken = default)
     {
         var due = await db.BlockedDomains
             .Where(x => x.PurgedUtc == null && (x.Severity == DomainBlockSeverity.Suspend || x.RejectMedia))
             .OrderBy(x => x.CreatedUtc)
             .Select(x => x.Id)
-            .Take(maxBlocks)
             .ToListAsync(cancellationToken);
+        var done = 0;
         foreach (var id in due)
         {
-            await PurgeAsync(id, cancellationToken);
+            try
+            {
+                await PurgeAsync(id, cancellationToken);
+                done++;
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(ex, "Purging for domain block {BlockId} failed; it's tried again on the next run", id);
+            }
+
+            // What one left unsaved isn't the next one's to save.
+            db.ChangeTracker.Clear();
         }
 
-        return due.Count;
+        return done;
     }
 
     /// <summary>
@@ -621,9 +635,7 @@ public sealed class DomainBlockPurgeService(IServiceScopeFactory scopeFactory, I
 
                 using var scope = scopeFactory.CreateScope();
                 var blocks = scope.ServiceProvider.GetRequiredService<DomainBlocks>();
-                while (await blocks.RunDueAsync(cancellationToken: stoppingToken) > 0)
-                {
-                }
+                await blocks.RunDueAsync(stoppingToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

@@ -66,6 +66,28 @@ public sealed class PostgresModerationRepository(AppDbContext dbContext) : IMode
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<(IReadOnlySet<Guid> Posts, IReadOnlyDictionary<Guid, Comment> Comments)> FindReportedAsync(IReadOnlyCollection<ModerationReport> reports, CancellationToken cancellationToken = default)
+    {
+        var postIds = reports.SelectMany(PostsOf).Distinct().ToList();
+        var commentIds = reports.SelectMany(x => x.TargetCommentIds).Distinct().ToList();
+        var posts = await dbContext.ImagePosts.Where(x => postIds.Contains(x.Id)).Select(x => x.Id).ToListAsync(cancellationToken);
+        var comments = await dbContext.Comments.AsNoTracking().Include(x => x.Post).Include(x => x.RemotePost).Where(x => commentIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, cancellationToken);
+        return (posts.ToHashSet(), comments);
+    }
+
+    /// <summary>Every post a report names, whether staff here made it or another server.</summary>
+    public static IEnumerable<Guid> PostsOf(ModerationReport report)
+        => report.TargetPostId is { } id ? report.TargetPostIds.Prepend(id).Distinct() : report.TargetPostIds;
+
+    /// <summary>
+    /// A reported comment's text, for staff: only what anyone with the link could read. A comment stays as it was when
+    /// its post is restricted, so both count.
+    /// </summary>
+    public static string? OpenText(Comment comment)
+        => comment.IsOpen() && (comment.Post?.Visibility.IsLinkReadable() ?? comment.RemotePost?.Visibility is RemotePostVisibility.Public or RemotePostVisibility.Unlisted)
+            ? comment.Content
+            : null;
+
     public async Task<ModerationReport?> ResolveReportAsync(Guid id, CancellationToken cancellationToken = default)
     {
         var row = await dbContext.ModerationReports.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);

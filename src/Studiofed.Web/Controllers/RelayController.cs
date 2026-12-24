@@ -11,7 +11,8 @@ public sealed class RelayController(
     InboxTrust inboxTrust,
     IRelayFollows? relayFollows = null,
     ForwardedActivities? forwarded = null,
-    ILogger<RelayController>? logger = null) : ControllerBase
+    ILogger<RelayController>? logger = null,
+    RemoteReports? reports = null) : ControllerBase
 {
     [HttpGet("/actor")]
     public async Task<IActionResult> RelayActor(CancellationToken cancellationToken)
@@ -112,6 +113,16 @@ public sealed class RelayController(
 
             root = confirmed.RootElement;
             body = root.GetRawText();
+        }
+
+        if (RemoteReports.IsReport(root))
+        {
+            if (reports is not null)
+            {
+                await reports.HandleAsync(Request, root, cancellationToken);
+            }
+
+            return Accepted();
         }
 
         // A relay we subscribed to answering our Follow.

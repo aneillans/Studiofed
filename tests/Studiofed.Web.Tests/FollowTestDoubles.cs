@@ -24,7 +24,7 @@ internal sealed class NoFollows : IFollows
 }
 
 /// <summary>Sends no email.</summary>
-internal sealed class NoEmail : IEmailNotificationService
+internal class NoEmail : IEmailNotificationService
 {
     public Task QueueEmailConfirmationAsync(string email, string username, string confirmLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task QueueEmailChangeAsync(string newEmail, string username, string confirmLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -36,7 +36,7 @@ internal sealed class NoEmail : IEmailNotificationService
     public Task<bool> QueuePolicyChangeAsync(string email, string username, string title, DateOnly? effectiveDate, string? changelog, string pageLink, CancellationToken cancellationToken = default) => Task.FromResult(true);
 
     public Task QueuePasswordResetAsync(LocalUser user, string resetToken, DateTimeOffset expiresUtc, CancellationToken cancellationToken = default) => Task.CompletedTask;
-    public Task QueueRemoteModerationReportAsync(ModerationReport report, string remoteActorId, string? remoteTargetId, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task QueueRemoteModerationReportAsync(string remoteActorId, IReadOnlyList<ReportNotice> reports, CancellationToken cancellationToken = default) => Task.CompletedTask;
 }
 
 /// <summary>An IMentions that finds nobody.</summary>
@@ -201,4 +201,16 @@ internal static class TestInbox
 
     /// <summary>Marks the request as signed by <paramref name="actor"/>, as the signature middleware does.</summary>
     public static void SignedBy(this HttpContext context, string actor) => context.Items[SignatureVerificationMiddleware.SignedActorKey] = actor;
+}
+
+/// <summary>Refuses to save anything <see cref="Refuse"/> picks out of what has changed.</summary>
+internal sealed class FailingSaves : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+{
+    public Func<object, bool>? Refuse { get; set; }
+
+    public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> SavingChangesAsync(
+        Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData, Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        => Refuse is { } refuse && eventData.Context!.ChangeTracker.Entries().Any(x => x.State != EntityState.Unchanged && refuse(x.Entity))
+            ? throw new DbUpdateException("No room.")
+            : ValueTask.FromResult(result);
 }

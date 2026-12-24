@@ -145,7 +145,7 @@ internal static class InteractionKit
     /// The federation endpoints over <paramref name="db"/>, with <paramref name="body"/> as the request body; posts
     /// they fetch come from <paramref name="remote"/>.
     /// </summary>
-    public static FederationController Federation(AppDbContext db, string body = "{}", StubRemoteActors? remote = null, IRelayFollows? relayFollows = null, IRelayParticipationStore? relayParticipation = null)
+    public static FederationController Federation(AppDbContext db, string body = "{}", StubRemoteActors? remote = null, IRelayFollows? relayFollows = null, IRelayParticipationStore? relayParticipation = null, RemoteReports? reports = null, AccountMoves? moves = null)
     {
         var controller = new FederationController(
             new ActivityPubService(Options()),
@@ -165,7 +165,9 @@ internal static class InteractionKit
             relayFollows: relayFollows,
             relayParticipation: relayParticipation,
             localBoosts: TestBoosts.For(db),
-            forwarded: new ForwardedActivities(remote ?? new StubRemoteActors(), NullLogger<ForwardedActivities>.Instance))
+            forwarded: new ForwardedActivities(remote ?? new StubRemoteActors(), NullLogger<ForwardedActivities>.Instance),
+            reports: reports,
+            moves: moves)
         {
             ControllerContext = Context()
         };
