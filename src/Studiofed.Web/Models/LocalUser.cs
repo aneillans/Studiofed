@@ -113,6 +113,13 @@ public sealed class LocalUser : IEmojiText
     /// </summary>
     public bool TwoFactorEnabled { get; set; }
 
+    /// <summary>The address the account is changing to, until its owner opens the link sent there (see <see cref="Services.EmailChanges"/>).</summary>
+    public string? PendingEmail { get; set; }
+    public string? EmailChangeTokenHash { get; set; }
+
+    /// <summary>When the last link sent stops working. Kept once it's used or dropped, as it also says when that was sent.</summary>
+    public DateTimeOffset? EmailChangeExpiresUtc { get; set; }
+
     public ICollection<ImagePost> Posts { get; set; } = new List<ImagePost>();
 
     // Custom emoji in the text: see Services.CustomEmojis.AttachAsync.

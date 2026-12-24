@@ -237,12 +237,43 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
             return (null, new OAuthError("invalid_grant", stored.CodeChallenge is not null ? "Wrong or missing code_verifier." : "client_secret is required without PKCE."));
         }
 
-        stored.UsedUtc = DateTimeOffset.UtcNow;
-        var token = new AppToken { LocalUserId = stored.LocalUserId, AppId = app.Id, Scopes = stored.Scopes };
-        var grant = Renew(token, app);
-        db.AppTokens.Add(token);
-        await db.SaveChangesAsync(cancellationToken);
-        return (grant, null);
+        TokenGrant? grant = null;
+        var user = await db.LocalUsers.IgnoreQueryFilters().FirstAsync(x => x.Id == stored.LocalUserId, cancellationToken);
+        var refused = await AccountLock.RunAsync(db, user, async () =>
+        {
+            // It may have been used meanwhile, or ended with the account's other access.
+            await db.Entry(stored).ReloadAsync(cancellationToken);
+            if (stored.UsedUtc is not null || !user.IsActive)
+            {
+                return "The code is unknown, used, expired or for another app.";
+            }
+
+            stored.UsedUtc = DateTimeOffset.UtcNow;
+            var token = new AppToken { LocalUserId = stored.LocalUserId, AppId = app.Id, Scopes = stored.Scopes };
+            grant = Renew(token, app);
+            db.AppTokens.Add(token);
+            await db.SaveChangesAsync(cancellationToken);
+            return null;
+        }, cancellationToken);
+        return refused is null ? (grant, null) : (null, new OAuthError("invalid_grant", refused));
+    }
+
+    /// <summary>
+    /// Ends every app's and personal token of an account when it's next saved, and codes not yet swapped for one, as
+    /// Mastodon's revoke_access! does.
+    /// </summary>
+    public static async Task EndAccessAsync(AppDbContext db, Guid userId, CancellationToken cancellationToken)
+    {
+        var now = DateTimeOffset.UtcNow;
+        foreach (var token in await db.AppTokens.Where(x => x.LocalUserId == userId && x.RevokedUtc == null).ToListAsync(cancellationToken))
+        {
+            token.RevokedUtc = now;
+        }
+
+        foreach (var code in await db.OAuthCodes.Where(x => x.LocalUserId == userId && x.UsedUtc == null).ToListAsync(cancellationToken))
+        {
+            code.UsedUtc = now;
+        }
     }
 
     /// <summary>

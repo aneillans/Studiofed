@@ -15,7 +15,7 @@ import { PublicProfilePage } from './pages/PublicProfilePage';
 import { AlbumPage } from './pages/AlbumPage';
 import { AuthPage } from './pages/AuthPage';
 import { AuthorizePage } from './pages/AuthorizePage';
-import { ApplicationReplyPage, ConfirmEmailPage } from './pages/SignUpPages';
+import { ApplicationReplyPage, ConfirmEmailPage, ConfirmNewEmailPage } from './pages/SignUpPages';
 import { AboutPage, PolicyPage, RulesPage } from './pages/PolicyPages';
 
 function ShellRoutes() {
@@ -61,6 +61,7 @@ export function App() {
               <Route path="/oauth/authorize" element={<AuthorizePage />} />
               <Route path="/invite/:code" element={<AuthPage />} />
               <Route path="/confirm-email" element={<ConfirmEmailPage />} />
+              <Route path="/confirm-new-email" element={<ConfirmNewEmailPage />} />
               <Route path="/join/reply" element={<ApplicationReplyPage />} />
               <Route path="/*" element={<ShellRoutes />} />
             </Routes>

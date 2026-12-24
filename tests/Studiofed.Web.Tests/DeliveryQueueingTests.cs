@@ -498,6 +498,101 @@ public sealed class DeliveryQueueingTests
         Assert.Equal([("Delete", relay)], (await ClaimAsync(saves)).Select(x => (x.Type, x.DestinationInbox!)));
     }
 
+    [Theory]
+    [InlineData(PostVisibility.Unlisted, false)]
+    [InlineData(PostVisibility.FollowersOnly, true)]
+    [InlineData(PostVisibility.Private, true)]
+    [InlineData(null, true)]
+    public async Task ServersHoldingAPostThroughABoostLikeOrComment_LoseItWithTheRest(PostVisibility? visibility, bool told)
+    {
+        var (db, alice, saves) = New();
+        var bob = InteractionKit.AddUser(db, "bob");
+        Follow(db, alice, "https://keeps.example/users/carol");
+        Follow(db, bob, "https://viabob.example/users/dave", "https://viabob.example/inbox");
+        Follow(db, bob, "https://keeps.example/users/erin");
+        foreach (var name in new[] { "booster", "liker", "commenter" })
+        {
+            db.RemoteActors.Add(new RemoteActor { Uri = $"https://{name}.example/u", Username = name, Domain = $"{name}.example", Inbox = $"https://{name}.example/u/inbox" });
+        }
+
+        await db.SaveChangesAsync();
+        var post = await CreateAsync(db);
+        db.AddRange(
+            new AnnounceActivity { PostId = post.Id, LocalUserId = bob.Id, ActivityId = "1" },
+            new AnnounceActivity { PostId = post.Id, RemoteActorId = "https://booster.example/u", ActivityId = "2" },
+            new LikeActivity { PostId = post.Id, RemoteActorId = "https://liker.example/u", ActivityId = "3" },
+            new Comment { PostId = post.Id, RemoteActorId = "https://commenter.example/u", Uri = "https://commenter.example/c", Content = "Nice" });
+        await db.SaveChangesAsync();
+
+        if (visibility is { } to)
+        {
+            await Posting(db).UpdatePostAsync(Request(), post, new PostEdits(Visibility: to));
+        }
+        else
+        {
+            await Posting(db).DeletePostAsync(Request(), post);
+        }
+
+        string[] elsewhere = ["https://booster.example/u/inbox", "https://commenter.example/u/inbox", "https://liker.example/u/inbox", "https://viabob.example/inbox"];
+        // Carol follows Alice, so a followers-only post stays on her server, which Erin is on too.
+        string[] followers = visibility == PostVisibility.FollowersOnly ? [] : ["https://keeps.example/users/carol/inbox"];
+        string[] erin = visibility == PostVisibility.FollowersOnly ? [] : ["https://keeps.example/users/erin/inbox"];
+        await using var after = saves.NewContext();
+        Assert.Equal(
+            told ? [.. elsewhere.Concat(followers).Concat(erin).Order()] : [],
+            (await after.FederatedActivities.Where(x => x.Type == "Delete" && x.DestinationInbox != null).ToListAsync()).Select(x => x.DestinationInbox).Order());
+    }
+
+    [Theory]
+    [InlineData(PostVisibility.Unlisted, true)]
+    [InlineData(null, true)]
+    [InlineData(PostVisibility.Public, false)]
+    public async Task ARelayThatGetsNoPostsNow_StillHearsWhenAnOlderOneGoes(PostVisibility? visibility, bool told)
+    {
+        const string relay = "https://relay.example/inbox";
+        var (db, _, saves) = New();
+        var post = await CreateAsync(db);
+        var posting = Posting(db, new Relays { Unused = [relay] });
+
+        await (visibility is { } to ? posting.UpdatePostAsync(Request(), post, new PostEdits(Caption: "New", Visibility: to)) : posting.DeletePostAsync(Request(), post));
+
+        Assert.Equal(told ? [("Delete", relay)] : [], (await ClaimAsync(saves)).Select(x => (x.Type, x.DestinationInbox!)));
+    }
+
+    // What's kept from older versions as a relay may be any server someone followed us from.
+    [Fact]
+    public async Task ServersWhereSomeoneKeepsThePost_ArentToldItsGone_ForOnceHavingFollowedUs()
+    {
+        var (db, alice, saves) = New();
+        Follow(db, alice, "https://far.example/users/bob");
+        await db.SaveChangesAsync();
+        var post = await CreateAsync(db);
+        foreach (var sent in await ClaimAsync(saves))
+        {
+            await new PostgresActivityRepository(db).MarkDeliveredAsync(sent.Id, true, "202");
+        }
+
+        await Posting(db, new Relays { Unused = ["https://far.example/inbox"] }).UpdatePostAsync(Request(), post, new PostEdits(Caption: "New", Visibility: PostVisibility.Unlisted));
+
+        Assert.DoesNotContain(await ClaimAsync(saves), x => x.Type == "Delete");
+    }
+
+    [Fact]
+    public async Task DeletingAPrivatePost_ReachesServersThatHoldItFromBefore()
+    {
+        var (db, alice, saves) = New();
+        db.RemoteActors.Add(new RemoteActor { Uri = InteractionKit.Dave, Username = "dave", Domain = "other.example", Inbox = $"{InteractionKit.Dave}/inbox" });
+        await db.SaveChangesAsync();
+        var post = await CreateAsync(db, PostVisibility.Private);
+        db.LikeActivities.Add(new LikeActivity { PostId = post.Id, RemoteActorId = InteractionKit.Dave, ActivityId = "1" });
+        await db.SaveChangesAsync();
+
+        await Posting(db).DeletePostAsync(Request(), post);
+
+        var sent = Assert.Single(await ClaimAsync(saves));
+        Assert.Equal(("Delete", $"{InteractionKit.Dave}/inbox"), (sent.Type, sent.DestinationInbox));
+    }
+
     // Some servers show a post to whoever's own inbox it came to, so a Create goes only to its audience.
     [Fact]
     public async Task ANewAudience_DoesntReachOthersOnItsServers()
@@ -563,7 +658,9 @@ public sealed class DeliveryQueueingTests
 
     private sealed class Relays(params string[] inboxes) : IRelayService
     {
+        public IReadOnlyList<string> Unused { get; init; } = [];
         public Task<IReadOnlyList<string>> ListRelayInboxesAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<string>>(inboxes);
+        public Task<IReadOnlyList<string>> ListUnusedRelayInboxesAsync(CancellationToken cancellationToken = default) => Task.FromResult(Unused);
         public object BuildRelayActor(HttpRequest request, string? publicKeyPem) => throw new NotSupportedException();
         public Task ProcessRelayInboxAsync(HttpRequest request, string payloadJson, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<RelaySubscription>> ListSubscriptionsAsync(int limit, CancellationToken cancellationToken = default) => throw new NotSupportedException();
@@ -621,14 +718,16 @@ public sealed class DeliveryQueueingTests
 
     private static AuthUser Viewer(LocalUser user) => InteractionKit.Viewer(user);
 
-    private static ImagePostingService Posting(AppDbContext db, params string[] relays) => new(
+    private static ImagePostingService Posting(AppDbContext db, params string[] relays) => Posting(db, new Relays(relays));
+
+    private static ImagePostingService Posting(AppDbContext db, IRelayService relays) => new(
         new WatermarkTests.MemoryStorage(),
         new PostgresImageRepository(db),
         new PostgresActivityRepository(db),
         new ActivityPubService(InteractionKit.Options()),
         new PostgresUserRepository(db),
         new PostgresFollowRequestRepository(db),
-        new Relays(relays),
+        relays,
         new FakeImageProcessor(),
         new FixedMetadataReader(PhotoExif.Empty),
         new RecordingRenditionQueue(),

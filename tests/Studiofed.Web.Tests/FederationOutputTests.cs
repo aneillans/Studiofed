@@ -327,7 +327,7 @@ public sealed class FederationOutputTests
     }
 
     [Fact]
-    public async Task Relay_ActorCollectionsAndAccept_CarryAContext_AndUseTheBaseUrl()
+    public async Task Relay_ActorCollectionsAndAnswers_CarryAContext_AndUseTheBaseUrl()
     {
         var db = NewDb();
         var options = Options(Base, relayEnabled: true);
@@ -353,9 +353,9 @@ public sealed class FederationOutputTests
             @object = $"{Base}/actor"
         }));
 
-        var accept = JsonDocument.Parse((await db.FederatedActivities.SingleAsync()).PayloadJson).RootElement;
-        AssertContext(accept);
-        Assert.Equal($"{Base}/actor", accept.GetProperty("actor").GetString());
+        var answer = JsonDocument.Parse((await db.FederatedActivities.SingleAsync()).PayloadJson).RootElement;
+        AssertContext(answer);
+        Assert.Equal($"{Base}/actor", answer.GetProperty("actor").GetString());
     }
 
     private static object Build(string builder)

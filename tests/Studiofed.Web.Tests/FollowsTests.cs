@@ -491,7 +491,7 @@ public sealed class FollowsTests
     public async Task InboxTrust_SortsSenders()
     {
         var db = TestInbox.NewDb();
-        db.RelaySubscriptions.Add(new RelaySubscription { RelayActorId = "https://relay.example/actor", RelayInbox = "https://relay.example/inbox" });
+        db.RelaySubscriptions.Add(new RelaySubscription { RelayActorId = "https://relay.example/actor", RelayInbox = "https://relay.example/inbox", FollowActivityId = "relay-follow" });
         await db.SaveChangesAsync();
         var trust = TestInbox.Trust(db);
         var activity = Json("""{"type":"Create","actor":"https://remote.example/users/carol"}""");
@@ -554,7 +554,7 @@ public sealed class FollowsTests
     {
         var db = TestInbox.NewDb();
         AddUser(db, "alice");
-        db.RelaySubscriptions.Add(new RelaySubscription { RelayActorId = "https://relay.example/actor", RelayInbox = "https://relay.example/inbox" });
+        db.RelaySubscriptions.Add(new RelaySubscription { RelayActorId = "https://relay.example/actor", RelayInbox = "https://relay.example/inbox", FollowActivityId = "relay-follow" });
         await db.SaveChangesAsync();
         var inbox = new RecordingInbox();
         var controller = SharedInboxController(db, inbox, """{"type":"Follow","actor":"https://remote.example/users/carol","object":"https://studiofed.example/users/alice"}""");
@@ -613,7 +613,7 @@ public sealed class FollowsTests
         controller.HttpContext.SignedBy("https://third.example/users/frank");
 
         Assert.Equal(403, Assert.IsType<StatusCodeResult>(await controller.RelayInbox(CancellationToken.None)).StatusCode);
-        Assert.Empty(db.RelaySubscriptions);
+        Assert.Empty(db.FederatedActivities);
     }
 
     [Fact]
@@ -629,7 +629,7 @@ public sealed class FollowsTests
     }
 
     [Fact]
-    public async Task RelayAccept_IsSignedByTheInstanceActor()
+    public async Task RelayAnswer_IsSignedByTheInstanceActor()
     {
         var db = TestInbox.NewDb();
         AddUser(db, "admin");
@@ -712,7 +712,7 @@ public sealed class FollowsTests
         controller.HttpContext.SignedBy("https://evil.example/actor");
 
         Assert.IsType<AcceptedResult>(await controller.RelayInbox(CancellationToken.None));
-        Assert.Empty(db.RelaySubscriptions);
+        Assert.Empty(db.FederatedActivities);
     }
 
     // ---- API ----
@@ -1037,7 +1037,7 @@ public sealed class FollowsTests
     private static RelayController RelayController(AppDbContext db)
     {
         var options = Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = Base, DefaultAdminUsername = "admin", RelayEnabled = true });
-        var relay = new RelayService(options, new RelayParticipationStore(db, options), new PostgresRelaySubscriptionRepository(db), new PostgresActivityRepository(db));
+        var relay = new RelayService(options, new RelayParticipationStore(db, options), new PostgresRelaySubscriptionRepository(db), new PostgresActivityRepository(db), new StubRemoteActors());
         var controller = new RelayController(relay, new PublicUrls(options), new InstanceActor(db), TestInbox.Trust(db))
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
@@ -1127,6 +1127,8 @@ public sealed class FollowsTests
     private sealed class NoEmail : IEmailNotificationService
     {
         public Task QueueEmailConfirmationAsync(string email, string username, string confirmLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task QueueEmailChangeAsync(string newEmail, string username, string confirmLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task QueueEmailChangeNoticeAsync(string currentEmail, string username, string newEmail, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task QueueSignUpForReviewAsync(SignUp signUp, bool answered, string reviewLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task QueueSignUpApprovedAsync(string email, string username, string signInLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task QueueSignUpRejectedAsync(string email, string username, string? message, CancellationToken cancellationToken = default) => Task.CompletedTask;

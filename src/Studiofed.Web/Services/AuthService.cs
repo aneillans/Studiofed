@@ -58,8 +58,27 @@ public sealed class AuthService(
         // Accounts imported from Pixelfed arrive with its bcrypt hashes; the first sign-in moves them to ours.
         if (IsBcrypt(storedHash!))
         {
-            user.PasswordHash = HashPassword(password);
-            await userRepository.UpdateAsync(user, cancellationToken);
+            var ours = HashPassword(password);
+            var replaced = await AccountLock.RunAsync(dbContext, user, async () =>
+            {
+                if (!Passwords.StillMatches(password, storedHash, user.PasswordHash))
+                {
+                    return "Invalid username/email or password.";
+                }
+
+                // Another sign-in may have done it already.
+                if (user.PasswordHash == storedHash)
+                {
+                    user.PasswordHash = ours;
+                    await userRepository.UpdateAsync(user, cancellationToken);
+                }
+
+                return null;
+            }, cancellationToken);
+            if (replaced is not null)
+            {
+                return new AuthResult(false, replaced, null, null);
+            }
         }
 
         // No session yet: the second factor finishes signing in. The user goes back to the caller, never to the client.
@@ -165,15 +184,29 @@ public sealed class AuthService(
             return $"Password must be at least {authOptions.Value.MinPasswordLength} characters.";
         }
 
-        user.PasswordHash = HashPassword(newPassword);
-        await userRepository.UpdateAsync(user, cancellationToken);
         // Every other session ends; the one that made the change stays signed in.
         var keep = keepAuthorizationHeader is { } header && header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
             ? HashToken(header["Bearer ".Length..].Trim())
             : null;
-        await RevokeSessionsAsync(user.Id, keep, cancellationToken);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return null;
+        var proven = user.PasswordHash;
+        var hash = HashPassword(newPassword);
+        return await AccountLock.RunAsync(dbContext, user, async () =>
+        {
+            // It may have been reset while the old one was being checked.
+            if (!Passwords.StillMatches(currentPassword, proven, user.PasswordHash))
+            {
+                return "Your current password isn't right.";
+            }
+
+            user.PasswordHash = hash;
+            // Whoever started it may have known the old password.
+            EmailChanges.Drop(dbContext, user);
+            await userRepository.UpdateAsync(user, cancellationToken);
+            await EndResetLinksAsync(user.Id, cancellationToken);
+            await RevokeSessionsAsync(user.Id, keep, cancellationToken);
+            await dbContext.SaveChangesAsync(cancellationToken);
+            return null;
+        }, cancellationToken);
     }
 
     public async Task<string?> RequestPasswordResetAsync(string usernameOrEmail, CancellationToken cancellationToken = default)
@@ -194,26 +227,41 @@ public sealed class AuthService(
             return null;
         }
 
-        // One email per account per cooldown, however often the form is sent: it can't be used to flood an inbox.
-        var since = DateTimeOffset.UtcNow - PasswordResetCooldown;
-        if (await dbContext.PasswordResetTokens.AnyAsync(x => x.LocalUserId == user.Id && x.CreatedUtc > since, cancellationToken))
-        {
-            logger.LogInformation("Password reset for user {Username} skipped: one was sent in the last {Minutes} minutes", user.Username, PasswordResetCooldown.TotalMinutes);
-            return null;
-        }
-
         var rawToken = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         var tokenHash = HashToken(rawToken);
         var expires = DateTimeOffset.UtcNow.AddMinutes(Math.Clamp(authOptions.Value.PasswordResetMinutes, 5, 120));
 
-        dbContext.PasswordResetTokens.Add(new PasswordResetToken
+        var address = user.Email;
+        var skipped = await AccountLock.RunAsync(dbContext, user, async () =>
         {
-            LocalUserId = user.Id,
-            TokenHash = tokenHash,
-            ExpiresUtc = expires
-        });
+            // A link mustn't go to an address the account has just left.
+            if (user.Email != address || !user.IsActive)
+            {
+                return "the account changed meanwhile";
+            }
 
-        await dbContext.SaveChangesAsync(cancellationToken);
+            // One email per account per cooldown, however often the form is sent: it can't be used to flood an inbox.
+            var since = DateTimeOffset.UtcNow - PasswordResetCooldown;
+            if (await dbContext.PasswordResetTokens.AnyAsync(x => x.LocalUserId == user.Id && x.CreatedUtc > since, cancellationToken))
+            {
+                return $"one was sent in the last {PasswordResetCooldown.TotalMinutes} minutes";
+            }
+
+            dbContext.PasswordResetTokens.Add(new PasswordResetToken
+            {
+                LocalUserId = user.Id,
+                TokenHash = tokenHash,
+                ExpiresUtc = expires
+            });
+            await dbContext.SaveChangesAsync(cancellationToken);
+            return null;
+        }, cancellationToken);
+        if (skipped is not null)
+        {
+            logger.LogInformation("Password reset for user {Username} skipped: {Reason}", user.Username, skipped);
+            return null;
+        }
+
         logger.LogInformation("Created password reset token for user {Username}", user.Username);
         await emailNotificationService.QueuePasswordResetAsync(user, rawToken, expires, cancellationToken);
 
@@ -233,10 +281,18 @@ public sealed class AuthService(
             return false;
         }
 
-        user.PasswordHash = HashPassword(newPassword);
-        await userRepository.UpdateAsync(user, cancellationToken);
-        await RevokeSessionsAsync(user.Id, keepTokenHash: null, cancellationToken, includeApps: true);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        var hash = HashPassword(newPassword);
+        await AccountLock.RunAsync(dbContext, user, async () =>
+        {
+            user.PasswordHash = hash;
+            // Whoever started it may have known the old password.
+            EmailChanges.Drop(dbContext, user);
+            await userRepository.UpdateAsync(user, cancellationToken);
+            await EndResetLinksAsync(user.Id, cancellationToken);
+            await RevokeSessionsAsync(user.Id, keepTokenHash: null, cancellationToken, includeApps: true);
+            await dbContext.SaveChangesAsync(cancellationToken);
+            return null;
+        }, cancellationToken);
         logger.LogInformation("Password set for user {Username} via ops API.", user.Username);
         return true;
     }
@@ -265,14 +321,36 @@ public sealed class AuthService(
             return false;
         }
 
-        user.PasswordHash = HashPassword(newPassword);
-        reset.UsedUtc = now;
+        var hash = HashPassword(newPassword);
+        return await AccountLock.RunAsync(dbContext, user, async () =>
+        {
+            // Links stop working once the account's password or address changes.
+            await dbContext.Entry(reset).ReloadAsync(cancellationToken);
+            if (reset.UsedUtc is not null || user.DeletedUtc is not null)
+            {
+                return "The link no longer works.";
+            }
 
-        await userRepository.UpdateAsync(user, cancellationToken);
-        // A reset is often how someone takes an account back: sign it out everywhere.
-        await RevokeSessionsAsync(user.Id, keepTokenHash: null, cancellationToken, includeApps: true);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return true;
+            user.PasswordHash = hash;
+            // Whoever started it may have known the old password.
+            EmailChanges.Drop(dbContext, user);
+            await userRepository.UpdateAsync(user, cancellationToken);
+            await EndResetLinksAsync(user.Id, cancellationToken);
+            // A reset is often how someone takes an account back: sign it out everywhere.
+            await RevokeSessionsAsync(user.Id, keepTokenHash: null, cancellationToken, includeApps: true);
+            await dbContext.SaveChangesAsync(cancellationToken);
+            return null;
+        }, cancellationToken) is null;
+    }
+
+    // As on Mastodon, however the password changed: someone else may hold a link that was sent earlier.
+    private async Task EndResetLinksAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        var now = DateTimeOffset.UtcNow;
+        foreach (var reset in await dbContext.PasswordResetTokens.Where(x => x.LocalUserId == userId && x.UsedUtc == null).ToListAsync(cancellationToken))
+        {
+            reset.UsedUtc = now;
+        }
     }
 
     // Ends the account's sessions but one. A password reset or an admin setting the password (account recovery) also
@@ -290,10 +368,7 @@ public sealed class AuthService(
 
         if (includeApps)
         {
-            foreach (var token in await dbContext.AppTokens.Where(x => x.LocalUserId == userId && x.RevokedUtc == null).ToListAsync(cancellationToken))
-            {
-                token.RevokedUtc = now;
-            }
+            await AppAuthorizations.EndAccessAsync(dbContext, userId, cancellationToken);
         }
     }
 

@@ -578,6 +578,28 @@ public sealed class FederationHttpTests
     }
 
     [Theory]
+    [InlineData("old", true, "new", false, "old", true)]
+    [InlineData("old", false, "new", true, "new", true)]
+    [InlineData("old", false, null, true, "old", false)]
+    [InlineData(null, true, "new", false, "new", false)]
+    [InlineData(null, true, null, true, null, true)]
+    public async Task Relay_KeepsTheSubscriptionThatCounts_WhenItsActorMoves(string? oldFollow, bool oldAccepted, string? newFollow, bool newAccepted, string? follow, bool accepted)
+    {
+        var db = TestInbox.NewDb();
+        db.AddRange(
+            new RemoteActor { Uri = OldCarol, Username = "carol", Inbox = $"{OldCarol}/inbox" },
+            new RelaySubscription { RelayActorId = OldCarol, RelayInbox = $"{OldCarol}/inbox", FollowActivityId = oldFollow, Approved = oldAccepted },
+            new RelaySubscription { RelayActorId = Carol, RelayInbox = $"{Carol}/inbox", FollowActivityId = newFollow, Approved = newAccepted });
+        await db.SaveChangesAsync();
+
+        await RemoteActorIds.MoveAsync(db, OldCarol, new RemoteActor { Uri = Carol, Username = "carol", Inbox = $"{Carol}/inbox" }, new ActivityPubService(InteractionKit.Options()), null, []);
+
+        db.ChangeTracker.Clear();
+        var relay = Assert.Single(db.RelaySubscriptions);
+        Assert.Equal((Carol, follow, accepted), (relay.RelayActorId, relay.FollowActivityId, relay.Approved));
+    }
+
+    [Theory]
     [InlineData("Carol", 1)]
     [InlineData("bob", 2)]
     public async Task Actor_IsTheSameOne_OnlyUnderTheSameName(string oldName, int stored)

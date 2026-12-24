@@ -544,6 +544,22 @@ internal sealed class SignUpEmail : IEmailNotificationService
         return Task.CompletedTask;
     }
 
+    /// <summary>Links sent to new addresses, and the old addresses told.</summary>
+    public List<(string Email, string Link)> Changes { get; } = [];
+    public List<(string Email, string NewEmail)> ChangeNotices { get; } = [];
+
+    public Task QueueEmailChangeAsync(string newEmail, string username, string confirmLink, CancellationToken cancellationToken = default)
+    {
+        Changes.Add((newEmail, confirmLink));
+        return Task.CompletedTask;
+    }
+
+    public Task QueueEmailChangeNoticeAsync(string currentEmail, string username, string newEmail, CancellationToken cancellationToken = default)
+    {
+        ChangeNotices.Add((currentEmail, newEmail));
+        return Task.CompletedTask;
+    }
+
     public Task QueueSignUpForReviewAsync(SignUp signUp, bool answered, string reviewLink, CancellationToken cancellationToken = default)
     {
         ForReview.Add(signUp);

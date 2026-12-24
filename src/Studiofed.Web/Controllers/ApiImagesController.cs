@@ -492,9 +492,17 @@ public sealed class ApiImagesController : ControllerBase
         }));
     }
 
+    /// <summary>Who boosted a post, for anyone who can see it, as on Mastodon.</summary>
     [HttpGet("/api/posts/{id:guid}/shares")]
     public async Task<IActionResult> PostShares(Guid id, [FromQuery] int limit = 100, CancellationToken cancellationToken = default)
     {
+        var viewer = await GetViewerAsync(cancellationToken);
+        var post = await _imageRepository.FindAsync(id, cancellationToken);
+        if (post is null || !post.Visibility.CanOpen(await _follows.AudienceAsync(post.OwnerId, viewer?.Id, cancellationToken)))
+        {
+            return NotFound();
+        }
+
         var shares = await _announceActivityRepository.GetByPostAsync(id, Math.Clamp(limit, 1, 500), cancellationToken);
         // username is set for a boost by someone here, remoteActorId for one from elsewhere.
         return Ok(shares.Select(x => new { x.ActivityId, x.RemoteActorId, username = x.LocalUser?.Username, x.Content, x.CreatedUtc }));

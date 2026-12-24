@@ -8,6 +8,13 @@ public interface IAnnounceActivityRepository
     Task<IReadOnlyList<AnnounceActivity>> GetByPostAsync(Guid postId, int limit, CancellationToken cancellationToken = default);
     Task<int> CountByPostAsync(Guid postId, CancellationToken cancellationToken = default);
     Task<bool> RemoveAsync(Guid postId, string remoteActorId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The inboxes of the people elsewhere who boosted, liked or commented on a post, whose servers hold it whether or
+    /// not anyone there follows its owner. The default (for test doubles) knows of none.
+    /// </summary>
+    Task<IReadOnlyList<FollowerInbox>> ListInteractingInboxesAsync(Guid postId, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<FollowerInbox>>([]);
 }
 
 public interface IDeleteActivityRepository

@@ -94,7 +94,7 @@ public sealed class RelayFollowsTests
     public async Task ARelaysAnnounce_AtTheSharedInbox_KeepsThePost_WhileTheInstanceTakesPart(bool participating)
     {
         var db = TestInbox.NewDb();
-        db.RelaySubscriptions.Add(new RelaySubscription { RelayActorId = RelayActor, RelayInbox = Inbox, Approved = true });
+        db.RelaySubscriptions.Add(new RelaySubscription { RelayActorId = RelayActor, RelayInbox = Inbox, Approved = true, FollowActivityId = "relay-follow" });
         await db.SaveChangesAsync();
         var remote = new StubRemoteActors();
         remote.Objects["https://remote.example/notes/1"] = PublicNote("https://remote.example/notes/1");
@@ -190,7 +190,75 @@ public sealed class RelayFollowsTests
         await follows.HandleResponseAsync(Answer("Accept", RelayActor, pending.FollowActivityId!));
 
         var only = await db.RelaySubscriptions.SingleAsync();
-        Assert.Equal((RelayActor, pending.FollowActivityId), (only.RelayActorId, only.FollowActivityId));
+        Assert.Equal((RelayActor, pending.FollowActivityId, Inbox), (only.RelayActorId, only.FollowActivityId, only.RelayInbox));
+    }
+
+    // Older versions kept anyone who followed the instance actor as a relay.
+    [Fact]
+    public async Task ARelayThatOnlyFollowedUs_IsntUsed_UntilAnAdminSubscribes()
+    {
+        var (db, follows) = New();
+        db.RelaySubscriptions.Add(new RelaySubscription { RelayActorId = RelayActor, RelayInbox = Inbox, Approved = true });
+        await db.SaveChangesAsync();
+        var relay = Relay(db);
+        var trust = TestInbox.Trust(db);
+
+        Assert.Empty(await relay.ListRelayInboxesAsync());
+        Assert.Empty(await relay.ListSubscriptionsAsync(10));
+        Assert.False(await trust.IsRelayAsync(RelayActor));
+
+        var subscribed = await follows.SubscribeAsync(Request(), Inbox);
+
+        var sent = await db.FederatedActivities.SingleAsync();
+        Assert.Equal(("Follow", Inbox), (sent.Type, sent.DestinationInbox));
+        Assert.False(subscribed.Approved);
+        Assert.Empty(await relay.ListRelayInboxesAsync());
+        Assert.Equal([Inbox], await relay.ListUnusedRelayInboxesAsync());
+
+        await follows.HandleResponseAsync(Answer("Accept", RelayActor, subscribed.FollowActivityId!));
+
+        Assert.Equal([Inbox], await relay.ListRelayInboxesAsync());
+        Assert.Empty(await relay.ListUnusedRelayInboxesAsync());
+        Assert.True(await trust.IsRelayAsync(RelayActor));
+        Assert.Single(db.RelaySubscriptions);
+    }
+
+    [Fact]
+    public async Task ARelayInTheSettings_GetsPosts_AndIsOnlyOneOnceWeFollowIt()
+    {
+        var db = TestInbox.NewDb();
+        var options = Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = Base, RelayEnabled = true, RelayInboxes = [$" {Inbox} "] });
+        var relay = new RelayService(options, new RelayParticipationStore(db, options), new PostgresRelaySubscriptionRepository(db), new PostgresActivityRepository(db), new StubRemoteActors());
+
+        await relay.ProcessRelayInboxAsync(Request(), Activity("Follow", RelayActor, JsonValue.Create($"{Base}/actor")).GetRawText());
+
+        Assert.Equal("Reject", (await db.FederatedActivities.SingleAsync()).Type);
+        Assert.Empty(db.RelaySubscriptions);
+        Assert.False(await TestInbox.Trust(db).IsRelayAsync(RelayActor));
+        Assert.Equal([Inbox], await relay.ListRelayInboxesAsync());
+    }
+
+    [Theory]
+    [InlineData(RelayActor, false, "Accept")]
+    [InlineData(RelayActor, true, "Accept")]
+    [InlineData("https://relay.example/users/eve", true, "Reject")]
+    [InlineData("https://evil.example/actor", true, "Reject")]
+    public async Task AFollowOfTheInstanceActor_IsOnlyAcceptedFromARelayWeFollow(string actor, bool accepted, string answer)
+    {
+        var (db, follows) = New();
+        var subscription = await follows.SubscribeAsync(Request(), Inbox);
+        if (accepted)
+        {
+            await follows.HandleResponseAsync(Answer("Accept", RelayActor, subscription.FollowActivityId!));
+        }
+
+        var controller = RelayInbox(db, follows, Activity("Follow", actor, JsonValue.Create($"{Base}/actor")));
+        controller.HttpContext.SignedBy(actor);
+        Assert.IsType<AcceptedResult>(await controller.RelayInbox(CancellationToken.None));
+
+        var sent = await db.FederatedActivities.SingleAsync(x => x.Type != "Follow");
+        Assert.Equal((answer, $"{actor}/inbox"), (sent.Type, sent.DestinationInbox));
+        Assert.Equal(accepted, (await db.RelaySubscriptions.SingleAsync()).Approved);
     }
 
     [Fact]
@@ -219,7 +287,7 @@ public sealed class RelayFollowsTests
     private static RelayService Relay(AppDbContext db)
     {
         var options = Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = Base, RelayEnabled = true });
-        return new RelayService(options, new RelayParticipationStore(db, options), new PostgresRelaySubscriptionRepository(db), new PostgresActivityRepository(db));
+        return new RelayService(options, new RelayParticipationStore(db, options), new PostgresRelaySubscriptionRepository(db), new PostgresActivityRepository(db), new StubRemoteActors());
     }
 
     private static RelayController RelayInbox(AppDbContext db, RelayFollows follows, JsonElement body)

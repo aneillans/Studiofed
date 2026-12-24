@@ -46,34 +46,18 @@ public sealed class RelayParticipationStore(Data.AppDbContext db, IOptions<Feder
 
 public sealed class PostgresRelaySubscriptionRepository(Data.AppDbContext dbContext) : IRelaySubscriptionRepository
 {
-    public async Task<RelaySubscription> UpsertAsync(string relayActorId, string relayInbox, CancellationToken cancellationToken = default)
+    public async Task<bool> IsFollowedAsync(string actorId, CancellationToken cancellationToken = default)
     {
-        var actor = relayActorId.Trim();
-        var inbox = relayInbox.Trim();
-        var existing = await dbContext.RelaySubscriptions.FirstOrDefaultAsync(x => x.RelayActorId == actor, cancellationToken);
-        if (existing is not null)
-        {
-            existing.RelayInbox = inbox;
-            existing.Approved = true;
-            await dbContext.SaveChangesAsync(cancellationToken);
-            return existing;
-        }
-
-        var row = new RelaySubscription
-        {
-            RelayActorId = actor,
-            RelayInbox = inbox,
-            Approved = true
-        };
-        dbContext.RelaySubscriptions.Add(row);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return row;
+        var followed = await dbContext.RelaySubscriptions.AsNoTracking().Where(x => x.FollowActivityId != null).ToListAsync(cancellationToken);
+        return followed.Any(x => x.RelayActorId == actorId || (!x.Approved && InboundChecks.SameOrigin(actorId, x.RelayInbox)));
     }
 
-    public async Task<bool> RemoveAsync(string relayActorId, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<string>> ListUnusedInboxesAsync(CancellationToken cancellationToken = default)
+        => await dbContext.RelaySubscriptions.Where(x => !x.Approved || x.FollowActivityId == null).Select(x => x.RelayInbox).Distinct().ToListAsync(cancellationToken);
+
+    public async Task<bool> RemoveFollowerAsync(string relayActorId, CancellationToken cancellationToken = default)
     {
-        var actor = relayActorId.Trim();
-        var existing = await dbContext.RelaySubscriptions.FirstOrDefaultAsync(x => x.RelayActorId == actor, cancellationToken);
+        var existing = await dbContext.RelaySubscriptions.FirstOrDefaultAsync(x => x.RelayActorId == relayActorId && x.FollowActivityId == null, cancellationToken);
         if (existing is null)
         {
             return false;
@@ -84,11 +68,11 @@ public sealed class PostgresRelaySubscriptionRepository(Data.AppDbContext dbCont
         return true;
     }
 
-    public async Task<IReadOnlyList<RelaySubscription>> ListApprovedAsync(int limit, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<RelaySubscription>> ListActiveAsync(int limit, CancellationToken cancellationToken = default)
     {
         return await dbContext.RelaySubscriptions
             .AsNoTracking()
-            .Where(x => x.Approved)
+            .Where(RelaySubscription.IsActive)
             .OrderByDescending(x => x.CreatedUtc)
             .Take(limit)
             .ToListAsync(cancellationToken);
@@ -116,7 +100,8 @@ public sealed class RelayService(
             preferredUsername = domain,
             name = domain,
             url = BuildAbsoluteUrl(request, "/"),
-            manuallyApprovesFollowers = false,
+            // As on Mastodon: only relays an admin subscribed to may follow it.
+            manuallyApprovesFollowers = true,
             discoverable = false,
             inbox = BuildAbsoluteUrl(request, "/actor/inbox"),
             followers = BuildAbsoluteUrl(request, "/actor/followers"),
@@ -158,38 +143,32 @@ public sealed class RelayService(
                 return;
             }
 
-            // The relay's inbox from its actor document, falling back to one named in the Follow.
-            var relayActor = remoteActors is null ? null : await remoteActors.GetAsync(actor, refresh: false, cancellationToken);
-            var inbox = relayActor?.SharedInbox ?? relayActor?.Inbox
-                ?? InboundChecks.Text(root, "inbox");
-
-            if (string.IsNullOrWhiteSpace(inbox))
+            if (remoteActors is null || await remoteActors.GetAsync(actor, refresh: false, cancellationToken) is not { Inbox: { Length: > 0 } inbox })
             {
                 return;
             }
 
-            await relaySubscriptionRepository.UpsertAsync(actor, inbox, cancellationToken);
-
-            var acceptPayload = ActivityPubJson.Document(new
-            {
-                id = $"{actorUrl}#accept-{Guid.NewGuid():N}",
-                type = "Accept",
-                actor = actorUrl,
-                @object = new
-                {
-                    id = InboundChecks.Text(root, "id") ?? $"follow:{Guid.NewGuid():N}",
-                    type = "Follow",
-                    actor,
-                    @object = actorUrl
-                }
-            });
-
+            // As Mastodon, a Follow of the instance actor is refused, except from a relay we follow ourselves (LitePub
+            // relays follow back). Either way nothing is recorded: only our own Follow makes a relay one.
+            var answer = await relaySubscriptionRepository.IsFollowedAsync(actor, cancellationToken) ? "Accept" : "Reject";
             await activityRepository.AddOutboundAsync(new FederatedActivity
             {
-                ActivityId = $"relay-accept:{Guid.NewGuid():N}",
+                ActivityId = $"relay-{answer.ToLowerInvariant()}:{Guid.NewGuid():N}",
                 Username = InstanceActor.ActivityUsername,
-                Type = "Accept",
-                PayloadJson = JsonSerializer.Serialize(acceptPayload),
+                Type = answer,
+                PayloadJson = JsonSerializer.Serialize(ActivityPubJson.Document(new
+                {
+                    id = $"{actorUrl}#{answer.ToLowerInvariant()}-{Guid.NewGuid():N}",
+                    type = answer,
+                    actor = actorUrl,
+                    @object = new
+                    {
+                        id = InboundChecks.Text(root, "id") ?? $"follow:{Guid.NewGuid():N}",
+                        type = "Follow",
+                        actor,
+                        @object = actorUrl
+                    }
+                })),
                 Direction = ActivityDirection.Outbound,
                 DestinationInbox = inbox
             }, cancellationToken);
@@ -199,7 +178,7 @@ public sealed class RelayService(
 
         if (string.Equals(type, "Undo", StringComparison.OrdinalIgnoreCase))
         {
-            await relaySubscriptionRepository.RemoveAsync(actor, cancellationToken);
+            await relaySubscriptionRepository.RemoveFollowerAsync(actor, cancellationToken);
         }
     }
 
@@ -210,23 +189,28 @@ public sealed class RelayService(
             return [];
         }
 
-        var configured = federationOptions.Value.RelayInboxes
-            .Where(x => !string.IsNullOrWhiteSpace(x))
-            .Select(x => x.Trim())
-            .Where(x => Uri.TryCreate(x, UriKind.Absolute, out _));
-
-        var subscribed = (await relaySubscriptionRepository.ListApprovedAsync(500, cancellationToken))
+        var subscribed = (await relaySubscriptionRepository.ListActiveAsync(500, cancellationToken))
             .Select(x => x.RelayInbox)
             .Where(x => Uri.TryCreate(x, UriKind.Absolute, out _));
 
-        return configured
+        return ConfiguredInboxes
             .Concat(subscribed)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
 
+    private IEnumerable<string> ConfiguredInboxes => federationOptions.Value.RelayInboxes
+        .Where(x => !string.IsNullOrWhiteSpace(x))
+        .Select(x => x.Trim())
+        .Where(x => Uri.TryCreate(x, UriKind.Absolute, out _));
+
+    public async Task<IReadOnlyList<string>> ListUnusedRelayInboxesAsync(CancellationToken cancellationToken = default)
+        => await participationStore.IsEnabledAsync(cancellationToken)
+            ? [.. (await relaySubscriptionRepository.ListUnusedInboxesAsync(cancellationToken)).Where(x => Uri.TryCreate(x, UriKind.Absolute, out _))]
+            : [];
+
     public Task<IReadOnlyList<RelaySubscription>> ListSubscriptionsAsync(int limit, CancellationToken cancellationToken = default)
-        => relaySubscriptionRepository.ListApprovedAsync(Math.Clamp(limit, 1, 1000), cancellationToken);
+        => relaySubscriptionRepository.ListActiveAsync(Math.Clamp(limit, 1, 1000), cancellationToken);
 
     private string BuildAbsoluteUrl(HttpRequest request, string path) => _urls.Absolute(request, path);
 }

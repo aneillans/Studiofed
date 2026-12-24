@@ -357,11 +357,49 @@ public sealed class AccountsTests
         Assert.Equal("KEY", root.GetProperty("publicKey").GetProperty("publicKeyPem").GetString());
     }
 
+    // An address confirmed while the account was being deleted isn't kept: nobody could use it again.
+    [Fact]
+    public async Task Delete_ClearsAnAddressAddedMeanwhile()
+    {
+        var h = new Harness();
+        var alice = h.User("alice");
+        alice.Email = null;
+        await h.Db.SaveChangesAsync();
+        await using (var other = h.Open())
+        {
+            (await other.LocalUsers.SingleAsync(x => x.Id == alice.Id)).Email = "new@example.com";
+            await other.SaveChangesAsync();
+        }
+
+        Assert.Null(await h.Accounts.DeleteAsync(h.Request, alice.Id, null));
+
+        await using var after = h.Open();
+        Assert.Null((await after.LocalUsers.IgnoreQueryFilters().SingleAsync(x => x.Id == alice.Id)).Email);
+    }
+
+    // Deleting takes the password, and the account mustn't go once that has been reset.
+    [Fact]
+    public async Task DeleteOwn_IsRefused_WhenThePasswordWasReplacedMeanwhile()
+    {
+        var h = new Harness();
+        var alice = h.User("alice", password: "correct horse battery");
+        await using (var other = h.Open())
+        {
+            (await other.LocalUsers.SingleAsync(x => x.Id == alice.Id)).PasswordHash = Passwords.Hash("another long password");
+            await other.SaveChangesAsync();
+        }
+
+        Assert.NotNull(await h.Accounts.DeleteOwnAsync(h.Request, alice.Id, "alice", "correct horse battery"));
+
+        await using var after = h.Open();
+        Assert.Null((await after.LocalUsers.SingleAsync(x => x.Id == alice.Id)).DeletedUtc);
+    }
+
     private sealed class Harness
     {
         public Harness(AccountOptions? options = null, IReadOnlyList<string>? relayInboxes = null)
         {
-            Db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+            Db = Open();
             Accounts = new Accounts(
                 Db,
                 Storage,
@@ -375,6 +413,10 @@ public sealed class AccountsTests
             context.Request.Host = new HostString("studiofed.example");
             Request = context.Request;
         }
+
+        private readonly string _database = Guid.NewGuid().ToString();
+
+        public AppDbContext Open() => new(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(_database).Options);
 
         public AppDbContext Db { get; }
         public InMemoryMediaStorage Storage { get; } = new();

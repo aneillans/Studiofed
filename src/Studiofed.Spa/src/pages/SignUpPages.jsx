@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { confirmEmail, fetchApplication, replyToApplication } from '../api/registration';
+import { confirmNewEmail } from '../api/email';
 import { BrandMark } from '../components/BrandMark';
 
 function AuthCard({ children }) {
@@ -55,6 +56,42 @@ export function ConfirmEmailPage() {
           <div className="auth-error">{state.error}</div>
           <p className="signup-done__text">If you signed up a while ago the link may have expired; sign up again to get a new one.</p>
           <Link className="btn" to="/auth">Go to sign in</Link>
+        </div>
+      )}
+    </AuthCard>
+  );
+}
+
+// /confirm-new-email?token=…, from the email sent when an account changes its address. Works signed out.
+export function ConfirmNewEmailPage() {
+  const [params] = useSearchParams();
+  const [state, setState] = useState({ status: 'working' });
+  const ran = useRef(false);
+
+  useEffect(() => {
+    // The token works once, as above.
+    if (ran.current) return;
+    ran.current = true;
+    confirmNewEmail(params.get('token') || '')
+      .then(() => setState({ status: 'done' }))
+      .catch(err => setState({ status: 'error', error: err.message }));
+  }, [params]);
+
+  return (
+    <AuthCard>
+      {state.status === 'working' && <p className="signup-done__text">Confirming your email address…</p>}
+      {state.status === 'done' && (
+        <div className="stack stack--sm">
+          <h2 className="signup-done__title">Email address changed</h2>
+          <p className="signup-done__text">Use it to sign in from now on.</p>
+          <Link className="btn" to="/feed">Go to Studiofed</Link>
+        </div>
+      )}
+      {state.status === 'error' && (
+        <div className="stack stack--sm">
+          <div className="auth-error">{state.error}</div>
+          <p className="signup-done__text">You can ask for a new link in Settings.</p>
+          <Link className="btn" to="/profile?tab=settings">Go to Settings</Link>
         </div>
       )}
     </AuthCard>

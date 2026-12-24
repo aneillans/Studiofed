@@ -38,6 +38,19 @@ public sealed class PostgresAnnounceActivityRepository(AppDbContext dbContext) :
         await dbContext.SaveChangesAsync(cancellationToken);
         return true;
     }
+
+    public async Task<IReadOnlyList<FollowerInbox>> ListInteractingInboxesAsync(Guid postId, CancellationToken cancellationToken = default)
+    {
+        var actors = dbContext.AnnounceActivities.Where(x => x.PostId == postId && x.RemoteActorId != null).Select(x => x.RemoteActorId!)
+            .Union(dbContext.LikeActivities.Where(x => x.PostId == postId && x.RemoteActorId != null).Select(x => x.RemoteActorId!))
+            .Union(dbContext.Comments.Where(x => x.PostId == postId && x.RemoteActorId != null).Select(x => x.RemoteActorId!));
+        var inboxes = await dbContext.RemoteActors.AsNoTracking()
+            .Where(x => actors.Contains(x.Uri) && x.Inbox != "")
+            .Select(x => new { x.Inbox, x.SharedInbox })
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        return [.. inboxes.Select(x => FollowerInbox.For(x.Inbox, x.SharedInbox))];
+    }
 }
 
 public sealed class PostgresDeleteActivityRepository(AppDbContext dbContext) : IDeleteActivityRepository

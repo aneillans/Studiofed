@@ -602,7 +602,7 @@ public sealed class CommentsTests
     {
         var (db, _) = New();
         var post = AddPost(db, AddUser(db, "alice"));
-        db.RelaySubscriptions.Add(new RelaySubscription { RelayActorId = "https://relay.example/actor", RelayInbox = "https://relay.example/inbox" });
+        db.RelaySubscriptions.Add(new RelaySubscription { RelayActorId = "https://relay.example/actor", RelayInbox = "https://relay.example/inbox", FollowActivityId = "relay-follow" });
         await db.SaveChangesAsync();
 
         var shared = Federation(db, Reply(Carol, PostUri(post), "https://remote.example/notes/1").GetRawText());

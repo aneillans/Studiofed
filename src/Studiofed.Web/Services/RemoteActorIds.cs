@@ -375,8 +375,12 @@ public static class RemoteActorIds
         {
             if (relays.FirstOrDefault(x => x.RelayActorId == uri) is { } kept)
             {
-                kept.Approved |= relay.Approved;
-                kept.FollowActivityId ??= relay.FollowActivityId;
+                // Whichever we follow is the one that counts, an accepted Follow before one still waiting.
+                if (relay.FollowActivityId is not null && (kept.FollowActivityId is null || (relay.Approved && !kept.Approved)))
+                {
+                    (kept.Approved, kept.FollowActivityId) = (relay.Approved, relay.FollowActivityId);
+                }
+
                 db.RelaySubscriptions.Remove(relay);
             }
             else
