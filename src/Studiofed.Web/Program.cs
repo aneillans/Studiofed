@@ -159,11 +159,10 @@ builder.Services.AddHostedService<EmailBackgroundService>();
 
 // Configure HTTP client for federation with timeout
 var allowLocalNetwork = builder.Configuration.GetValue<bool>("Federation:AllowLocalNetwork");
-builder.Services.AddHttpClient("federation", client =>
-{
-    client.Timeout = TimeSpan.FromSeconds(30);
-    client.DefaultRequestHeaders.UserAgent.ParseAdd("Studiofed (+https://github.com/aneillans/Studiofed)");
-}).ConfigurePrimaryHttpMessageHandler(() => FederationNetwork.CreateHandler(allowLocalNetwork));
+builder.Services.AddHttpClient(FederationNetwork.FetchClient, FederationNetwork.Configure)
+    .ConfigurePrimaryHttpMessageHandler(() => FederationNetwork.CreateHandler(allowLocalNetwork));
+builder.Services.AddHttpClient(FederationNetwork.DeliveryClient, FederationNetwork.Configure)
+    .ConfigurePrimaryHttpMessageHandler(() => FederationNetwork.CreateHandler(allowLocalNetwork, followRedirects: false));
 
 // Browser traces go on to the collector (TelemetryController), capped per client address.
 builder.Services.AddHttpClient(Studiofed.Web.Controllers.TelemetryController.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(10));

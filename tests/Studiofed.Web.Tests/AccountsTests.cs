@@ -54,6 +54,27 @@ public sealed class AccountsTests
     }
 
     [Fact]
+    public async Task Unsuspending_AsksAgain_OfThoseWhoGotANewId()
+    {
+        var h = new Harness();
+        var alice = h.User("alice");
+        alice.SuspendedUtc = DateTimeOffset.UtcNow;
+        RemoteActor Remote(string name) => new() { Uri = $"https://remote.example/users/{name}", Inbox = $"https://remote.example/users/{name}/inbox" };
+        var (carol, dan) = (Remote("carol"), Remote("dan"));
+        FederatedActivity Sent(string id, string to) => new() { ActivityId = id, Username = "alice", Type = "Follow", PayloadJson = $$"""{"object":"{{to}}"}""", Direction = ActivityDirection.Outbound, DeliveryStatus = "delivered" };
+        h.Db.AddRange(carol, dan, Sent("one", "https://remote.example/@carol"), Sent("two", dan.Uri),
+            new RemoteFollow { LocalUserId = alice.Id, RemoteActorId = carol.Id, FollowActivityId = "one" },
+            new RemoteFollow { LocalUserId = alice.Id, RemoteActorId = dan.Id, FollowActivityId = "two" });
+        await h.Db.SaveChangesAsync();
+
+        Assert.Null(await h.Accounts.UnsuspendAsync(h.Request, alice.Id));
+
+        var asked = Assert.Single(h.Db.FederatedActivities, x => x.Type == "Follow" && x.DeliveryStatus == "pending");
+        Assert.Equal(carol.Inbox, asked.DestinationInbox);
+        Assert.Contains(carol.Uri, asked.PayloadJson);
+    }
+
+    [Fact]
     public async Task Moderators_CanSuspendAndUnsuspendUsers()
     {
         var h = new Harness();
@@ -346,6 +367,7 @@ public sealed class AccountsTests
                 Storage,
                 new Relays(relayInboxes ?? []),
                 new PublicUrls(Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = Base })),
+                new ActivityPubService(Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = Base })),
                 Microsoft.Extensions.Options.Options.Create(options ?? new AccountOptions()),
                 NullLogger<Accounts>.Instance);
             var context = new DefaultHttpContext();

@@ -163,6 +163,36 @@ public sealed class FederationControllerTests
         Assert.Equal(refused, inbox.Calls.Count == 0);
     }
 
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("5")]
+    [InlineData("not json")]
+    [InlineData("""{"type":"\ud800"}""")]
+    [InlineData("""{"type":"Create","object":{"tag":[{"\ud800":1}]}}""")]
+    public async Task Inboxes_AnswerABodyThatIsntAnObject_With400(string body)
+    {
+        foreach (var shared in new[] { false, true })
+        {
+            var controller = BuildController();
+            controller.HttpContext.Request.Body = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(body));
+            controller.HttpContext.SignedBy("https://remote.example/users/carol");
+
+            Assert.IsType<BadRequestObjectResult>(shared ? await controller.SharedInbox(CancellationToken.None) : await controller.Inbox("alice", CancellationToken.None));
+        }
+    }
+
+    [Theory]
+    [InlineData("""{"type":["Flag"],"actor":"https://remote.example/users/carol","object":5}""")]
+    [InlineData("""{"type":7,"actor":{"id":"https://remote.example/users/carol"},"id":9}""")]
+    public async Task SharedInbox_AcceptsTypesItDoesntKnow(string body)
+    {
+        var controller = BuildController();
+        controller.HttpContext.Request.Body = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(body));
+        controller.HttpContext.SignedBy("https://remote.example/users/carol");
+
+        Assert.IsType<AcceptedResult>(await controller.SharedInbox(CancellationToken.None));
+    }
+
     [Fact]
     public async Task Inboxes_AcceptActivitiesFromALimitedServer()
     {

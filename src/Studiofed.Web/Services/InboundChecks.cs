@@ -67,6 +67,56 @@ internal static class InboundChecks
         return legacy;
     }
 
+    /// <summary>
+    /// A JSON object from another server, or null for anything else. Strings that aren't valid text (half a surrogate
+    /// pair) parse, but throw once they're read, so they're looked for here.
+    /// </summary>
+    public static JsonDocument? ParseObject(string json)
+    {
+        JsonDocument? document = null;
+        try
+        {
+            document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                ReadStrings(document.RootElement);
+                return document;
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            // Not usable: null, below.
+        }
+
+        document?.Dispose();
+        return null;
+    }
+
+    private static void ReadStrings(JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.String:
+                _ = element.GetString();
+                break;
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    ReadStrings(item);
+                }
+
+                break;
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    _ = property.Name;
+                    ReadStrings(property.Value);
+                }
+
+                break;
+        }
+    }
+
     public static string? DomainOf(string? uri)
         => Uri.TryCreate(uri, UriKind.Absolute, out var parsed) ? parsed.Host.ToLowerInvariant() : null;
 

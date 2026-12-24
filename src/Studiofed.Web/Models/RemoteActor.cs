@@ -60,6 +60,18 @@ public sealed class RemoteActor : IEmojiText
     public DateTimeOffset? MoveHandledUtc { get; set; }
     public DateTimeOffset FetchedUtc { get; set; } = DateTimeOffset.UtcNow;
 
+    /// <summary>
+    /// When to look next for rows this actor left under an id its server has since replaced: a day after that was last
+    /// done, sooner if it couldn't be finished. Null until the actor is next fetched.
+    /// </summary>
+    public DateTimeOffset? OldIdsDueUtc { get; set; }
+
+    /// <summary>
+    /// When this id's address was last asked whether it's the old id of another actor with the same handle. Those asked
+    /// longest ago go first, so one that doesn't answer can't keep the others from being asked.
+    /// </summary>
+    public DateTimeOffset? OldIdAskedUtc { get; set; }
+
     public string Handle => $"@{Username}@{Domain}";
 
     // Custom emoji in the text: see Services.CustomEmojis.AttachAsync.

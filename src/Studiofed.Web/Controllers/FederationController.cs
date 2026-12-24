@@ -452,10 +452,10 @@ public sealed class FederationController : ControllerBase
             return BadRequest("Request body must contain an ActivityPub activity.");
         }
 
-        using var document = ParseOrNull(body);
+        using var document = InboundChecks.ParseObject(body);
         if (document is null)
         {
-            return BadRequest("Request body must be JSON.");
+            return BadRequest("Request body must be a JSON object.");
         }
 
         var root = document.RootElement;
@@ -527,10 +527,10 @@ public sealed class FederationController : ControllerBase
             return BadRequest("Request body must contain an ActivityPub activity.");
         }
 
-        using var document = ParseOrNull(body);
+        using var document = InboundChecks.ParseObject(body);
         if (document is null)
         {
-            return Accepted();
+            return BadRequest("Request body must be a JSON object.");
         }
 
         var root = document.RootElement;
@@ -576,8 +576,7 @@ public sealed class FederationController : ControllerBase
             await _relayFollows.HandleResponseAsync(root, cancellationToken);
         }
 
-        if (root.TryGetProperty("type", out var typeElement)
-            && string.Equals(typeElement.GetString(), "Flag", StringComparison.OrdinalIgnoreCase)
+        if (string.Equals(InboundChecks.Text(root, "type"), "Flag", StringComparison.OrdinalIgnoreCase)
             && !string.IsNullOrWhiteSpace(_federationOptions.DefaultAdminUsername))
         {
             await _federationInboxService.ProcessInboundAsync(_federationOptions.DefaultAdminUsername, body, cancellationToken);
@@ -708,18 +707,6 @@ public sealed class FederationController : ControllerBase
         JsonValueKind.Array => value.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()),
         _ => []
     };
-
-    private static JsonDocument? ParseOrNull(string body)
-    {
-        try
-        {
-            return JsonDocument.Parse(body);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
 
     // Browsers ask for text/html; servers fetching ActivityPub objects ask for activity+json or ld+json.
     private bool WantsHtml()

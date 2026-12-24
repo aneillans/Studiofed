@@ -176,16 +176,39 @@ public sealed class RemotePosts(
         }
 
         post.RelayedUtc = DateTimeOffset.UtcNow;
-        db.RemotePosts.Add(post);
-        try
+        await SaveNewAsync(post, cancellationToken);
+    }
+
+    // Null once it's stored, or why it wasn't: usually that it arrived another way at the same moment, and that copy won.
+    // The author can also have been given a new id just then, their old row being gone: it's stored under the new one.
+    private async Task<DbUpdateException?> SaveNewAsync(RemotePost post, CancellationToken cancellationToken)
+    {
+        var authorUri = db.RemoteActors.Local.FirstOrDefault(x => x.Id == post.RemoteActorId)?.Uri;
+        for (var again = false; ; again = true)
         {
-            await db.SaveChangesAsync(cancellationToken);
-            await KeepEmojisAsync(objectId, post, cancellationToken);
+            db.RemotePosts.Add(post);
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+                break;
+            }
+            catch (DbUpdateException ex)
+            {
+                db.ChangeTracker.Clear();
+                if (again || authorUri is null || await db.RemoteActors.AnyAsync(x => x.Id == post.RemoteActorId, cancellationToken)
+                    || await remoteActors.GetAsync(authorUri, refresh: true, cancellationToken) is not { } author
+                    || await db.RemotePosts.AnyAsync(x => x.Uri == post.Uri, cancellationToken))
+                {
+                    return ex;
+                }
+
+                post.RemoteActor = null;
+                post.RemoteActorId = author.Id;
+            }
         }
-        catch (DbUpdateException)
-        {
-            db.ChangeTracker.Clear();
-        }
+
+        await KeepEmojisAsync(post.Uri, post, cancellationToken);
+        return null;
     }
 
     // An edit a relay passed on: the stored copy is replaced by what the post's own server now says.
@@ -316,18 +339,9 @@ public sealed class RemotePosts(
             return null;
         }
 
-        db.RemotePosts.Add(post);
-        try
-        {
-            await db.SaveChangesAsync(cancellationToken);
-            await KeepEmojisAsync(objectId, post, cancellationToken);
-            return post;
-        }
-        catch (DbUpdateException)
-        {
-            db.ChangeTracker.Clear();
-            return await db.RemotePosts.FirstOrDefaultAsync(x => x.Uri == objectId, cancellationToken);
-        }
+        return await SaveNewAsync(post, cancellationToken) is null
+            ? post
+            : await db.RemotePosts.FirstOrDefaultAsync(x => x.Uri == objectId, cancellationToken);
     }
 
     public async Task<FetchPostResult> FetchAsync(string objectId, bool dryRun, CancellationToken cancellationToken = default)
@@ -358,18 +372,9 @@ public sealed class RemotePosts(
             return new FetchPostResult(FetchPostOutcome.WouldStore, null, post);
         }
 
-        db.RemotePosts.Add(post);
-        try
-        {
-            await db.SaveChangesAsync(cancellationToken);
-            await KeepEmojisAsync(objectId, post, cancellationToken);
-            return new FetchPostResult(FetchPostOutcome.Stored, null, post);
-        }
-        catch (DbUpdateException ex)
-        {
-            db.ChangeTracker.Clear();
-            return new FetchPostResult(FetchPostOutcome.Failed, ex.GetBaseException().Message, post);
-        }
+        return await SaveNewAsync(post, cancellationToken) is { } error
+            ? new FetchPostResult(FetchPostOutcome.Failed, error.GetBaseException().Message, post)
+            : new FetchPostResult(FetchPostOutcome.Stored, null, post);
     }
 
     public async Task<RefreshPostResult> RefreshAsync(string objectId, CancellationToken cancellationToken = default)
@@ -513,10 +518,18 @@ public sealed class RemotePosts(
     // the actor's Atom feed (Pixelfed's /users/{name}.atom) is tried instead.
     private async Task BackfillActorAsync(RemoteActor actor, CancellationToken cancellationToken)
     {
-        var outbox = actor.OutboxUrl ?? (await remoteActors.GetAsync(actor.Uri, refresh: true, cancellationToken))?.OutboxUrl;
-        var found = outbox is not null && SameOrigin(outbox, actor.Uri)
-            ? await BackfillFromOutboxAsync(actor.Uri, outbox, cancellationToken)
-            : 0;
+        var found = await FromOutboxAsync();
+        if (found == 0)
+        {
+            // No outbox is known, or it lists nothing by this id: the actor may have a new one, which its posts name.
+            var (uri, outbox) = (actor.Uri, actor.OutboxUrl);
+            actor = await remoteActors.GetAsync(uri, refresh: true, cancellationToken) ?? actor;
+            found = actor.Uri != uri || actor.OutboxUrl != outbox ? await FromOutboxAsync() : 0;
+        }
+
+        async Task<int> FromOutboxAsync()
+            => actor.OutboxUrl is { } url && SameOrigin(url, actor.Uri) ? await BackfillFromOutboxAsync(actor.Uri, url, cancellationToken) : 0;
+
         if (found == 0)
         {
             await BackfillFromFeedAsync(actor.Uri, cancellationToken);
@@ -752,17 +765,7 @@ public sealed class RemotePosts(
             return;
         }
 
-        db.RemotePosts.Add(post);
-        try
-        {
-            await db.SaveChangesAsync(cancellationToken);
-            await KeepEmojisAsync(id, post, cancellationToken);
-        }
-        catch (DbUpdateException)
-        {
-            // The same post arrived through another inbox at the same moment; the other copy won.
-            db.ChangeTracker.Clear();
-        }
+        await SaveNewAsync(post, cancellationToken);
     }
 
     private async Task UpdateAsync(string actorUri, JsonElement activity, CancellationToken cancellationToken)

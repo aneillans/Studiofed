@@ -25,13 +25,8 @@ public sealed class FederationInboxService(
         using var document = JsonDocument.Parse(payloadJson);
         var root = document.RootElement;
 
-        var type = root.TryGetProperty("type", out var typeElement)
-            ? typeElement.GetString() ?? "Unknown"
-            : "Unknown";
-
-        var actor = root.TryGetProperty("actor", out var actorElement)
-            ? actorElement.GetString() ?? string.Empty
-            : string.Empty;
+        var type = InboundChecks.Text(root, "type") ?? "Unknown";
+        var actor = InboundChecks.IdOf(root, "actor") ?? string.Empty;
 
         var actorDomain = TryGetDomain(actor);
         if (!string.IsNullOrWhiteSpace(actor) && await blockedUserRepository.IsBlockedAsync(actor, cancellationToken))
@@ -54,7 +49,7 @@ public sealed class FederationInboxService(
 
         await activityRepository.AddInboundAsync(new FederatedActivity
         {
-            ActivityId = root.TryGetProperty("id", out var idElement) ? idElement.GetString() ?? $"inbound:{Guid.NewGuid():N}" : $"inbound:{Guid.NewGuid():N}",
+            ActivityId = InboundChecks.Text(root, "id") ?? $"inbound:{Guid.NewGuid():N}",
             Username = username,
             Type = type,
             PayloadJson = payloadJson,
@@ -64,9 +59,7 @@ public sealed class FederationInboxService(
         if (string.Equals(type, "Undo", StringComparison.OrdinalIgnoreCase))
         {
             if (root.TryGetProperty("object", out var objectElement)
-                && objectElement.ValueKind == JsonValueKind.Object
-                && objectElement.TryGetProperty("type", out var undoType)
-                && string.Equals(undoType.GetString(), "Follow", StringComparison.OrdinalIgnoreCase))
+                && string.Equals(InboundChecks.Text(objectElement, "type"), "Follow", StringComparison.OrdinalIgnoreCase))
             {
                 await followRequestRepository.RemoveByRemoteActorAsync(user.Id, actor, cancellationToken);
             }
@@ -121,7 +114,7 @@ public sealed class FederationInboxService(
             LocalUserId = user.Id,
             RemoteActorId = actor,
             RemoteInbox = inbox,
-            ActivityId = root.TryGetProperty("id", out var followId) ? followId.GetString() ?? $"follow:{Guid.NewGuid():N}" : $"follow:{Guid.NewGuid():N}",
+            ActivityId = InboundChecks.Text(root, "id") ?? $"follow:{Guid.NewGuid():N}",
             // As on Mastodon, a follow from a limited server needs approval even where follows are approved automatically.
             Approved = user.AutoApproveFollows && domainBlock?.Severity != DomainBlockSeverity.Silence
         }, cancellationToken);
@@ -175,11 +168,9 @@ public sealed class FederationInboxService(
             return true;
         }
 
-        if (obj.ValueKind == JsonValueKind.Object
-            && obj.TryGetProperty("type", out var objType)
-            && string.Equals(objType.GetString(), "Follow", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(InboundChecks.Text(obj, "type"), "Follow", StringComparison.OrdinalIgnoreCase))
         {
-            followId = obj.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null;
+            followId = InboundChecks.Text(obj, "id");
             return true;
         }
 
