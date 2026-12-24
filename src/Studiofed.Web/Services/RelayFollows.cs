@@ -59,18 +59,17 @@ public sealed class RelayFollows(AppDbContext db, IActivityRepository activities
         var actorUrl = urls.Absolute(request, "/actor");
         follow.Approved = false;
         follow.FollowActivityId = $"{actorUrl}#relay-follows/{Guid.NewGuid():N}";
-        await db.SaveChangesAsync(cancellationToken);
-
-        await activities.AddOutboundAsync(new FederatedActivity
+        activities.QueueOutbound(new FederatedActivity
         {
             ActivityId = follow.FollowActivityId,
             Username = InstanceActor.ActivityUsername,
             Type = "Follow",
             PayloadJson = JsonSerializer.Serialize(FollowOf(follow.FollowActivityId, actorUrl)),
             Direction = ActivityDirection.Outbound,
-            DestinationInbox = inbox
-        }, cancellationToken);
-
+            DestinationInbox = inbox,
+            ObjectKey = KeyOf(inbox)
+        });
+        await db.SaveChangesAsync(cancellationToken);
         return follow;
     }
 
@@ -83,12 +82,11 @@ public sealed class RelayFollows(AppDbContext db, IActivityRepository activities
         }
 
         db.RelaySubscriptions.Remove(subscription);
-        await db.SaveChangesAsync(cancellationToken);
-
         if (subscription.FollowActivityId is { } followId)
         {
             var actorUrl = urls.Absolute(request, "/actor");
-            await activities.AddOutboundAsync(new FederatedActivity
+            await activities.CancelWaitingAsync(KeyOf(subscription.RelayInbox), cancellationToken: cancellationToken);
+            activities.QueueOutbound(new FederatedActivity
             {
                 ActivityId = $"{followId}/undo",
                 Username = InstanceActor.ActivityUsername,
@@ -101,10 +99,12 @@ public sealed class RelayFollows(AppDbContext db, IActivityRepository activities
                     @object = new { id = followId, type = "Follow", actor = actorUrl, @object = ActivityPubJson.PublicAudience }
                 })),
                 Direction = ActivityDirection.Outbound,
-                DestinationInbox = subscription.RelayInbox
-            }, cancellationToken);
+                DestinationInbox = subscription.RelayInbox,
+                ObjectKey = KeyOf(subscription.RelayInbox)
+            });
         }
 
+        await db.SaveChangesAsync(cancellationToken);
         return true;
     }
 
@@ -150,6 +150,10 @@ public sealed class RelayFollows(AppDbContext db, IActivityRepository activities
 
     public async Task<IReadOnlyList<RelaySubscription>> ListAsync(int limit, CancellationToken cancellationToken = default)
         => await db.RelaySubscriptions.AsNoTracking().OrderByDescending(x => x.CreatedUtc).Take(Math.Clamp(limit, 1, 1000)).ToListAsync(cancellationToken);
+
+    // A relay's Follow and Undo are delivered in order. Inboxes can be longer than a key.
+    public static string KeyOf(string inbox)
+        => $"relay-follow:{Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(inbox)))[..32]}";
 
     private static object FollowOf(string followId, string actorUrl) => ActivityPubJson.Document(new
     {

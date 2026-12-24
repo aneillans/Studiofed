@@ -326,8 +326,9 @@ public sealed class FederationControllerTests
     {
         public Task<bool> RemoveOutboundAsync(string activityId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
-        public Task<FederatedActivity> AddInboundAsync(FederatedActivity activity, CancellationToken cancellationToken = default)
-            => Task.FromResult(activity);
+        public void QueueInbound(FederatedActivity activity)
+        {
+        }
 
         public Task<FederatedActivity> AddOutboundAsync(FederatedActivity activity, CancellationToken cancellationToken = default)
             => Task.FromResult(activity);
@@ -368,7 +369,7 @@ public sealed class FederationControllerTests
         public Task<int> CountApprovedForUserAsync(Guid localUserId, CancellationToken cancellationToken = default)
             => Task.FromResult(0);
 
-        public Task<FollowRequest> UpsertPendingAsync(FollowRequest request, CancellationToken cancellationToken = default)
+        public Task<FollowRequest> UpsertPendingAsync(FollowRequest request, Func<FollowRequest, bool, Task>? beforeSave = null, CancellationToken cancellationToken = default)
             => Task.FromResult(request);
 
         public Task<FollowRequest?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default)
@@ -380,19 +381,10 @@ public sealed class FederationControllerTests
         public Task<IReadOnlyList<FollowRequest>> ListPendingForUserAsync(Guid localUserId, int limit, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<FollowRequest>>(new List<FollowRequest>());
 
-        public Task<FollowRequest?> ApproveAsync(Guid id, CancellationToken cancellationToken = default)
+        public Task<FollowRequest?> DecideAsync(Guid id, Guid? localUserId, bool approve, string? reason, Func<FollowRequest, bool, Task> beforeSave, CancellationToken cancellationToken = default)
             => Task.FromResult<FollowRequest?>(null);
 
-        public Task<FollowRequest?> ApproveForUserAsync(Guid id, Guid localUserId, CancellationToken cancellationToken = default)
-            => Task.FromResult<FollowRequest?>(null);
-
-        public Task<FollowRequest?> RejectAsync(Guid id, string? reason, CancellationToken cancellationToken = default)
-            => Task.FromResult<FollowRequest?>(null);
-
-        public Task<FollowRequest?> RejectForUserAsync(Guid id, Guid localUserId, string? reason, CancellationToken cancellationToken = default)
-            => Task.FromResult<FollowRequest?>(null);
-
-        public Task<bool> RemoveByRemoteActorAsync(Guid localUserId, string remoteActorId, CancellationToken cancellationToken = default)
+        public Task<bool> RemoveByRemoteActorAsync(Guid localUserId, string remoteActorId, Func<FollowRequest, Task>? beforeSave = null, CancellationToken cancellationToken = default)
             => Task.FromResult(true);
 
         public Task<IReadOnlyList<FollowRequest>> ListApprovedForUserAsync(string username, int limit, CancellationToken cancellationToken = default)

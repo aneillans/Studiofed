@@ -6,13 +6,21 @@ namespace Studiofed.Web.Services;
 
 public sealed class PostgresActivityRepository(AppDbContext dbContext) : IActivityRepository
 {
-    public async Task<FederatedActivity> AddInboundAsync(FederatedActivity activity, CancellationToken cancellationToken = default)
+    // What can still be cancelled: not what takes something back (Delete, Undo).
+    private static readonly string[] Cancellable = ["Create", "Update", "Announce", "Like", "Follow", "Accept", "Reject"];
+
+    public void QueueInbound(FederatedActivity activity)
     {
         activity.Direction = ActivityDirection.Inbound;
         dbContext.FederatedActivities.Add(activity);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return activity;
     }
+
+    public Task<bool> HasInboundAsync(string activityId, CancellationToken cancellationToken = default)
+        => dbContext.FederatedActivities.AnyAsync(x => x.ActivityId == activityId && x.Direction == ActivityDirection.Inbound, cancellationToken);
+
+    public Task SaveAsync(CancellationToken cancellationToken = default) => dbContext.SaveChangesAsync(cancellationToken);
+
+    public void Discard() => dbContext.ChangeTracker.Clear();
 
     public async Task<FederatedActivity> AddOutboundAsync(FederatedActivity activity, CancellationToken cancellationToken = default)
     {
@@ -35,7 +43,7 @@ public sealed class PostgresActivityRepository(AppDbContext dbContext) : IActivi
             .Where(x => x.ObjectKey == objectKey
                 && x.Direction == ActivityDirection.Outbound
                 && x.DestinationInbox != null
-                && (x.Type == "Create" || x.Type == "Update" || x.Type == "Announce" || x.Type == "Like")
+                && Cancellable.Contains(x.Type)
                 && (x.DeliveryStatus == "pending" || x.DeliveryStatus.StartsWith("failed:") || x.ClaimedUntilUtc >= now))
             .Select(x => x.DestinationInbox!)
             .Distinct()
@@ -47,7 +55,7 @@ public sealed class PostgresActivityRepository(AppDbContext dbContext) : IActivi
         var waiting = await dbContext.FederatedActivities
             .Where(x => x.ObjectKey == objectKey
                 && x.Direction == ActivityDirection.Outbound
-                && (x.Type == "Create" || x.Type == "Update" || x.Type == "Announce" || x.Type == "Like")
+                && Cancellable.Contains(x.Type)
                 && (inboxes == null || inboxes.Contains(x.DestinationInbox!))
                 && (x.DeliveryStatus == "pending" || x.DeliveryStatus.StartsWith("failed:")))
             .ToListAsync(cancellationToken);

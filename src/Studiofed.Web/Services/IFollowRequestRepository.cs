@@ -37,15 +37,25 @@ public interface IFollowRequestRepository
         return [.. found.Distinct()];
     }
 
-    Task<FollowRequest> UpsertPendingAsync(FollowRequest request, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Stores a Follow that arrived. <paramref name="beforeSave"/> gets the row as it will be stored and whether this made
+    /// them a follower; what it queues is saved with it.
+    /// </summary>
+    Task<FollowRequest> UpsertPendingAsync(FollowRequest request, Func<FollowRequest, bool, Task>? beforeSave = null, CancellationToken cancellationToken = default);
     Task<FollowRequest?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<FollowRequest>> ListPendingAsync(int limit, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<FollowRequest>> ListPendingForUserAsync(Guid localUserId, int limit, CancellationToken cancellationToken = default);
-    Task<FollowRequest?> ApproveAsync(Guid id, CancellationToken cancellationToken = default);
-    Task<FollowRequest?> ApproveForUserAsync(Guid id, Guid localUserId, CancellationToken cancellationToken = default);
-    Task<FollowRequest?> RejectAsync(Guid id, string? reason, CancellationToken cancellationToken = default);
-    Task<FollowRequest?> RejectForUserAsync(Guid id, Guid localUserId, string? reason, CancellationToken cancellationToken = default);
-    Task<bool> RemoveByRemoteActorAsync(Guid localUserId, string remoteActorId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Approves or rejects a request, of <paramref name="localUserId"/>'s only unless that's null. Null if there's no
+    /// such request. <paramref name="beforeSave"/> gets the row and whether this changed the decision; what it queues is
+    /// saved with it. Callers use <see cref="FollowAnswers.DecideAsync"/>, which tells the follower's server.
+    /// </summary>
+    Task<FollowRequest?> DecideAsync(Guid id, Guid? localUserId, bool approve, string? reason, Func<FollowRequest, bool, Task> beforeSave, CancellationToken cancellationToken = default);
+
+    /// <summary>Removes a follower or their request. What <paramref name="beforeSave"/> queues is saved with it. False if there was none.</summary>
+    Task<bool> RemoveByRemoteActorAsync(Guid localUserId, string remoteActorId, Func<FollowRequest, Task>? beforeSave = null, CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<FollowRequest>> ListApprovedForUserAsync(string username, int limit, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<FollowRequest>> ListApprovedForUserAsync(Guid localUserId, int limit, CancellationToken cancellationToken = default);
 

@@ -137,10 +137,7 @@ public sealed class ApiProfileController(
             var waiting = await followRequestRepository.ListPendingForUserAsync(user.Id, 1000, cancellationToken);
             foreach (var pending in waiting)
             {
-                if (await followRequestRepository.ApproveForUserAsync(pending.Id, user.Id, cancellationToken) is { } approved)
-                {
-                    await QueueFollowResponseAsync(activityPubService, activityRepository, Request, approved, user, accept: true, cancellationToken);
-                }
+                await followRequestRepository.DecideAsync(activityPubService, activityRepository, Request, pending.Id, user.Id, approve: true, cancellationToken: cancellationToken);
             }
         }
 
@@ -448,13 +445,12 @@ public sealed class ApiProfileController(
             return Unauthorized();
         }
 
-        var request = await followRequestRepository.ApproveForUserAsync(id, authUser.Id, cancellationToken);
-        if (request?.LocalUser is null)
+        var request = await followRequestRepository.DecideAsync(activityPubService, activityRepository, Request, id, authUser.Id, approve: true, cancellationToken: cancellationToken);
+        if (request is null)
         {
             return NotFound();
         }
 
-        await QueueFollowResponseAsync(activityPubService, activityRepository, Request, request, request.LocalUser, accept: true, cancellationToken);
         return Accepted(new { request.Id, status = "approved" });
     }
 
@@ -468,13 +464,12 @@ public sealed class ApiProfileController(
             return Unauthorized();
         }
 
-        var request = await followRequestRepository.RejectForUserAsync(id, authUser.Id, requestBody.Reason, cancellationToken);
-        if (request?.LocalUser is null)
+        var request = await followRequestRepository.DecideAsync(activityPubService, activityRepository, Request, id, authUser.Id, approve: false, requestBody.Reason, cancellationToken);
+        if (request is null)
         {
             return NotFound();
         }
 
-        await QueueFollowResponseAsync(activityPubService, activityRepository, Request, request, request.LocalUser, accept: false, cancellationToken);
         return Accepted(new { request.Id, status = "rejected", request.RejectionReason });
     }
 
@@ -531,32 +526,6 @@ public sealed class ApiProfileController(
         }
 
         return $"{field} must be one of: {string.Join(", ", names.Keys)}.";
-    }
-
-    // Local followers aren't sent anything: their follow is just a row here.
-    /// <summary>
-    /// Queues the Accept or Reject of a remote follower's request to their server. Followers here need nothing sent.
-    /// </summary>
-    internal static async Task QueueFollowResponseAsync(
-        IActivityPubService activityPub, IActivityRepository activities, HttpRequest httpRequest, FollowRequest request, LocalUser user, bool accept, CancellationToken cancellationToken)
-    {
-        if (request.FollowerUserId is not null)
-        {
-            return;
-        }
-
-        var payload = accept
-            ? activityPub.BuildAcceptFollowActivity(httpRequest, user, request.RemoteActorId, request.ActivityId)
-            : activityPub.BuildRejectFollowActivity(httpRequest, user, request.RemoteActorId, request.ActivityId);
-        await activities.AddOutboundOnceAsync(new FederatedActivity
-        {
-            ActivityId = request.ResponseActivityId(accept ? "accept" : "reject"),
-            Username = user.Username,
-            Type = accept ? "Accept" : "Reject",
-            PayloadJson = JsonSerializer.Serialize(payload),
-            Direction = ActivityDirection.Outbound,
-            DestinationInbox = request.RemoteInbox
-        }, cancellationToken);
     }
 
     private async Task EnqueueProfileUpdateFanoutAsync(LocalUser user, CancellationToken cancellationToken)

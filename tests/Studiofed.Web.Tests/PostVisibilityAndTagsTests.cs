@@ -1010,15 +1010,12 @@ public sealed class PostVisibilityAndTagsTests
                 new FollowRequest { FollowerUserId = Guid.NewGuid(), RemoteActorId = "https://studiofed.example/users/bob", RemoteInbox = "" }
             ]);
 
-        public Task<FollowRequest> UpsertPendingAsync(FollowRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<FollowRequest> UpsertPendingAsync(FollowRequest request, Func<FollowRequest, bool, Task>? beforeSave = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<FollowRequest?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<FollowRequest>> ListPendingAsync(int limit, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<FollowRequest>> ListPendingForUserAsync(Guid localUserId, int limit, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<FollowRequest?> ApproveAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<FollowRequest?> ApproveForUserAsync(Guid id, Guid localUserId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<FollowRequest?> RejectAsync(Guid id, string? reason, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<FollowRequest?> RejectForUserAsync(Guid id, Guid localUserId, string? reason, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<bool> RemoveByRemoteActorAsync(Guid localUserId, string remoteActorId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<FollowRequest?> DecideAsync(Guid id, Guid? localUserId, bool approve, string? reason, Func<FollowRequest, bool, Task> beforeSave, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<bool> RemoveByRemoteActorAsync(Guid localUserId, string remoteActorId, Func<FollowRequest, Task>? beforeSave = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<FollowRequest>> ListApprovedForUserAsync(Guid localUserId, int limit, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
@@ -1050,7 +1047,9 @@ public sealed class PostVisibilityAndTagsTests
             return Task.FromResult(activity);
         }
 
-        public Task<FederatedActivity> AddInboundAsync(FederatedActivity activity, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public void QueueInbound(FederatedActivity activity)
+        {
+        }
         public Task<FederatedActivity?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<FederatedActivity>> ListOutboxAsync(string username, int limit, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<FederatedActivity>> ListPendingOutboundAsync(int limit, CancellationToken cancellationToken = default) => throw new NotSupportedException();

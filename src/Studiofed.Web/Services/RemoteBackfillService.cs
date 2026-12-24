@@ -16,6 +16,7 @@ public sealed class RemoteBackfillService(
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan PruneEvery = TimeSpan.FromHours(1);
     private DateTimeOffset _prunedUtc = DateTimeOffset.MinValue;
+    private bool _askedUnsent;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -32,6 +33,18 @@ public sealed class RemoteBackfillService(
                 }
 
                 using var scope = scopeFactory.CreateScope();
+                if (!_askedUnsent)
+                {
+                    // Once per start: only follows from before a follow was saved with its Follow can need it. The newest
+                    // are left out, as an older version may still be running beside this one.
+                    var asked = await scope.ServiceProvider.GetRequiredService<IFollows>().AskUnsentAsync(DateTimeOffset.UtcNow.AddMinutes(-10), stoppingToken);
+                    _askedUnsent = true;
+                    if (asked > 0)
+                    {
+                        logger.LogInformation("Queued the Follow of {Count} pending follows that had none", asked);
+                    }
+                }
+
                 var posts = scope.ServiceProvider.GetRequiredService<IRemotePosts>();
                 while (await posts.BackfillAsync(cancellationToken: stoppingToken) > 0)
                 {

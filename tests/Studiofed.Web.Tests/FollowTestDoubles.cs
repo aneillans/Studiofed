@@ -20,7 +20,23 @@ internal sealed class NoFollows : IFollows
     public Task<int> CountFollowingAsync(Guid userId, CancellationToken cancellationToken = default) => Task.FromResult(0);
     public Task<bool> IsApprovedFollowerAsync(Guid ownerId, Guid viewerId, CancellationToken cancellationToken = default) => Task.FromResult(false);
     public Task<bool> IsApprovedFollowerAsync(string ownerUsername, Guid viewerId, CancellationToken cancellationToken = default) => Task.FromResult(false);
-    public Task<bool> ApplyResponseAsync(Guid localUserId, string actorUri, string? followActivityId, bool accepted, CancellationToken cancellationToken = default) => Task.FromResult(false);
+    public Task<bool> ApplyResponseAsync(Guid localUserId, string actorUri, string? followActivityId, bool accepted, bool onlyNamed = false, CancellationToken cancellationToken = default) => Task.FromResult(false);
+}
+
+/// <summary>Sends no email.</summary>
+internal sealed class NoEmail : IEmailNotificationService
+{
+    public Task QueueEmailConfirmationAsync(string email, string username, string confirmLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task QueueEmailChangeAsync(string newEmail, string username, string confirmLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task QueueEmailChangeNoticeAsync(string currentEmail, string username, string newEmail, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task QueueSignUpForReviewAsync(SignUp signUp, bool answered, string reviewLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task QueueSignUpApprovedAsync(string email, string username, string signInLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task QueueSignUpRejectedAsync(string email, string username, string? message, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task QueueSignUpQuestionAsync(string email, string username, string message, string replyLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task<bool> QueuePolicyChangeAsync(string email, string username, string title, DateOnly? effectiveDate, string? changelog, string pageLink, CancellationToken cancellationToken = default) => Task.FromResult(true);
+
+    public Task QueuePasswordResetAsync(LocalUser user, string resetToken, DateTimeOffset expiresUtc, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task QueueRemoteModerationReportAsync(ModerationReport report, string remoteActorId, string? remoteTargetId, CancellationToken cancellationToken = default) => Task.CompletedTask;
 }
 
 /// <summary>An IMentions that finds nobody.</summary>

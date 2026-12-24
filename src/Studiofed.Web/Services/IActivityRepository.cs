@@ -4,7 +4,23 @@ namespace Studiofed.Web.Services;
 
 public interface IActivityRepository
 {
-    Task<FederatedActivity> AddInboundAsync(FederatedActivity activity, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Records an activity that arrived, without saving it: it's saved with what it does, so one that failed isn't
+    /// recorded.
+    /// </summary>
+    void QueueInbound(FederatedActivity activity);
+
+    /// <summary>Whether an activity that arrived is recorded. The default (for test doubles) says no.</summary>
+    Task<bool> HasInboundAsync(string activityId, CancellationToken cancellationToken = default) => Task.FromResult(false);
+
+    /// <summary>Saves what's queued, if anything still is. The default (for test doubles) does nothing.</summary>
+    Task SaveAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+    /// <summary>Forgets every unsaved change, after a save that failed. The default (for test doubles) does nothing.</summary>
+    void Discard()
+    {
+    }
+
     Task<FederatedActivity> AddOutboundAsync(FederatedActivity activity, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -15,8 +31,8 @@ public interface IActivityRepository
 
     /// <summary>
     /// Cancels what's still to be delivered with this <see cref="FederatedActivity.ObjectKey"/>, to <paramref name="inboxes"/>
-    /// or to everyone, with the next save: Creates, Updates, Announces and Likes, but not what takes something
-    /// back. One a worker is sending now isn't tried again if it fails. The default (for test doubles) does nothing.
+    /// or to everyone, with the next save: Creates, Updates, Announces, Likes, Follows and the answers to
+    /// them, but not what takes something back. One a worker is sending now isn't tried again if it fails. The default (for test doubles) does nothing.
     /// </summary>
     Task CancelWaitingAsync(string objectKey, IReadOnlyCollection<string>? inboxes = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
@@ -41,18 +57,6 @@ public interface IActivityRepository
 
     /// <summary>Whether an outbound activity with this ActivityId is already stored. The default (for test doubles) says no.</summary>
     Task<bool> HasOutboundAsync(string activityId, CancellationToken cancellationToken = default) => Task.FromResult(false);
-
-    /// <summary>Queues an outbound activity unless one with the same ActivityId is already stored. False if it was.</summary>
-    async Task<bool> AddOutboundOnceAsync(FederatedActivity activity, CancellationToken cancellationToken = default)
-    {
-        if (await HasOutboundAsync(activity.ActivityId, cancellationToken))
-        {
-            return false;
-        }
-
-        await AddOutboundAsync(activity, cancellationToken);
-        return true;
-    }
 
     /// <summary>Removes an outbound activity by its ActivityId, such as a post's outbox entry, with the next save. False if there was none.</summary>
     Task<bool> RemoveOutboundAsync(string activityId, CancellationToken cancellationToken = default);

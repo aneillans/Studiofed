@@ -351,21 +351,18 @@ public sealed class FederationHttpTests
     [Fact]
     public async Task Follow_OfAnActorWhoseRowIsReplaced_IsOfTheOneKept()
     {
-        var before = new SaveHook();
-        var db = Hooked(before);
+        var db = TestInbox.NewDb();
         var (alice, target, kept) = (new LocalUser { Username = "alice" }, new RemoteActor { Uri = Carol }, new RemoteActor { Uri = Carol, Inbox = $"{Carol}/inbox" });
         db.AddRange(alice, target);
         await db.SaveChangesAsync();
-        before.Saving = context =>
+        using (var other = RemoteActorIds.NewContext(db))
         {
-            before.Saving = null;
-            using var other = RemoteActorIds.NewContext((AppDbContext)context);
             other.RemoteActors.Remove(other.RemoteActors.Single());
+            await other.SaveChangesAsync();
             other.RemoteActors.Add(kept);
-            other.SaveChanges();
-            // As the database says of a row that's gone.
-            throw new DbUpdateException("No such actor");
-        };
+            await other.SaveChangesAsync();
+        }
+
         var options = InteractionKit.Options();
         var follows = new Follows(db, Actors(db, new Web()), new ActivityPubService(options), new PostgresActivityRepository(db), new PublicUrls(options));
 

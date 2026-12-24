@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Studiofed.Web.Models;
 using Studiofed.Web.Services;
 using Microsoft.AspNetCore.Mvc;
@@ -119,25 +118,10 @@ public sealed class OpsController(
             return Unauthorized();
         }
 
-        var request = await followRequestRepository.ApproveAsync(id, cancellationToken);
-        if (request?.LocalUser is null)
+        var request = await followRequestRepository.DecideAsync(activityPubService, activityRepository, Request, id, null, approve: true, cancellationToken: cancellationToken);
+        if (request is null)
         {
             return NotFound();
-        }
-
-        // Local followers aren't sent anything.
-        if (request.FollowerUserId is null)
-        {
-            var acceptPayload = activityPubService.BuildAcceptFollowActivity(Request, request.LocalUser, request.RemoteActorId, request.ActivityId);
-            await activityRepository.AddOutboundOnceAsync(new FederatedActivity
-            {
-                ActivityId = request.ResponseActivityId("accept"),
-                Username = request.LocalUser.Username,
-                Type = "Accept",
-                PayloadJson = JsonSerializer.Serialize(acceptPayload),
-                Direction = ActivityDirection.Outbound,
-                DestinationInbox = request.RemoteInbox
-            }, cancellationToken);
         }
 
         return Accepted(new { request.Id, status = "approved" });
@@ -151,25 +135,10 @@ public sealed class OpsController(
             return Unauthorized();
         }
 
-        var request = await followRequestRepository.RejectAsync(id, requestBody.Reason, cancellationToken);
-        if (request?.LocalUser is null)
+        var request = await followRequestRepository.DecideAsync(activityPubService, activityRepository, Request, id, null, approve: false, requestBody.Reason, cancellationToken);
+        if (request is null)
         {
             return NotFound();
-        }
-
-        // Local followers aren't sent anything.
-        if (request.FollowerUserId is null)
-        {
-            var rejectPayload = activityPubService.BuildRejectFollowActivity(Request, request.LocalUser, request.RemoteActorId, request.ActivityId);
-            await activityRepository.AddOutboundOnceAsync(new FederatedActivity
-            {
-                ActivityId = request.ResponseActivityId("reject"),
-                Username = request.LocalUser.Username,
-                Type = "Reject",
-                PayloadJson = JsonSerializer.Serialize(rejectPayload),
-                Direction = ActivityDirection.Outbound,
-                DestinationInbox = request.RemoteInbox
-            }, cancellationToken);
         }
 
         return Accepted(new { request.Id, status = "rejected", request.RejectionReason });
@@ -190,28 +159,7 @@ public sealed class OpsController(
             return NotFound();
         }
 
-        await followRequestRepository.RemoveByRemoteActorAsync(request.LocalUserId, request.RemoteActorId, cancellationToken);
-        if (request.FollowerUserId is not null)
-        {
-            return Accepted(new { id, status = "undone" });
-        }
-
-        var undoPayload = activityPubService.BuildUndoActivity(Request, request.LocalUser.Username, new
-        {
-            id = $"accept:{request.Id}",
-            type = "Accept"
-        });
-
-        await activityRepository.AddOutboundOnceAsync(new FederatedActivity
-        {
-            ActivityId = request.ResponseActivityId("undo"),
-            Username = request.LocalUser.Username,
-            Type = "Undo",
-            PayloadJson = JsonSerializer.Serialize(undoPayload),
-            Direction = ActivityDirection.Outbound,
-            DestinationInbox = request.RemoteInbox
-        }, cancellationToken);
-
+        await followRequestRepository.RemoveAsync(activityPubService, activityRepository, Request, request, request.LocalUser, cancellationToken);
         return Accepted(new { id, status = "undone" });
     }
 

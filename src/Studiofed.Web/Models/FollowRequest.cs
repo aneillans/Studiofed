@@ -24,14 +24,23 @@ public sealed class FollowRequest
     public DateTimeOffset? RejectedUtc { get; set; }
 
     /// <summary>
-    /// The stored id of this server's answer to the current Follow (<paramref name="kind"/> is accept, reject or
-    /// undo). It names the Follow's own id, so a follower who follows again (as servers do after a Move) gets a
+    /// The stored id of this server's answer to the current Follow (<paramref name="kind"/> is accept, reject,
+    /// remove or reject-suspended). It names the Follow's own id, so a follower who follows again (as servers do after a Move) gets a
     /// fresh answer, while a Follow delivered twice gets the same id and isn't answered twice.
     /// </summary>
     public string ResponseActivityId(string kind)
-    {
-        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(ActivityId));
-        return $"{kind}:{Id}:{Convert.ToHexStringLower(hash)[..16]}";
-    }
+        => $"{kind}:{Id}:{Hash(ActivityId)[..16]}";
+
+    /// <summary>
+    /// What answers to this follower are delivered in order by (<see cref="FederatedActivity.ObjectKey"/>). It names
+    /// the two accounts, not the Follow: other servers apply an answer to whatever follow the two have.
+    /// </summary>
+    public string ObjectKey() => $"follower:{LocalUserId:N}{KeyEnd(RemoteActorId)}";
+
+    /// <summary>The end of every <see cref="ObjectKey"/> for this follower, whoever they follow.</summary>
+    public static string KeyEnd(string remoteActorId) => $":{Hash(remoteActorId)[..32]}";
+
+    private static string Hash(string value)
+        => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
 }
 

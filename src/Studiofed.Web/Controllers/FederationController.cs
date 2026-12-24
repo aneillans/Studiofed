@@ -683,22 +683,10 @@ public sealed class FederationController : ControllerBase
         }
 
         return candidates
-            .Select(LocalUsernameOf)
+            .Select(x => _urls.LocalUsernameOf(x, Request))
             .Where(x => x is not null)
             .Select(x => x!)
             .Distinct(StringComparer.OrdinalIgnoreCase);
-    }
-
-    private string? LocalUsernameOf(string? value)
-    {
-        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)
-            || !(_urls.IsLocalHost(uri.Authority, Request) || _urls.IsLocalHost(uri.Host, Request)))
-        {
-            return null;
-        }
-
-        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        return segments is ["users", var name] && name != "inbox" ? Uri.UnescapeDataString(name) : null;
     }
 
     private static IEnumerable<string?> Strings(JsonElement value) => value.ValueKind switch

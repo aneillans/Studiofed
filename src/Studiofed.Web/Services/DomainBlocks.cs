@@ -426,7 +426,7 @@ public sealed class DomainBlocks(AppDbContext db, IActivityPubService activityPu
             .ToListAsync(cancellationToken);
         foreach (var follow in followers.Where(x => x.Approved && !x.Rejected && x.LocalUser is not null && !string.IsNullOrWhiteSpace(x.RemoteInbox)))
         {
-            Queue(follow.LocalUser!.Username, "Reject", $"{follow.ActivityId}/reject-suspended",
+            Queue(follow.LocalUser!.Username, "Reject", follow.ResponseActivityId("reject-suspended"),
                 activityPub.BuildRejectFollowActivity(request, follow.LocalUser, follow.RemoteActorId, follow.ActivityId), follow.RemoteInbox);
         }
 
@@ -440,7 +440,7 @@ public sealed class DomainBlocks(AppDbContext db, IActivityPubService activityPu
         foreach (var follow in following.Where(x => x.State == RemoteFollowState.Accepted && x.LocalUser is not null))
         {
             var username = follow.LocalUser!.Username;
-            Queue(username, "Undo", $"{follow.FollowActivityId}/undo", activityPub.BuildUndoActivity(request, username, new
+            Queue(username, "Undo", follow.UndoActivityId(), activityPub.BuildUndoActivity(request, username, new
             {
                 id = follow.FollowActivityId,
                 type = "Follow",

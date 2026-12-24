@@ -1,6 +1,8 @@
+using System.Linq.Expressions;
 using Studiofed.Web.Data;
 using Studiofed.Web.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Studiofed.Web.Services;
 
@@ -9,16 +11,17 @@ public sealed class PostgresFollowRequestRepository(AppDbContext dbContext) : IF
     public Task<FollowRequest?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default)
         => dbContext.FollowRequests.Include(x => x.LocalUser).Include(x => x.FollowerUser).FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
 
-    public async Task<FollowRequest> UpsertPendingAsync(FollowRequest request, CancellationToken cancellationToken = default)
+    public async Task<FollowRequest> UpsertPendingAsync(FollowRequest request, Func<FollowRequest, bool, Task>? beforeSave = null, CancellationToken cancellationToken = default)
     {
-        var existing = await dbContext.FollowRequests
-            .FirstOrDefaultAsync(x => x.LocalUserId == request.LocalUserId && x.RemoteActorId == request.RemoteActorId, cancellationToken);
+        await using var transaction = await BeginAsync(cancellationToken);
+        var existing = await HoldAsync(x => x.LocalUserId == request.LocalUserId && x.RemoteActorId == request.RemoteActorId, cancellationToken);
 
         if (existing is null)
         {
             request.ApprovedUtc = request.Approved ? DateTimeOffset.UtcNow : null;
             dbContext.FollowRequests.Add(request);
-            await dbContext.SaveChangesAsync(cancellationToken);
+            await (beforeSave?.Invoke(request, request.Approved) ?? Task.CompletedTask);
+            await SaveAsync(transaction, cancellationToken);
             return request;
         }
 
@@ -38,7 +41,8 @@ public sealed class PostgresFollowRequestRepository(AppDbContext dbContext) : IF
             existing.CreatedUtc = DateTimeOffset.UtcNow;
         }
 
-        await dbContext.SaveChangesAsync(cancellationToken);
+        await (beforeSave?.Invoke(existing, existing.Approved && !wasApproved) ?? Task.CompletedTask);
+        await SaveAsync(transaction, cancellationToken);
         return existing;
     }
 
@@ -64,90 +68,68 @@ public sealed class PostgresFollowRequestRepository(AppDbContext dbContext) : IF
             .ToListAsync(cancellationToken);
     }
 
-    public async Task<FollowRequest?> ApproveAsync(Guid id, CancellationToken cancellationToken = default)
+    public async Task<FollowRequest?> DecideAsync(Guid id, Guid? localUserId, bool approve, string? reason, Func<FollowRequest, bool, Task> beforeSave, CancellationToken cancellationToken = default)
     {
-        var request = await dbContext.FollowRequests.Include(x => x.LocalUser).Include(x => x.FollowerUser).FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
-        if (request is null)
+        await using var transaction = await BeginAsync(cancellationToken);
+        var request = await HoldAsync(x => x.Id == id && (localUserId == null || x.LocalUserId == localUserId), cancellationToken);
+        if (request?.LocalUser is null)
         {
             return null;
         }
 
-        request.Approved = true;
-        request.Rejected = false;
-        request.RejectionReason = null;
-        request.ApprovedUtc = DateTimeOffset.UtcNow;
-        request.RejectedUtc = null;
-        await dbContext.SaveChangesAsync(cancellationToken);
+        var changed = approve ? !request.Approved || request.Rejected : !request.Rejected;
+        request.Approved = approve;
+        request.ApprovedUtc = approve ? DateTimeOffset.UtcNow : null;
+        request.Rejected = !approve;
+        request.RejectedUtc = approve ? null : DateTimeOffset.UtcNow;
+        request.RejectionReason = approve || string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
+        await beforeSave(request, changed);
+        await SaveAsync(transaction, cancellationToken);
         return request;
     }
 
-    public async Task<FollowRequest?> ApproveForUserAsync(Guid id, Guid localUserId, CancellationToken cancellationToken = default)
+    public async Task<bool> RemoveByRemoteActorAsync(Guid localUserId, string remoteActorId, Func<FollowRequest, Task>? beforeSave = null, CancellationToken cancellationToken = default)
     {
-        var request = await dbContext.FollowRequests
-            .Include(x => x.LocalUser).Include(x => x.FollowerUser)
-            .FirstOrDefaultAsync(x => x.Id == id && x.LocalUserId == localUserId, cancellationToken);
-        if (request is null)
-        {
-            return null;
-        }
-
-        request.Approved = true;
-        request.Rejected = false;
-        request.RejectionReason = null;
-        request.ApprovedUtc = DateTimeOffset.UtcNow;
-        request.RejectedUtc = null;
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return request;
-    }
-
-    public async Task<FollowRequest?> RejectAsync(Guid id, string? reason, CancellationToken cancellationToken = default)
-    {
-        var request = await dbContext.FollowRequests.Include(x => x.LocalUser).Include(x => x.FollowerUser).FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
-        if (request is null)
-        {
-            return null;
-        }
-
-        request.Approved = false;
-        request.ApprovedUtc = null;
-        request.Rejected = true;
-        request.RejectionReason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
-        request.RejectedUtc = DateTimeOffset.UtcNow;
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return request;
-    }
-
-    public async Task<FollowRequest?> RejectForUserAsync(Guid id, Guid localUserId, string? reason, CancellationToken cancellationToken = default)
-    {
-        var request = await dbContext.FollowRequests
-            .Include(x => x.LocalUser).Include(x => x.FollowerUser)
-            .FirstOrDefaultAsync(x => x.Id == id && x.LocalUserId == localUserId, cancellationToken);
-        if (request is null)
-        {
-            return null;
-        }
-
-        request.Approved = false;
-        request.ApprovedUtc = null;
-        request.Rejected = true;
-        request.RejectionReason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
-        request.RejectedUtc = DateTimeOffset.UtcNow;
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return request;
-    }
-
-    public async Task<bool> RemoveByRemoteActorAsync(Guid localUserId, string remoteActorId, CancellationToken cancellationToken = default)
-    {
-        var row = await dbContext.FollowRequests
-            .FirstOrDefaultAsync(x => x.LocalUserId == localUserId && x.RemoteActorId == remoteActorId, cancellationToken);
+        await using var transaction = await BeginAsync(cancellationToken);
+        var row = await HoldAsync(x => x.LocalUserId == localUserId && x.RemoteActorId == remoteActorId, cancellationToken);
         if (row is null)
         {
             return false;
         }
 
+        await (beforeSave?.Invoke(row) ?? Task.CompletedTask);
         dbContext.FollowRequests.Remove(row);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        await SaveAsync(transaction, cancellationToken);
         return true;
+    }
+
+    // The request as it's stored now, for the transaction alone: an answer and the same Follow arriving again would
+    // otherwise each go by what it was before the other.
+    private async Task<FollowRequest?> HoldAsync(Expression<Func<FollowRequest, bool>> which, CancellationToken cancellationToken)
+    {
+        if (dbContext.Database.IsNpgsql())
+        {
+            var id = await dbContext.FollowRequests.Where(which).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(cancellationToken);
+            await dbContext.Database.ExecuteSqlAsync($"""SELECT 1 FROM "FollowRequests" WHERE "Id" = {id} FOR UPDATE""", cancellationToken);
+        }
+
+        var row = await dbContext.FollowRequests.Include(x => x.LocalUser).Include(x => x.FollowerUser).FirstOrDefaultAsync(which, cancellationToken);
+        if (row is not null && dbContext.Database.IsNpgsql())
+        {
+            // The caller can have read it before.
+            await dbContext.Entry(row).ReloadAsync(cancellationToken);
+        }
+
+        return row;
+    }
+
+    private async Task<IDbContextTransaction?> BeginAsync(CancellationToken cancellationToken)
+        => dbContext.Database.IsNpgsql() && dbContext.Database.CurrentTransaction is null ? await dbContext.Database.BeginTransactionAsync(cancellationToken) : null;
+
+    private async Task SaveAsync(IDbContextTransaction? transaction, CancellationToken cancellationToken)
+    {
+        await dbContext.SaveChangesAsync(cancellationToken);
+        await (transaction?.CommitAsync(cancellationToken) ?? Task.CompletedTask);
     }
 
     public async Task<IReadOnlyList<FollowRequest>> ListApprovedForUserAsync(string username, int limit, CancellationToken cancellationToken = default)

@@ -287,11 +287,7 @@ public sealed class FederationInboxServiceTests
         public List<FederatedActivity> Inbound { get; } = [];
         public List<FederatedActivity> Outbound { get; } = [];
 
-        public Task<FederatedActivity> AddInboundAsync(FederatedActivity activity, CancellationToken cancellationToken = default)
-        {
-            Inbound.Add(activity);
-            return Task.FromResult(activity);
-        }
+        public void QueueInbound(FederatedActivity activity) => Inbound.Add(activity);
 
         public Task<FederatedActivity> AddOutboundAsync(FederatedActivity activity, CancellationToken cancellationToken = default)
         {
@@ -344,7 +340,7 @@ public sealed class FederationInboxServiceTests
         public Task<FollowRequest?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default)
             => Task.FromResult<FollowRequest?>(Items.FirstOrDefault(x => x.Id == id));
 
-        public Task<FollowRequest> UpsertPendingAsync(FollowRequest request, CancellationToken cancellationToken = default)
+        public async Task<FollowRequest> UpsertPendingAsync(FollowRequest request, Func<FollowRequest, bool, Task>? beforeSave = null, CancellationToken cancellationToken = default)
         {
             // As the real repository: a follower who follows again stays approved. (The fake users get new ids on
             // every lookup, so this matches on the follower alone.)
@@ -352,7 +348,8 @@ public sealed class FederationInboxServiceTests
             if (existing is { Approved: true, Rejected: false })
             {
                 existing.ActivityId = request.ActivityId;
-                return Task.FromResult(existing);
+                await (beforeSave?.Invoke(existing, false) ?? Task.CompletedTask);
+                return existing;
             }
 
             if (existing is not null)
@@ -361,7 +358,8 @@ public sealed class FederationInboxServiceTests
             }
 
             Items.Add(request);
-            return Task.FromResult(request);
+            await (beforeSave?.Invoke(request, request.Approved) ?? Task.CompletedTask);
+            return request;
         }
 
         public Task<IReadOnlyList<FollowRequest>> ListPendingAsync(int limit, CancellationToken cancellationToken = default)
@@ -370,19 +368,10 @@ public sealed class FederationInboxServiceTests
         public Task<IReadOnlyList<FollowRequest>> ListPendingForUserAsync(Guid localUserId, int limit, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<FollowRequest>>(Items.Where(x => x.LocalUserId == localUserId && !x.Approved && !x.Rejected).Take(limit).ToList());
 
-        public Task<FollowRequest?> ApproveAsync(Guid id, CancellationToken cancellationToken = default)
-            => Task.FromResult<FollowRequest?>(Items.FirstOrDefault(x => x.Id == id));
+        public Task<FollowRequest?> DecideAsync(Guid id, Guid? localUserId, bool approve, string? reason, Func<FollowRequest, bool, Task> beforeSave, CancellationToken cancellationToken = default)
+            => Task.FromResult(Items.FirstOrDefault(x => x.Id == id));
 
-        public Task<FollowRequest?> ApproveForUserAsync(Guid id, Guid localUserId, CancellationToken cancellationToken = default)
-            => Task.FromResult<FollowRequest?>(Items.FirstOrDefault(x => x.Id == id && x.LocalUserId == localUserId));
-
-        public Task<FollowRequest?> RejectAsync(Guid id, string? reason, CancellationToken cancellationToken = default)
-            => Task.FromResult<FollowRequest?>(Items.FirstOrDefault(x => x.Id == id));
-
-        public Task<FollowRequest?> RejectForUserAsync(Guid id, Guid localUserId, string? reason, CancellationToken cancellationToken = default)
-            => Task.FromResult<FollowRequest?>(Items.FirstOrDefault(x => x.Id == id && x.LocalUserId == localUserId));
-
-        public Task<bool> RemoveByRemoteActorAsync(Guid localUserId, string remoteActorId, CancellationToken cancellationToken = default)
+        public Task<bool> RemoveByRemoteActorAsync(Guid localUserId, string remoteActorId, Func<FollowRequest, Task>? beforeSave = null, CancellationToken cancellationToken = default)
         {
             RemoveCalls += 1;
             return Task.FromResult(true);

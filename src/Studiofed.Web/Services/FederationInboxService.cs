@@ -1,5 +1,7 @@
 using System.Text.Json;
+using Studiofed.Web.Data;
 using Studiofed.Web.Models;
+using Microsoft.EntityFrameworkCore;
 
 namespace Studiofed.Web.Services;
 
@@ -18,6 +20,22 @@ public sealed class FederationInboxService(
     IRemoteActors remoteActors) : IFederationInboxService
 {
     public async Task ProcessInboundAsync(string username, string payloadJson, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await ApplyAsync(username, payloadJson, cancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex.IsDuplicate())
+        {
+            // The same activity, or another Follow by the same account, was saved at the same moment by another request.
+            activityRepository.Discard();
+            await ApplyAsync(username, payloadJson, cancellationToken);
+        }
+    }
+
+    // An activity is recorded once, in the save that applies it. It can arrive again, sent once more or for someone else
+    // it names, and is applied again as on Mastodon: some servers use one id each time an account follows another.
+    private async Task ApplyAsync(string username, string payloadJson, CancellationToken cancellationToken)
     {
         var user = await userRepository.FindByUsernameAsync(username, cancellationToken)
             ?? throw new InvalidOperationException($"Unknown local user '{username}'.");
@@ -47,30 +65,46 @@ public sealed class FederationInboxService(
             return;
         }
 
-        await activityRepository.AddInboundAsync(new FederatedActivity
-        {
-            ActivityId = InboundChecks.Text(root, "id") ?? $"inbound:{Guid.NewGuid():N}",
-            Username = username,
-            Type = type,
-            PayloadJson = payloadJson,
-            Direction = ActivityDirection.Inbound
-        }, cancellationToken);
+        // Only an id on the actor's own server is theirs to use.
+        var givenId = InboundChecks.Text(root, "id") is { Length: <= 2048 } id && !id.Contains('\0') && InboundChecks.SameOrigin(id, actor) ? id : null;
+        var recorded = givenId is not null && await activityRepository.HasInboundAsync(givenId, cancellationToken);
 
-        if (string.Equals(type, "Undo", StringComparison.OrdinalIgnoreCase))
+        // Shared inboxes pass an activity to everyone it names. A Follow, or the Undo of one, is about one of them.
+        var isUndo = string.Equals(type, "Undo", StringComparison.OrdinalIgnoreCase);
+        JsonElement? follow = string.Equals(type, "Follow", StringComparison.OrdinalIgnoreCase) ? root
+            : isUndo && root.TryGetProperty("object", out var undone) && string.Equals(InboundChecks.Text(undone, "type"), "Follow", StringComparison.OrdinalIgnoreCase) ? undone
+            : null;
+        if (follow is { } about
+            && urls.LocalUsernameOf(InboundChecks.IdOf(about, "object"), httpContextAccessor.HttpContext?.Request) is { } followed
+            && !string.Equals(followed, username, StringComparison.OrdinalIgnoreCase))
         {
-            if (root.TryGetProperty("object", out var objectElement)
-                && string.Equals(InboundChecks.Text(objectElement, "type"), "Follow", StringComparison.OrdinalIgnoreCase))
+            return;
+        }
+
+        if (follow is not null && !isUndo)
+        {
+            await FollowAsync(user, actor, root, domainBlock, Record, cancellationToken);
+            return;
+        }
+
+        Record();
+        if (isUndo)
+        {
+            if (follow is not null)
             {
-                await followRequestRepository.RemoveByRemoteActorAsync(user.Id, actor, cancellationToken);
+                await followRequestRepository.RemoveByRemoteActorAsync(user.Id, actor, cancellationToken: cancellationToken);
             }
 
+            await activityRepository.SaveAsync(cancellationToken);
             return;
         }
 
         if (string.Equals(type, "Flag", StringComparison.OrdinalIgnoreCase))
         {
-            if (domainBlock?.RejectReports == true)
+            // One report for each Flag.
+            if (recorded || domainBlock?.RejectReports == true)
             {
+                await activityRepository.SaveAsync(cancellationToken);
                 return;
             }
 
@@ -88,18 +122,33 @@ public sealed class FederationInboxService(
             return;
         }
 
-        // Their server answering a Follow one of our users sent.
+        // Their server answering a Follow one of our users sent. One that arrives again is about the Follow it names, not
+        // about one sent since.
         if (type is "Accept" or "Reject" && FollowIdOf(root, out var answeredFollowId))
         {
-            await follows.ApplyResponseAsync(user.Id, actor, answeredFollowId, accepted: type == "Accept", cancellationToken);
-            return;
+            await follows.ApplyResponseAsync(user.Id, actor, answeredFollowId, accepted: type == "Accept", onlyNamed: recorded, cancellationToken);
         }
 
-        if (!string.Equals(type, "Follow", StringComparison.OrdinalIgnoreCase))
+        await activityRepository.SaveAsync(cancellationToken);
+
+        void Record()
         {
-            return;
+            if (!recorded)
+            {
+                activityRepository.QueueInbound(new FederatedActivity
+                {
+                    ActivityId = givenId ?? $"inbound:{Guid.NewGuid():N}",
+                    Username = username,
+                    Type = type,
+                    PayloadJson = payloadJson,
+                    Direction = ActivityDirection.Inbound
+                });
+            }
         }
+    }
 
+    private async Task FollowAsync(LocalUser user, string actor, JsonElement root, BlockedDomain? domainBlock, Action record, CancellationToken cancellationToken)
+    {
         // Accepts and posts go to the inbox their actor document names (fetched and stored when their
         // signature was checked). Someone whose actor can't be fetched can't be answered, so isn't stored.
         var follower = await remoteActors.GetAsync(actor, refresh: false, cancellationToken);
@@ -108,39 +157,22 @@ public sealed class FederationInboxService(
             return;
         }
 
-        var inbox = follower.Inbox;
-        var followRequest = await followRequestRepository.UpsertPendingAsync(new FollowRequest
+        record();
+        var request = httpContextAccessor.HttpContext?.Request;
+        await followRequestRepository.UpsertPendingAsync(new FollowRequest
         {
             LocalUserId = user.Id,
             RemoteActorId = actor,
-            RemoteInbox = inbox,
+            RemoteInbox = follower.Inbox,
             ActivityId = InboundChecks.Text(root, "id") ?? $"follow:{Guid.NewGuid():N}",
             // As on Mastodon, a follow from a limited server needs approval even where follows are approved automatically.
             Approved = user.AutoApproveFollows && domainBlock?.Severity != DomainBlockSeverity.Silence
-        }, cancellationToken);
-
-        // Approved now, or already a follower: answer this Follow (again, if they followed again).
-        if (!followRequest.Approved)
-        {
-            return;
-        }
-
-        var request = httpContextAccessor.HttpContext?.Request;
-        if (request is null)
-        {
-            return;
-        }
-
-        var accept = activityPubService.BuildAcceptFollowActivity(request, user, followRequest.RemoteActorId, followRequest.ActivityId);
-        await activityRepository.AddOutboundOnceAsync(new FederatedActivity
-        {
-            ActivityId = followRequest.ResponseActivityId("accept"),
-            Username = user.Username,
-            Type = "Accept",
-            PayloadJson = JsonSerializer.Serialize(accept),
-            Direction = ActivityDirection.Outbound,
-            DestinationInbox = followRequest.RemoteInbox
-        }, cancellationToken);
+        }, (stored, changed) =>
+            // Approved now, or already a follower: answer this Follow (again, if they followed again). Otherwise it waits
+            // for an answer, and an earlier one that hasn't gone out would be taken for it.
+            !stored.Approved ? activityRepository.CancelWaitingAsync(stored.ObjectKey(), cancellationToken: cancellationToken)
+                : request is not null ? FollowAnswers.QueueAsync(activityPubService, activityRepository, request, stored, user, accept: true, changed, cancellationToken)
+                : Task.CompletedTask, cancellationToken);
     }
 
     private static string? TryGetDomain(string actorId)
