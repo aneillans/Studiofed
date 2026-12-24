@@ -383,6 +383,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.HasIndex(x => x.ActivityId).IsUnique();
             entity.HasIndex(x => new { x.Direction, x.DeliveryStatus, x.CreatedUtc });
             entity.Property(x => x.TraceParent).HasMaxLength(64);
+            // Its index is on an expression, so it's in the migration that added it.
+            entity.Property(x => x.ObjectKey).HasMaxLength(512);
         });
 
         modelBuilder.Entity<FollowRequest>(entity =>

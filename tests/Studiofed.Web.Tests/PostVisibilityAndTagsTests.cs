@@ -851,16 +851,22 @@ public sealed class PostVisibilityAndTagsTests
         public List<ImagePost> Updated { get; } = [];
         public List<Guid> Deleted { get; } = [];
 
-        public Task UpdateAsync(ImagePost post, CancellationToken cancellationToken = default)
+        public Task UpdateAsync(ImagePost post, Func<Task>? queue = null, CancellationToken cancellationToken = default)
         {
             Updated.Add(post);
-            return Task.CompletedTask;
+            return queue?.Invoke() ?? Task.CompletedTask;
         }
 
-        public Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default)
+        public async Task<bool> DeleteAsync(Guid id, Func<Task>? queue = null, CancellationToken cancellationToken = default)
         {
             Deleted.Add(id);
-            return Task.FromResult(Post?.Id == id);
+            if (Post?.Id != id)
+            {
+                return false;
+            }
+
+            await (queue?.Invoke() ?? Task.CompletedTask);
+            return true;
         }
 
         public Task<IReadOnlyList<PostMedia>> ListMissingExifAsync(int limit, CancellationToken cancellationToken = default) => throw new NotSupportedException();
@@ -871,10 +877,11 @@ public sealed class PostVisibilityAndTagsTests
         public string? LastTag { get; private set; }
         public bool LastIncludeRestricted { get; private set; }
 
-        public Task<ImagePost> AddAsync(ImagePost post, CancellationToken cancellationToken = default)
+        public async Task<ImagePost> AddAsync(ImagePost post, Func<Task>? queue = null, CancellationToken cancellationToken = default)
         {
             Added.Add(post);
-            return Task.FromResult(post);
+            await (queue?.Invoke() ?? Task.CompletedTask);
+            return post;
         }
 
         public Task<IReadOnlyList<ImagePost>> ListPublicAsync(int limit, string? tag = null, DateTimeOffset? before = null, CancellationToken cancellationToken = default)
@@ -985,6 +992,10 @@ public sealed class PostVisibilityAndTagsTests
 
     private sealed class FakeFollows : IFollowRequestRepository
     {
+        // The repository leaves out followers on this server.
+        public Task<IReadOnlyList<FollowerInbox>> ListFollowerInboxesAsync(IReadOnlyCollection<Guid> localUserIds, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<FollowerInbox>>([new("https://remote.example/inbox", "https://remote.example/inbox")]);
+
         public Task<IReadOnlyList<FollowRequest>> ListApprovedPageAsync(Guid localUserId, int skip, int take, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<FollowRequest>>([]);
 

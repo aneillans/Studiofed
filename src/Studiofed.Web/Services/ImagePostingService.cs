@@ -59,8 +59,6 @@ public sealed class ImagePostingService : IImagePostingService
         Relays = 4
     }
 
-    private const Audience Inboxes = Audience.Followers | Audience.Relays;
-
     // Private posts are never federated; restricted posts never appear in the public outbox; relays redistribute
     // publicly, so only public posts go to them.
     private static Audience AudienceFor(PostVisibility visibility) => visibility switch
@@ -72,6 +70,8 @@ public sealed class ImagePostingService : IImagePostingService
     };
 
     private static string OutboxActivityId(Guid postId) => $"{postId}:create";
+
+    private static string ObjectKey(ImagePost post) => post.Id.ToString();
 
     public async Task<ImagePost> CreatePostAsync(
         HttpRequest request,
@@ -117,7 +117,17 @@ public sealed class ImagePostingService : IImagePostingService
                 post.Media.Add(await StoreAsync(post.Id, position, media[position], cancellationToken));
             }
 
-            await _imageRepository.AddAsync(post, cancellationToken);
+            await _imageRepository.AddAsync(post, async () =>
+            {
+                var audience = AudienceFor(visibility);
+                if (audience != Audience.None)
+                {
+                    var create = _activityPubService.BuildCreateActivity(request, post);
+                    var known = await KnownInboxesAsync(post, audience, [], cancellationToken);
+                    QueueOutboxEntry(post, audience, create);
+                    QueueDeliveries(post, "Create", create, known.Of(audience).Concat(known.OfMentioned(post.Mentions)));
+                }
+            }, cancellationToken);
         }
         catch
         {
@@ -132,8 +142,6 @@ public sealed class ImagePostingService : IImagePostingService
             _renditionQueue.TryQueue(image.ObjectKey, watermark, image.Animated);
         }
 
-        await QueueAsync(post, "Create", _activityPubService.BuildCreateActivity(request, post), AudienceFor(visibility), cancellationToken);
-        await QueueForMentionsAsync(post, "Create", _activityPubService.BuildCreateActivity(request, post), post.Mentions, cancellationToken);
         return post;
     }
 
@@ -246,7 +254,7 @@ public sealed class ImagePostingService : IImagePostingService
         var held = post.Mentions;
         post.Mentions = await EditedMentionsAsync(request, post, held, cancellationToken);
         post.UpdatedUtc = DateTimeOffset.UtcNow;
-        await _imageRepository.UpdateAsync(post, cancellationToken);
+        await _imageRepository.UpdateAsync(post, () => QueueEditAsync(request, post, previousVisibility, held, cancellationToken), cancellationToken);
 
         // A new licence means a new watermark: render the images with it and drop every other rendition.
         var watermark = Watermarks.For(post, request);
@@ -257,27 +265,63 @@ public sealed class ImagePostingService : IImagePostingService
                 _renditionQueue.TryQueue(image.ObjectKey, watermark, image.Animated);
             }
 
-            await RemoveRenditionsAsync(post, watermark, keepCurrent: true, cancellationToken);
+            // The edit is saved, so this finishes even if the caller has gone.
+            await RemoveRenditionsAsync(post, watermark, keepCurrent: true, CancellationToken.None);
         }
 
-        // Servers that already hold the post get an Update; ones that lose access get a Delete; ones that gain
-        // access get a Create. Remote servers such as Mastodon don't apply visibility changes from an Update, so a
-        // narrower visibility only takes effect remotely where a Delete is sent.
+        return post;
+    }
+
+    // Everything about who gets what comes from one list, the inboxes the post is to go to now. Those on it get an
+    // Update, or a Create if it's new to them. Those losing it get a Delete, and nothing that's still on its way to them.
+    // Remote servers such as Mastodon don't apply visibility changes from an Update, so a narrower visibility only takes
+    // effect remotely where a Delete is sent. They ignore a Create for a post they have, and may ignore an Update for one
+    // they don't, so both go where either could be the case.
+    private async Task QueueEditAsync(HttpRequest request, ImagePost post, PostVisibility previousVisibility, List<PostMention> held, CancellationToken cancellationToken)
+    {
         var before = AudienceFor(previousVisibility);
         var after = AudienceFor(post.Visibility);
+        var known = await KnownInboxesAsync(post, before | after, [], cancellationToken);
+        var waiting = await _activityRepository.ListWaitingInboxesAsync(ObjectKey(post), cancellationToken);
+        var kept = post.Mentions.Where(x => held.Any(h => h.Uri == x.Uri)).ToList();
+        var dropped = known.OfMentioned(held.Where(x => kept.All(k => k.Uri != x.Uri))).ToList();
+
+        var has = known.Of(after).Concat(known.OfMentioned(post.Mentions)).ToHashSet(StringComparer.Ordinal);
+        var updated = known.Of(before & after).Concat(known.OfMentioned(kept)).ToHashSet(StringComparer.Ordinal);
+        var added = has.Except(updated).ToHashSet(StringComparer.Ordinal);
+        if ((after & ~before).HasFlag(Audience.Relays))
+        {
+            // Servers behind a relay don't have it, even where the relay's inbox is also a follower's.
+            added.UnionWith(known.Relays);
+        }
+
+        // Followers may have something on its way to their own inbox, though they're now reached at a shared one.
+        updated.UnionWith(waiting.Where(x => !added.Contains(x) && (has.Contains(x) || (after.HasFlag(Audience.Followers) && known.Followers.Any(f => f.Inbox == x)))));
+
+        // A narrower or restricted post is taken from everyone else. What's on its way to them may have been for someone
+        // who's to have it and is reached elsewhere now, so it goes to the others on their server again.
+        var narrower = (before & ~after) != Audience.None;
+        var losing = (narrower || !after.HasFlag(Audience.Outbox) ? waiting.Concat(dropped) : dropped).Where(x => !has.Contains(x)).ToHashSet(StringComparer.Ordinal);
+        if (losing.Count > 0)
+        {
+            await _activityRepository.CancelWaitingAsync(ObjectKey(post), losing, cancellationToken);
+            var servers = losing.Intersect(waiting).Select(ServerOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            added.UnionWith(known.Of(after & Audience.Followers).Concat(known.OfMentioned(post.Mentions)).Where(x => servers.Contains(ServerOf(x))));
+        }
+
+        // A server keeps one copy of a post for everyone on it, and may not take it again after a Delete, so there's none
+        // where someone keeps it. A relay passes it on to other servers, which are to lose it whoever is on the relay's.
+        var keeping = has.Select(ServerOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var lost = known.Of(before & ~after & Audience.Followers).Concat(losing).Where(x => !keeping.Contains(ServerOf(x)))
+            .Concat(known.Of(before & ~after & Audience.Relays).Where(x => !has.Contains(x)));
+        QueueDeliveries(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, previousVisibility), lost);
 
         // The outbox entry is rebuilt so it always shows the post as it is now.
+        var create = _activityPubService.BuildCreateActivity(request, post);
         await _activityRepository.RemoveOutboundAsync(OutboxActivityId(post.Id), cancellationToken);
-        await QueueAsync(post, "Update", _activityPubService.BuildUpdateActivity(request, post), before & after & Inboxes, cancellationToken);
-        await QueueAsync(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, previousVisibility), before & ~after & Inboxes, cancellationToken);
-        await QueueAsync(post, "Create", _activityPubService.BuildCreateActivity(request, post), (after & ~before & Inboxes) | (after & Audience.Outbox), cancellationToken);
-
-        // The same for the people mentioned: those whose servers hold the post, lose it or newly get it.
-        var kept = post.Mentions.Where(x => held.Any(h => h.Uri == x.Uri)).ToList();
-        await QueueForMentionsAsync(post, "Update", _activityPubService.BuildUpdateActivity(request, post), kept, cancellationToken);
-        await QueueForMentionsAsync(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, previousVisibility), held.Where(x => kept.All(k => k.Uri != x.Uri)), cancellationToken);
-        await QueueForMentionsAsync(post, "Create", _activityPubService.BuildCreateActivity(request, post), post.Mentions.Except(kept), cancellationToken);
-        return post;
+        QueueOutboxEntry(post, after, create);
+        QueueDeliveries(post, "Create", create, added);
+        QueueDeliveries(post, "Update", _activityPubService.BuildUpdateActivity(request, post), updated);
     }
 
     // Someone edited out of the caption is kept as a former mention, since their server still holds the post. When the
@@ -302,20 +346,25 @@ public sealed class ImagePostingService : IImagePostingService
     {
         // As Mastodon does, the Delete also goes to the followers of people here who boosted the post: their
         // servers may hold it only because of the boost. The boosts go with the post, so they're read first.
-        var boosters = (await _announces.GetByPostAsync(post.Id, 1000, cancellationToken))
+        var boosters = (await _announces.GetByPostAsync(post.Id, int.MaxValue, cancellationToken))
             .Where(x => x.LocalUserId is { } id && id != post.OwnerId)
             .Select(x => x.LocalUserId!.Value)
             .ToList();
-        if (!await _imageRepository.DeleteAsync(post.Id, cancellationToken))
+        var deleted = await _imageRepository.DeleteAsync(post.Id, async () =>
         {
-            return;
+            // What hasn't gone out yet no longer should; servers may hold the post all the same, so they get a Delete.
+            var audience = AudienceFor(post.Visibility);
+            var known = await KnownInboxesAsync(post, audience, boosters, cancellationToken);
+            var waiting = await _activityRepository.ListWaitingInboxesAsync(ObjectKey(post), cancellationToken);
+            await _activityRepository.CancelWaitingAsync(ObjectKey(post), cancellationToken: cancellationToken);
+            await _activityRepository.RemoveOutboundAsync(OutboxActivityId(post.Id), cancellationToken);
+            QueueDeliveries(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, post.Visibility), known.Of(audience).Concat(known.OfMentioned(post.Mentions)).Concat(waiting));
+        }, cancellationToken);
+        if (deleted)
+        {
+            // The post is gone, so its images go too even if the caller has.
+            await DeleteObjectsAsync(post, CancellationToken.None);
         }
-
-        await _activityRepository.RemoveOutboundAsync(OutboxActivityId(post.Id), cancellationToken);
-        await QueueAsync(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, post.Visibility), AudienceFor(post.Visibility) & Inboxes, cancellationToken, boosters);
-        await QueueForMentionsAsync(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, post.Visibility), post.Mentions, cancellationToken);
-
-        await DeleteObjectsAsync(post, cancellationToken);
     }
 
     // Each image's original and every rendition it has in storage. The post is already gone from every listing (or
@@ -356,109 +405,57 @@ public sealed class ImagePostingService : IImagePostingService
         }
     }
 
-    // To the inboxes of remote people mentioned, besides those who follow the owner: they get the post as followers.
-    private async Task QueueForMentionsAsync(ImagePost post, string type, object activity, IEnumerable<PostMention> mentions, CancellationToken cancellationToken)
+    // Where followers (the owner's, and those of any boosters) and relays are reached.
+    private sealed record KnownInboxes(IReadOnlyList<FollowerInbox> Followers, IReadOnlyList<string> Relays)
     {
-        var inboxes = mentions.Select(x => x.Inbox).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
-        if (inboxes.Count == 0)
-        {
-            return;
-        }
+        public IEnumerable<string> Of(Audience audience)
+            => (audience.HasFlag(Audience.Followers) ? Followers.Select(x => x.Destination) : [])
+                .Concat(audience.HasFlag(Audience.Relays) ? Relays : []);
 
-        var followers = (await _followRequestRepository.ListApprovedForUserAsync(post.Owner!.Username, 1000, cancellationToken))
-            .Where(f => f.FollowerUserId is null && !string.IsNullOrWhiteSpace(f.RemoteInbox))
-            .Select(f => f.RemoteInbox)
-            .ToHashSet(StringComparer.Ordinal);
-        // A server keeps one copy of a post for everyone on it, so while followers keep the post, a Delete for someone
-        // else on their server would take it from them too.
-        var servers = type == "Delete" && post.Visibility == PostVisibility.FollowersOnly
-            ? followers.Select(ServerOf).ToHashSet(StringComparer.OrdinalIgnoreCase)
-            : [];
-        var payload = JsonSerializer.Serialize(activity);
-        foreach (var inbox in inboxes.Where(x => !followers.Contains(x) && !servers.Contains(ServerOf(x))))
+        /// <summary>Remote people mentioned, besides those who follow the owner: they get the post as followers.</summary>
+        public IEnumerable<string> OfMentioned(IEnumerable<PostMention> mentions)
+            => mentions.Select(x => x.Inbox).OfType<string>().Except(Followers.Select(x => x.Inbox), StringComparer.Ordinal);
+    }
+
+    private async Task<KnownInboxes> KnownInboxesAsync(ImagePost post, Audience audience, IReadOnlyList<Guid> boosters, CancellationToken cancellationToken) => new(
+        audience.HasFlag(Audience.Followers) ? await _followRequestRepository.ListFollowerInboxesAsync([post.OwnerId, .. boosters], cancellationToken) : [],
+        audience.HasFlag(Audience.Relays) ? await _relayService.ListRelayInboxesAsync(cancellationToken) : []);
+
+    private static string ServerOf(string inbox) => PostgresFederationMonitor.HostOf(inbox);
+
+    // The null-destination record is the public outbox entry; only a post's Create is listed there.
+    private void QueueOutboxEntry(ImagePost post, Audience audience, object create)
+    {
+        if (audience.HasFlag(Audience.Outbox))
         {
-            await _activityRepository.AddOutboundAsync(new FederatedActivity
+            _activityRepository.QueueOutbound(new FederatedActivity
             {
-                ActivityId = $"{post.Id}:{type.ToLowerInvariant()}:mention:{Guid.NewGuid():N}",
+                ActivityId = OutboxActivityId(post.Id),
+                Username = post.Owner!.Username,
+                Type = "Create",
+                PayloadJson = JsonSerializer.Serialize(create),
+                Direction = ActivityDirection.Outbound,
+                CreatedUtc = post.CreatedUtc
+            });
+        }
+    }
+
+    // One delivery to each inbox, saved with the change it's about.
+    private void QueueDeliveries(ImagePost post, string type, object activity, IEnumerable<string> inboxes)
+    {
+        var payload = JsonSerializer.Serialize(activity);
+        foreach (var inbox in inboxes.Distinct(StringComparer.Ordinal))
+        {
+            _activityRepository.QueueOutbound(new FederatedActivity
+            {
+                ActivityId = $"{post.Id}:{type.ToLowerInvariant()}:{Guid.NewGuid():N}",
                 Username = post.Owner!.Username,
                 Type = type,
                 PayloadJson = payload,
                 DestinationInbox = inbox,
+                ObjectKey = ObjectKey(post),
                 Direction = ActivityDirection.Outbound
-            }, cancellationToken);
-        }
-    }
-
-    private static string ServerOf(string inbox) => Uri.TryCreate(inbox, UriKind.Absolute, out var uri) ? uri.Authority : inbox;
-
-    private async Task QueueAsync(ImagePost post, string type, object activity, Audience audience, CancellationToken cancellationToken, IReadOnlyList<Guid>? boosters = null)
-    {
-        if (audience == Audience.None)
-        {
-            return;
-        }
-
-        var username = post.Owner!.Username;
-        var payload = JsonSerializer.Serialize(activity);
-        var verb = type.ToLowerInvariant();
-
-        // The null-destination record is the public outbox entry; only a post's Create is listed there.
-        if (audience.HasFlag(Audience.Outbox))
-        {
-            await _activityRepository.AddOutboundAsync(new FederatedActivity
-            {
-                ActivityId = OutboxActivityId(post.Id),
-                Username = username,
-                Type = type,
-                PayloadJson = payload,
-                Direction = ActivityDirection.Outbound,
-                CreatedUtc = post.CreatedUtc
-            }, cancellationToken);
-        }
-
-        if (audience.HasFlag(Audience.Followers))
-        {
-            var approvedFollowers = await _followRequestRepository.ListApprovedForUserAsync(username, 1000, cancellationToken);
-            var inboxes = approvedFollowers.Where(f => f.FollowerUserId is null && !string.IsNullOrWhiteSpace(f.RemoteInbox)).Select(f => f.RemoteInbox).ToList();
-            var reached = inboxes.ToHashSet(StringComparer.Ordinal);
-            foreach (var booster in boosters ?? [])
-            {
-                var theirs = await _followRequestRepository.ListApprovedForUserAsync(booster, 1000, cancellationToken);
-                inboxes.AddRange(theirs
-                    .Where(f => f.FollowerUserId is null && !string.IsNullOrWhiteSpace(f.RemoteInbox))
-                    .Select(f => f.RemoteInbox)
-                    .Where(reached.Add));
-            }
-
-            foreach (var inbox in inboxes)
-            {
-                await _activityRepository.AddOutboundAsync(new FederatedActivity
-                {
-                    ActivityId = $"{post.Id}:{verb}:{Guid.NewGuid():N}",
-                    Username = username,
-                    Type = type,
-                    PayloadJson = payload,
-                    DestinationInbox = inbox,
-                    Direction = ActivityDirection.Outbound
-                }, cancellationToken);
-            }
-        }
-
-        if (audience.HasFlag(Audience.Relays))
-        {
-            var relayInboxes = await _relayService.ListRelayInboxesAsync(cancellationToken);
-            foreach (var relayInbox in relayInboxes)
-            {
-                await _activityRepository.AddOutboundAsync(new FederatedActivity
-                {
-                    ActivityId = $"{post.Id}:{verb}:relay:{Guid.NewGuid():N}",
-                    Username = username,
-                    Type = type,
-                    PayloadJson = payload,
-                    DestinationInbox = relayInbox,
-                    Direction = ActivityDirection.Outbound
-                }, cancellationToken);
-            }
+            });
         }
     }
 }

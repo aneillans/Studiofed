@@ -78,6 +78,7 @@ public sealed class Comments(
     AppDbContext db,
     IActivityPubService activityPub,
     IActivityRepository activities,
+    IFollowRequestRepository followRequests,
     PublicUrls urls,
     IMentions mentions,
     ILogger<Comments> logger) : IComments
@@ -87,15 +88,13 @@ public sealed class Comments(
 
     public async Task<CommentView> AddAsync(HttpRequest request, AuthUser author, ImagePost post, string content, string? contentWarning = null, PostVisibility? visibility = null, CancellationToken cancellationToken = default)
     {
-        var comment = await SaveAsync(request, author, content, contentWarning, c => c.PostId = post.Id, CommentAudience.For(visibility, post.Visibility), cancellationToken);
-        await QueueAsync(request, author.Username, author.Id, comment, ParentOf(request, post), delete: false, cancellationToken);
+        var comment = await SaveAsync(request, author, content, contentWarning, c => c.PostId = post.Id, ParentOf(request, post), CommentAudience.For(visibility, post.Visibility), cancellationToken);
         return await LocalViewAsync(request, comment, author.Id, cancellationToken);
     }
 
     public async Task<CommentView> AddToRemoteAsync(HttpRequest request, AuthUser author, RemotePost post, string content, string? contentWarning = null, PostVisibility? visibility = null, CancellationToken cancellationToken = default)
     {
-        var comment = await SaveAsync(request, author, content, contentWarning, c => c.RemotePostId = post.Id, CommentAudience.For(visibility, VisibilityOf(post.Visibility)), cancellationToken);
-        await QueueAsync(request, author.Username, author.Id, comment, ParentOf(post), delete: false, cancellationToken);
+        var comment = await SaveAsync(request, author, content, contentWarning, c => c.RemotePostId = post.Id, ParentOf(post), CommentAudience.For(visibility, VisibilityOf(post.Visibility)), cancellationToken);
         return await LocalViewAsync(request, comment, author.Id, cancellationToken);
     }
 
@@ -128,13 +127,15 @@ public sealed class Comments(
         }
 
         db.Comments.Remove(stored);
-        await db.SaveChangesAsync(cancellationToken);
 
         // A remote author's comment can only be taken down here; their own server keeps it.
         if (comment.LocalUser is { } author)
         {
+            await activities.CancelWaitingAsync(comment.Uri, cancellationToken: cancellationToken);
             await QueueAsync(request, author.Username, author.Id, comment, ParentOf(request, comment), delete: true, cancellationToken);
         }
+
+        await db.SaveChangesAsync(cancellationToken);
     }
 
     public async Task<int> CountAsync(Guid postId, CancellationToken cancellationToken = default)
@@ -165,7 +166,7 @@ public sealed class Comments(
         }
     }
 
-    private async Task<Comment> SaveAsync(HttpRequest request, AuthUser author, string content, string? contentWarning, Action<Comment> attach, PostVisibility visibility, CancellationToken cancellationToken)
+    private async Task<Comment> SaveAsync(HttpRequest request, AuthUser author, string content, string? contentWarning, Action<Comment> attach, CommentParent parent, PostVisibility visibility, CancellationToken cancellationToken)
     {
         var comment = new Comment
         {
@@ -180,9 +181,11 @@ public sealed class Comments(
         comment.Mentions = await mentions.ResolveAsync(request, comment.Content, [], cancellationToken);
         comment.AddressedUserIds = await LocalUserIdsAsync(request, comment.Mentions.Select(x => x.Uri), cancellationToken);
 
+        // Saved with the activities that tell other servers of it, or not at all.
         db.Comments.Add(comment);
-        await db.SaveChangesAsync(cancellationToken);
         await CustomEmojis.AttachAsync(db, [comment], cancellationToken);
+        await QueueAsync(request, author.Username, author.Id, comment, parent, delete: false, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
         return comment;
     }
 
@@ -225,10 +228,15 @@ public sealed class Comments(
 
         if (comment.Visibility != PostVisibility.Private)
         {
-            inboxes.AddRange(await db.FollowRequests.AsNoTracking()
-                .Where(x => x.LocalUserId == authorId && x.FollowerUserId == null && x.Approved && !x.Rejected && x.RemoteInbox != "")
-                .Select(x => x.RemoteInbox)
-                .ToListAsync(cancellationToken));
+            // Followers are reached through their server's shared inbox, if it has one.
+            var followers = await followRequests.ListFollowerInboxesAsync([authorId], cancellationToken);
+            inboxes.RemoveAll(x => followers.Any(f => f.Inbox == x));
+            inboxes.AddRange(followers.Select(x => x.Destination));
+        }
+
+        if (delete)
+        {
+            inboxes.AddRange(await activities.ListWaitingInboxesAsync(comment.Uri, cancellationToken));
         }
 
         if (inboxes.Count == 0)
@@ -243,15 +251,16 @@ public sealed class Comments(
 
         foreach (var inbox in inboxes.Distinct())
         {
-            await activities.AddOutboundAsync(new FederatedActivity
+            activities.QueueOutbound(new FederatedActivity
             {
                 ActivityId = $"{comment.Uri}#{type.ToLowerInvariant()}/{Guid.NewGuid():N}",
                 Username = username,
                 Type = type,
                 PayloadJson = payload,
                 Direction = ActivityDirection.Outbound,
-                DestinationInbox = inbox
-            }, cancellationToken);
+                DestinationInbox = inbox,
+                ObjectKey = comment.Uri
+            });
         }
     }
 

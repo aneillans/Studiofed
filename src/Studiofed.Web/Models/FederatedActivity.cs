@@ -15,6 +15,12 @@ public sealed class FederatedActivity
     public string PayloadJson { get; set; } = string.Empty;
     public ActivityDirection Direction { get; set; }
     public string? DestinationInbox { get; set; }
+
+    /// <summary>
+    /// What an outbound activity is about, such as a post's id. Activities with the same key go to an inbox one at a
+    /// time, oldest first: a later one waits until those before it are delivered or given up on.
+    /// </summary>
+    public string? ObjectKey { get; set; }
     public int DeliveryAttempts { get; set; }
     public string DeliveryStatus { get; set; } = "pending";
     public DateTimeOffset? DeliveredUtc { get; set; }

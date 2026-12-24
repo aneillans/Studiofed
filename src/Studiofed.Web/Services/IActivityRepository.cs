@@ -7,6 +7,38 @@ public interface IActivityRepository
     Task<FederatedActivity> AddInboundAsync(FederatedActivity activity, CancellationToken cancellationToken = default);
     Task<FederatedActivity> AddOutboundAsync(FederatedActivity activity, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Queues an outbound activity without saving it: the next save of anything else in the scope stores both or
+    /// neither. The default (for test doubles) adds it at once.
+    /// </summary>
+    void QueueOutbound(FederatedActivity activity) => AddOutboundAsync(activity).GetAwaiter().GetResult();
+
+    /// <summary>
+    /// Cancels what's still to be delivered with this <see cref="FederatedActivity.ObjectKey"/>, to <paramref name="inboxes"/>
+    /// or to everyone, with the next save: Creates, Updates, Announces and Likes, but not what takes something
+    /// back. One a worker is sending now isn't tried again if it fails. The default (for test doubles) does nothing.
+    /// </summary>
+    Task CancelWaitingAsync(string objectKey, IReadOnlyCollection<string>? inboxes = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+    /// <summary>
+    /// The inboxes something with this <see cref="FederatedActivity.ObjectKey"/> is still on its way to, of the kinds
+    /// <see cref="CancelWaitingAsync"/> cancels. What changes or takes back an object goes to them too, after it: a
+    /// server's inbox can change in between, and it may have received something that's recorded as failed. The default
+    /// (for test doubles) knows of none.
+    /// </summary>
+    Task<IReadOnlyList<string>> ListWaitingInboxesAsync(string objectKey, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<string>>([]);
+
+    /// <summary>Stores the deliveries a fanout job expands into and marks the job done, all or none of it.</summary>
+    async Task CompleteFanoutAsync(Guid jobId, IReadOnlyList<FederatedActivity> deliveries, CancellationToken cancellationToken = default)
+    {
+        foreach (var delivery in deliveries)
+        {
+            await AddOutboundAsync(delivery, cancellationToken);
+        }
+
+        await MarkDeliveredAsync(jobId, true, "fanout-enqueued", cancellationToken);
+    }
+
     /// <summary>Whether an outbound activity with this ActivityId is already stored. The default (for test doubles) says no.</summary>
     Task<bool> HasOutboundAsync(string activityId, CancellationToken cancellationToken = default) => Task.FromResult(false);
 
@@ -22,7 +54,7 @@ public interface IActivityRepository
         return true;
     }
 
-    /// <summary>Removes an outbound activity by its ActivityId, such as a post's outbox entry. False if there was none.</summary>
+    /// <summary>Removes an outbound activity by its ActivityId, such as a post's outbox entry, with the next save. False if there was none.</summary>
     Task<bool> RemoveOutboundAsync(string activityId, CancellationToken cancellationToken = default);
     Task<FederatedActivity?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<FederatedActivity>> ListOutboxAsync(string username, int limit, CancellationToken cancellationToken = default);

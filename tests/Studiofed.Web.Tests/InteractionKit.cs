@@ -130,7 +130,7 @@ internal static class InteractionKit
         => Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = Base });
 
     public static Comments CommentsFor(AppDbContext db)
-        => new(db, new ActivityPubService(Options()), new PostgresActivityRepository(db), new PublicUrls(Options()), new Mentions(db, new StubRemoteActors(), new PublicUrls(Options()), NullLogger<Mentions>.Instance), NullLogger<Comments>.Instance);
+        => new(db, new ActivityPubService(Options()), new PostgresActivityRepository(db), new PostgresFollowRequestRepository(db), new PublicUrls(Options()), new Mentions(db, new StubRemoteActors(), new PublicUrls(Options()), NullLogger<Mentions>.Instance), NullLogger<Comments>.Instance);
 
     public static Follows FollowsFor(AppDbContext db)
         => new(db, new StubRemoteActors(), new ActivityPubService(Options()), new PostgresActivityRepository(db), new PublicUrls(Options()));

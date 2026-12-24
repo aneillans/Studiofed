@@ -4,17 +4,22 @@ namespace Studiofed.Web.Services;
 
 public interface IImageRepository
 {
-    Task<ImagePost> AddAsync(ImagePost post, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Saves a new post. <paramref name="queue"/>, here and below, runs just before the save, once the post has its
+    /// custom emoji: the activities it queues are stored with the change or not at all.
+    /// </summary>
+    Task<ImagePost> AddAsync(ImagePost post, Func<Task>? queue = null, CancellationToken cancellationToken = default);
+
     // Newest first. before pages back: only posts created earlier than it.
     Task<IReadOnlyList<ImagePost>> ListPublicAsync(int limit, string? tag = null, DateTimeOffset? before = null, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ImagePost>> ListForUserAsync(string username, int limit, PostAudience audience = PostAudience.Anyone, DateTimeOffset? before = null, CancellationToken cancellationToken = default);
     Task<ImagePost?> FindAsync(Guid id, CancellationToken cancellationToken = default);
 
     /// <summary>Saves the owner-editable fields: caption, each image's alt text, tags, visibility and the edit time.</summary>
-    Task UpdateAsync(ImagePost post, CancellationToken cancellationToken = default);
+    Task UpdateAsync(ImagePost post, Func<Task>? queue = null, CancellationToken cancellationToken = default);
 
     /// <summary>Removes the post and the likes and shares recorded against it. False if it didn't exist.</summary>
-    Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<bool> DeleteAsync(Guid id, Func<Task>? queue = null, CancellationToken cancellationToken = default);
 
     /// <summary>Images whose EXIF hasn't been checked yet, oldest post first.</summary>
     Task<IReadOnlyList<PostMedia>> ListMissingExifAsync(int limit, CancellationToken cancellationToken = default);

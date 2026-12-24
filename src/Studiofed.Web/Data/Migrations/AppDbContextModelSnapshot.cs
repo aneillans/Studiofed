@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261224143055_RemoteActorOldIds";
+    public override string LastMigrationId => "20261224170500_DeliveryOrder";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -623,6 +623,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<DateTimeOffset?>("NextRetryUtc")
                     .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("ObjectKey")
+                    .HasMaxLength(512)
+                    .HasColumnType("character varying(512)");
 
                 b.Property<string>("PayloadJson")
                     .IsRequired()

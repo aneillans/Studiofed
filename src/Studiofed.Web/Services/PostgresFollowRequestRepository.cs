@@ -172,6 +172,20 @@ public sealed class PostgresFollowRequestRepository(AppDbContext dbContext) : IF
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<FollowerInbox>> ListFollowerInboxesAsync(IReadOnlyCollection<Guid> localUserIds, CancellationToken cancellationToken = default)
+    {
+        var inboxes = await (
+            from follow in dbContext.FollowRequests.AsNoTracking()
+            where localUserIds.Contains(follow.LocalUserId) && follow.Approved && !follow.Rejected
+                && follow.FollowerUserId == null && follow.RemoteInbox != ""
+            join actor in dbContext.RemoteActors on follow.RemoteActorId equals actor.Uri into actors
+            from actor in actors.DefaultIfEmpty()
+            select new { follow.RemoteInbox, SharedInbox = actor == null ? null : actor.SharedInbox })
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        return [.. inboxes.Where(x => !string.IsNullOrWhiteSpace(x.RemoteInbox)).Select(x => FollowerInbox.For(x.RemoteInbox, x.SharedInbox))];
+    }
+
     public async Task<IReadOnlyList<FollowRequest>> ListApprovedPageAsync(Guid localUserId, int skip, int take, CancellationToken cancellationToken = default)
     {
         return await dbContext.FollowRequests
