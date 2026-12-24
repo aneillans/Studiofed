@@ -179,9 +179,10 @@ public sealed class RemotePosts(
         await SaveNewAsync(post, cancellationToken);
     }
 
-    // Null once it's stored, or why it wasn't: usually that it arrived another way at the same moment, and that copy won.
-    // The author can also have been given a new id just then, their old row being gone: it's stored under the new one.
-    private async Task<DbUpdateException?> SaveNewAsync(RemotePost post, CancellationToken cancellationToken)
+    // False if it's stored already, having arrived another way at the same moment, or can't be stored as it is. Any other
+    // failure is thrown, so whoever sent it tries again. The author can also have been given a new id just then, their old
+    // row being gone: it's stored under the new one.
+    private async Task<bool> SaveNewAsync(RemotePost post, CancellationToken cancellationToken)
     {
         var authorUri = db.RemoteActors.Local.FirstOrDefault(x => x.Id == post.RemoteActorId)?.Uri;
         for (var again = false; ; again = true)
@@ -195,11 +196,26 @@ public sealed class RemotePosts(
             catch (DbUpdateException ex)
             {
                 db.ChangeTracker.Clear();
-                if (again || authorUri is null || await db.RemoteActors.AnyAsync(x => x.Id == post.RemoteActorId, cancellationToken)
-                    || await remoteActors.GetAsync(authorUri, refresh: true, cancellationToken) is not { } author
-                    || await db.RemotePosts.AnyAsync(x => x.Uri == post.Uri, cancellationToken))
+                if (ex.IsUnstorable())
                 {
-                    return ex;
+                    logger.LogWarning(ex, "Couldn't store {Post}", post.Uri);
+                    return false;
+                }
+
+                if (ex.IsDuplicate())
+                {
+                    return false;
+                }
+
+                if (again || authorUri is null || await db.RemoteActors.AnyAsync(x => x.Id == post.RemoteActorId, cancellationToken)
+                    || await remoteActors.GetAsync(authorUri, refresh: true, cancellationToken) is not { } author)
+                {
+                    throw;
+                }
+
+                if (await db.RemotePosts.AnyAsync(x => x.Uri == post.Uri, cancellationToken))
+                {
+                    return false;
                 }
 
                 post.RemoteActor = null;
@@ -208,7 +224,7 @@ public sealed class RemotePosts(
         }
 
         await KeepEmojisAsync(post.Uri, post, cancellationToken);
-        return null;
+        return true;
     }
 
     // An edit a relay passed on: the stored copy is replaced by what the post's own server now says.
@@ -307,6 +323,14 @@ public sealed class RemotePosts(
             return 0;
         }
 
+        if (db.Database.IsNpgsql())
+        {
+            // Held first, in one order, so of two transactions that each take away one of the last reasons to keep a
+            // post, the second sees what the first did.
+            var ids = postIds.Distinct().ToArray();
+            await db.Database.ExecuteSqlAsync($"""SELECT 1 FROM "RemotePosts" WHERE "Id" = ANY({ids}) ORDER BY "Id" FOR UPDATE""", cancellationToken);
+        }
+
         var unkept = await db.RemotePosts
             .Include(x => x.Media)
             .Where(x => postIds.Contains(x.Id))
@@ -339,7 +363,7 @@ public sealed class RemotePosts(
             return null;
         }
 
-        return await SaveNewAsync(post, cancellationToken) is null
+        return await SaveNewAsync(post, cancellationToken)
             ? post
             : await db.RemotePosts.FirstOrDefaultAsync(x => x.Uri == objectId, cancellationToken);
     }
@@ -372,9 +396,21 @@ public sealed class RemotePosts(
             return new FetchPostResult(FetchPostOutcome.WouldStore, null, post);
         }
 
-        return await SaveNewAsync(post, cancellationToken) is { } error
-            ? new FetchPostResult(FetchPostOutcome.Failed, error.GetBaseException().Message, post)
-            : new FetchPostResult(FetchPostOutcome.Stored, null, post);
+        try
+        {
+            if (await SaveNewAsync(post, cancellationToken))
+            {
+                return new FetchPostResult(FetchPostOutcome.Stored, null, post);
+            }
+        }
+        catch (DbUpdateException ex)
+        {
+            return new FetchPostResult(FetchPostOutcome.Failed, ex.GetBaseException().Message, post);
+        }
+
+        return await db.RemotePosts.AsNoTracking().Include(x => x.Media).FirstOrDefaultAsync(x => x.Uri == objectId, cancellationToken) is { } other
+            ? new FetchPostResult(FetchPostOutcome.AlreadyStored, null, other)
+            : new FetchPostResult(FetchPostOutcome.Failed, "the post can't be stored", post);
     }
 
     public async Task<RefreshPostResult> RefreshAsync(string objectId, CancellationToken cancellationToken = default)
@@ -633,7 +669,7 @@ public sealed class RemotePosts(
 
         foreach (var id in ids)
         {
-            await StoreFromOriginAsync(id, cancellationToken, expectedAuthor: actorUri);
+            await TryStoreAsync(id, () => StoreFromOriginAsync(id, cancellationToken, expectedAuthor: actorUri));
         }
     }
 
@@ -654,15 +690,29 @@ public sealed class RemotePosts(
 
             if (obj.ValueKind == JsonValueKind.Object)
             {
-                await StoreAsync(actorUri, obj, create, cancellationToken);
+                await TryStoreAsync(Text(obj, "id"), () => StoreAsync(actorUri, obj, create, cancellationToken));
             }
             else if (obj.ValueKind == JsonValueKind.String)
             {
-                await StoreFromOriginAsync(obj.GetString()!, cancellationToken, expectedAuthor: actorUri);
+                await TryStoreAsync(obj.GetString(), () => StoreFromOriginAsync(obj.GetString()!, cancellationToken, expectedAuthor: actorUri));
             }
         }
 
         return creates.Count;
+    }
+
+    // Nobody sends these again, so one that can't be saved doesn't stop the rest.
+    private async Task TryStoreAsync(string? postUri, Func<Task> store)
+    {
+        try
+        {
+            await store();
+        }
+        catch (DbUpdateException ex)
+        {
+            logger.LogWarning(ex, "Couldn't store {Post}", postUri);
+            db.ChangeTracker.Clear();
+        }
     }
 
     private static List<JsonElement> Items(JsonElement collection)

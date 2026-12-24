@@ -775,7 +775,7 @@ public sealed class ApiProfileControllerTests
         public FollowRequest? ApprovedRequest { get; set; }
         public List<Guid> ApprovedIds { get; } = [];
 
-        public Task<FollowRequest> UpsertPendingAsync(FollowRequest request, CancellationToken cancellationToken = default)
+        public Task<FollowRequest> UpsertPendingAsync(FollowRequest request, Func<FollowRequest, bool, Task>? beforeSave = null, CancellationToken cancellationToken = default)
             => Task.FromResult(request);
 
         public Task<FollowRequest?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default)
@@ -787,30 +787,24 @@ public sealed class ApiProfileControllerTests
         public Task<IReadOnlyList<FollowRequest>> ListPendingForUserAsync(Guid localUserId, int limit, CancellationToken cancellationToken = default)
             => Task.FromResult(PendingForUser.Take(limit).ToList() as IReadOnlyList<FollowRequest>);
 
-        public Task<FollowRequest?> ApproveAsync(Guid id, CancellationToken cancellationToken = default)
-            => Task.FromResult<FollowRequest?>(null);
-
-        public Task<FollowRequest?> ApproveForUserAsync(Guid id, Guid localUserId, CancellationToken cancellationToken = default)
+        public async Task<FollowRequest?> DecideAsync(Guid id, Guid? localUserId, bool approve, string? reason, Func<FollowRequest, bool, Task> beforeSave, CancellationToken cancellationToken = default)
         {
             var match = ApprovedRequest?.Id == id && ApprovedRequest.LocalUserId == localUserId
                 ? ApprovedRequest
                 : PendingForUser.FirstOrDefault(x => x.Id == id && x.LocalUserId == localUserId);
-            if (match is not null)
+            if (match is null || !approve)
             {
-                match.Approved = true;
-                ApprovedIds.Add(id);
+                return null;
             }
 
-            return Task.FromResult(match);
+            match.Approved = true;
+            ApprovedIds.Add(id);
+            match.LocalUser ??= new LocalUser { Id = match.LocalUserId, Username = "alice" };
+            await beforeSave(match, true);
+            return match;
         }
 
-        public Task<FollowRequest?> RejectAsync(Guid id, string? reason, CancellationToken cancellationToken = default)
-            => Task.FromResult<FollowRequest?>(null);
-
-        public Task<FollowRequest?> RejectForUserAsync(Guid id, Guid localUserId, string? reason, CancellationToken cancellationToken = default)
-            => Task.FromResult<FollowRequest?>(null);
-
-        public Task<bool> RemoveByRemoteActorAsync(Guid localUserId, string remoteActorId, CancellationToken cancellationToken = default)
+        public Task<bool> RemoveByRemoteActorAsync(Guid localUserId, string remoteActorId, Func<FollowRequest, Task>? beforeSave = null, CancellationToken cancellationToken = default)
             => Task.FromResult(true);
 
         public Task<IReadOnlyList<FollowRequest>> ListApprovedForUserAsync(string username, int limit, CancellationToken cancellationToken = default)
@@ -843,8 +837,9 @@ public sealed class ApiProfileControllerTests
         public List<FederatedActivity> Outbound { get; } = [];
         public bool ThrowOnAddOutbound { get; init; }
 
-        public Task<FederatedActivity> AddInboundAsync(FederatedActivity activity, CancellationToken cancellationToken = default)
-            => Task.FromResult(activity);
+        public void QueueInbound(FederatedActivity activity)
+        {
+        }
 
         public Task<FederatedActivity> AddOutboundAsync(FederatedActivity activity, CancellationToken cancellationToken = default)
         {

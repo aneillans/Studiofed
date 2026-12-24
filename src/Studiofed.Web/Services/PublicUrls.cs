@@ -48,6 +48,19 @@ public sealed class PublicUrls
     /// <summary>The handle domain from configuration (Federation:HandleDomain, else PublicBaseUrl's host); null when neither is set.</summary>
     public string? ConfiguredHandleDomain => _handleDomain ?? _baseUri?.Host;
 
+    /// <summary>The name in a local account's actor URL (/users/alice), or null for any other URL.</summary>
+    public string? LocalUsernameOf(string? url, HttpRequest? request)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            || !(IsLocalHost(uri.Authority, request) || IsLocalHost(uri.Host, request)))
+        {
+            return null;
+        }
+
+        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return segments is ["users", var name] && name != "inbox" ? Uri.UnescapeDataString(name) : null;
+    }
+
     /// <summary>Whether <paramref name="host"/> names this server (as the request, the public URL or a configured domain).</summary>
     public bool IsLocalHost(string? host, HttpRequest? request)
     {

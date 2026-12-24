@@ -2,6 +2,7 @@ using System.Text.Json;
 using Studiofed.Web.Data;
 using Studiofed.Web.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Studiofed.Web.Services;
 
@@ -57,9 +58,16 @@ public interface IFollows
 
     /// <summary>
     /// Applies a remote server's Accept or Reject of a Follow we sent. Only the followed actor can answer,
-    /// and the answer is matched to the Follow by its id, falling back to the pair of accounts.
+    /// and the answer is matched to the Follow by its id, falling back to the pair of accounts unless
+    /// <paramref name="onlyNamed"/> (for an answer that arrived before, which can be about a Follow since replaced).
     /// </summary>
-    Task<bool> ApplyResponseAsync(Guid localUserId, string actorUri, string? followActivityId, bool accepted, CancellationToken cancellationToken = default);
+    Task<bool> ApplyResponseAsync(Guid localUserId, string actorUri, string? followActivityId, bool accepted, bool onlyNamed = false, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Queues the Follow of pending follows made before <paramref name="before"/> that have none, under its original id.
+    /// They were saved apart from their Follow once. Returns how many. The default (for test doubles) finds none.
+    /// </summary>
+    Task<int> AskUnsentAsync(DateTimeOffset before, CancellationToken cancellationToken = default) => Task.FromResult(0);
 }
 
 public static class FollowAudience
@@ -193,56 +201,90 @@ public sealed class Follows(
         }
 
         var actor = target.Remote!;
-        RemoteFollow? follow;
-        for (var again = false; ; again = true)
+        if (await db.RemoteFollows.FirstOrDefaultAsync(x => x.LocalUserId == viewer.Id && x.RemoteActorId == actor.Id, cancellationToken) is { } known)
         {
-            follow = await db.RemoteFollows.FirstOrDefaultAsync(x => x.LocalUserId == viewer.Id && x.RemoteActorId == actor.Id, cancellationToken);
-            if (follow is not null)
-            {
-                return follow.State == RemoteFollowState.Accepted ? FollowState.Following : FollowState.Pending;
-            }
-
-            follow = new RemoteFollow
-            {
-                LocalUserId = viewer.Id,
-                RemoteActorId = actor.Id,
-                FollowActivityId = $"{urls.Absolute(request, $"/users/{viewer.Username}")}#follows/{Guid.NewGuid():N}"
-            };
-            db.RemoteFollows.Add(follow);
-            try
-            {
-                await db.SaveChangesAsync(cancellationToken);
-                break;
-            }
-            catch (DbUpdateException) when (!again)
-            {
-                // Their row can have been replaced just now by the one of an older id (see RemoteActorIds).
-                db.Entry(follow).State = EntityState.Detached;
-                if (await db.RemoteActors.AnyAsync(x => x.Id == actor.Id, cancellationToken)
-                    || await db.RemoteActors.AsNoTracking().FirstOrDefaultAsync(x => x.Uri == actor.Uri, cancellationToken) is not { } current)
-                {
-                    throw;
-                }
-
-                actor = current;
-            }
+            return StateOf(known);
         }
 
-        // Or it can have been given a new id while this waited to be saved.
-        actor = await db.RemoteActors.AsNoTracking().FirstOrDefaultAsync(x => x.Id == actor.Id, cancellationToken) ?? actor;
+        try
+        {
+            return await AskAsync(request, viewer, actor, cancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex.IsDuplicate())
+        {
+            // Followed at the same moment by another request, which sends the Follow.
+            var other = await db.RemoteFollows.AsNoTracking().FirstOrDefaultAsync(x => x.LocalUserId == viewer.Id && x.RemoteActor!.Uri == actor.Uri, cancellationToken);
+            return other is null ? FollowState.Pending : StateOf(other);
+        }
+    }
 
-        await activities.AddOutboundAsync(new FederatedActivity
+    private static FollowState StateOf(RemoteFollow follow) => follow.State == RemoteFollowState.Accepted ? FollowState.Following : FollowState.Pending;
+
+    // The follow and its Follow are saved together, so there's never one without the other.
+    private async Task<FollowState> AskAsync(HttpRequest request, LocalUser viewer, RemoteActor target, CancellationToken cancellationToken)
+    {
+        await using var transaction = await BeginAsync(cancellationToken);
+        var actor = await HoldAsync(target, cancellationToken);
+        var follow = new RemoteFollow
+        {
+            LocalUserId = viewer.Id,
+            RemoteActorId = actor.Id,
+            FollowActivityId = $"{urls.Absolute(request, $"/users/{viewer.Username}")}#follows/{Guid.NewGuid():N}"
+        };
+        var activity = new FederatedActivity
         {
             ActivityId = follow.FollowActivityId,
             Username = viewer.Username,
             Type = "Follow",
             PayloadJson = JsonSerializer.Serialize(activityPub.BuildFollowActivity(request, viewer, actor.Uri, follow.FollowActivityId)),
             Direction = ActivityDirection.Outbound,
-            DestinationInbox = actor.Inbox
-        }, cancellationToken);
+            DestinationInbox = actor.Inbox,
+            ObjectKey = follow.ObjectKey()
+        };
+        db.RemoteFollows.Add(follow);
+        activities.QueueOutbound(activity);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await CommitAsync(transaction, cancellationToken);
+        }
+        catch
+        {
+            db.Entry(follow).State = EntityState.Detached;
+            db.Entry(activity).State = EntityState.Detached;
+            throw;
+        }
 
         return FollowState.Pending;
     }
+
+    // The actor as it's stored now, held until the transaction ends: it can be given a new id at any moment, or its row
+    // replaced by the one of an older id (see RemoteActorIds).
+    private async Task<RemoteActor> HoldAsync(RemoteActor actor, CancellationToken cancellationToken, bool alone = false)
+    {
+        for (var tries = 0; tries < 3; tries++)
+        {
+            if (await RemoteActorIds.HoldActorAsync(db, actor.Id, cancellationToken, alone) is { } held)
+            {
+                return held;
+            }
+
+            if (await db.RemoteActors.AsNoTracking().FirstOrDefaultAsync(x => x.Uri == actor.Uri, cancellationToken) is not { } current)
+            {
+                break;
+            }
+
+            actor = current;
+        }
+
+        return actor;
+    }
+
+    private async Task<IDbContextTransaction?> BeginAsync(CancellationToken cancellationToken)
+        => db.Database.IsNpgsql() && db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+
+    private static Task CommitAsync(IDbContextTransaction? transaction, CancellationToken cancellationToken)
+        => transaction?.CommitAsync(cancellationToken) ?? Task.CompletedTask;
 
     public async Task UnfollowAsync(HttpRequest request, LocalUser viewer, FollowTarget target, CancellationToken cancellationToken = default)
     {
@@ -258,34 +300,44 @@ public sealed class Follows(
             return;
         }
 
-        var actor = target.Remote!;
-        var follow = await db.RemoteFollows.FirstOrDefaultAsync(x => x.LocalUserId == viewer.Id && x.RemoteActorId == actor.Id, cancellationToken);
-        if (follow is null)
+        await using (var transaction = await BeginAsync(cancellationToken))
         {
-            return;
-        }
-
-        db.RemoteFollows.Remove(follow);
-        await db.SaveChangesAsync(cancellationToken);
-        await RemotePosts.PruneUnfollowedAsync(db, actor.Id, cancellationToken);
-
-        var actorUrl = urls.Absolute(request, $"/users/{viewer.Username}");
-        await activities.AddOutboundAsync(new FederatedActivity
-        {
-            ActivityId = $"{follow.FollowActivityId}/undo",
-            Username = viewer.Username,
-            Type = "Undo",
-            PayloadJson = JsonSerializer.Serialize(activityPub.BuildUndoActivity(request, viewer.Username, new
+            // The actor first, then the follow, as everything that holds both does. It's held alone, so the last two to
+            // unfollow at the same moment go one after the other, and the second clears what was kept.
+            var actor = await HoldAsync(target.Remote!, cancellationToken, alone: true);
+            if (await RemoteActorIds.HoldFollowAsync(db, x => x.LocalUserId == viewer.Id && x.RemoteActorId == actor.Id, cancellationToken) is not { } follow)
             {
-                id = follow.FollowActivityId,
-                type = "Follow",
-                actor = actorUrl,
-                @object = actor.Uri
-            })),
-            Direction = ActivityDirection.Outbound,
-            DestinationInbox = actor.Inbox
-        }, cancellationToken);
+                return;
+            }
+
+            // One that hasn't gone out doesn't any more. The Undo goes all the same: it can have arrived and be recorded as failed.
+            await activities.CancelWaitingAsync(follow.ObjectKey(), cancellationToken: cancellationToken);
+            var actorUrl = urls.Absolute(request, $"/users/{viewer.Username}");
+            activities.QueueOutbound(new FederatedActivity
+            {
+                ActivityId = follow.UndoActivityId(),
+                Username = viewer.Username,
+                Type = "Undo",
+                PayloadJson = JsonSerializer.Serialize(activityPub.BuildUndoActivity(request, viewer.Username, new
+                {
+                    id = follow.FollowActivityId,
+                    type = "Follow",
+                    actor = actorUrl,
+                    @object = actor.Uri
+                })),
+                Direction = ActivityDirection.Outbound,
+                DestinationInbox = actor.Inbox,
+                ObjectKey = follow.ObjectKey()
+            });
+            db.RemoteFollows.Remove(follow);
+            await db.SaveChangesAsync(cancellationToken);
+            await RemotePosts.PruneUnfollowedAsync(db, actor.Id, cancellationToken);
+            await CommitAsync(transaction, cancellationToken);
+        }
     }
+
+    public Task<int> AskUnsentAsync(DateTimeOffset before, CancellationToken cancellationToken = default)
+        => RemoteActorIds.AskUnsentAsync(db, activityPub, before, cancellationToken);
 
     public async Task<IReadOnlyList<FollowedAccount>> ListFollowingAsync(Guid viewerId, CancellationToken cancellationToken = default)
     {
@@ -350,15 +402,23 @@ public sealed class Follows(
         return db.FollowRequests.AnyAsync(x => x.LocalUser!.Username.ToLower() == lowered && x.FollowerUserId == viewerId && x.Approved && !x.Rejected, cancellationToken);
     }
 
-    public async Task<bool> ApplyResponseAsync(Guid localUserId, string actorUri, string? followActivityId, bool accepted, CancellationToken cancellationToken = default)
+    public async Task<bool> ApplyResponseAsync(Guid localUserId, string actorUri, string? followActivityId, bool accepted, bool onlyNamed = false, CancellationToken cancellationToken = default)
     {
+        await using var transaction = await BeginAsync(cancellationToken);
+        if (await db.RemoteActors.AsNoTracking().FirstOrDefaultAsync(x => x.Uri == actorUri, cancellationToken) is not { } known)
+        {
+            return false;
+        }
+
+        // Held as when unfollowing, which a Reject amounts to.
+        var actor = await HoldAsync(known, cancellationToken, alone: !accepted);
         var follow = followActivityId is null
             ? null
-            : await db.RemoteFollows.Include(x => x.RemoteActor).FirstOrDefaultAsync(x => x.FollowActivityId == followActivityId, cancellationToken);
-        follow ??= await db.RemoteFollows.Include(x => x.RemoteActor)
-            .FirstOrDefaultAsync(x => x.LocalUserId == localUserId && x.RemoteActor!.Uri == actorUri, cancellationToken);
-
-        if (follow is null || follow.RemoteActor?.Uri != actorUri)
+            : await RemoteActorIds.HoldFollowAsync(db, x => x.FollowActivityId == followActivityId && x.RemoteActorId == actor.Id, cancellationToken);
+        // One brought over from Pixelfed has no id they know.
+        follow ??= await RemoteActorIds.HoldFollowAsync(db, x => x.LocalUserId == localUserId && x.RemoteActorId == actor.Id
+            && (!onlyNamed || x.FollowActivityId.Contains(RemoteFollow.ImportedId)), cancellationToken);
+        if (follow is null)
         {
             return false;
         }
@@ -367,18 +427,16 @@ public sealed class Follows(
         {
             follow.State = RemoteFollowState.Accepted;
             follow.AcceptedUtc ??= DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync(cancellationToken);
         }
         else
         {
             db.RemoteFollows.Remove(follow);
+            await db.SaveChangesAsync(cancellationToken);
+            await RemotePosts.PruneUnfollowedAsync(db, actor.Id, cancellationToken);
         }
 
-        await db.SaveChangesAsync(cancellationToken);
-        if (!accepted)
-        {
-            await RemotePosts.PruneUnfollowedAsync(db, follow.RemoteActorId, cancellationToken);
-        }
-
+        await CommitAsync(transaction, cancellationToken);
         return true;
     }
 

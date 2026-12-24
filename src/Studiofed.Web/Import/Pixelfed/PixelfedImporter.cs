@@ -925,7 +925,7 @@ public sealed partial class PixelfedImporter(
             LocalUserId = follower!.Id,
             RemoteActorId = followed.Id,
             RemoteActor = followed,
-            FollowActivityId = $"{ActorUrl(follower)}#follows/pixelfed-{id}",
+            FollowActivityId = $"{ActorUrl(follower)}{RemoteFollow.ImportedId}{id}",
             State = accepted ? RemoteFollowState.Accepted : RemoteFollowState.Pending,
             CreatedUtc = created,
             AcceptedUtc = accepted ? created : null

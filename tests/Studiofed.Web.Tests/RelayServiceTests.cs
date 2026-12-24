@@ -133,8 +133,9 @@ public sealed class RelayServiceTests
 
         public List<FederatedActivity> Outbound { get; } = [];
 
-        public Task<FederatedActivity> AddInboundAsync(FederatedActivity activity, CancellationToken cancellationToken = default)
-            => Task.FromResult(activity);
+        public void QueueInbound(FederatedActivity activity)
+        {
+        }
 
         public Task<FederatedActivity> AddOutboundAsync(FederatedActivity activity, CancellationToken cancellationToken = default)
         {

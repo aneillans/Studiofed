@@ -339,10 +339,15 @@ public sealed class Comments(
             await CustomEmojis.KeepAsync(db, CustomEmojis.DomainOf(actor), CustomEmojis.TagsOf(obj), cancellationToken);
             logger.LogInformation("Stored comment {CommentUri} from {Actor}", id, actor);
         }
-        catch (DbUpdateException)
+        catch (DbUpdateException ex) when (ex.IsDuplicate() || ex.IsUnstorable())
         {
-            // The same reply arrived through another inbox at the same moment; the other copy won.
+            // The same reply arrived through another inbox at the same moment; the other copy won. Any other failure is
+            // reported, so the sender tries again.
             db.ChangeTracker.Clear();
+            if (ex.IsUnstorable())
+            {
+                logger.LogWarning(ex, "Couldn't store comment {CommentUri} from {Actor}", id, actor);
+            }
         }
     }
 

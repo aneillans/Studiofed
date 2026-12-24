@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using System.Text.Json;
 using Studiofed.Web.Data;
 using Studiofed.Web.Models;
@@ -156,6 +157,91 @@ public static class RemoteActorIds
         }
     }
 
+    /// <summary>
+    /// Queues the Follow of pending follows made before <paramref name="before"/> that never had one, under its own id.
+    /// Accounts suspended here are left for when they're back (<see cref="AskPendingAsync"/>). Returns how many.
+    /// </summary>
+    public static async Task<int> AskUnsentAsync(AppDbContext db, IActivityPubService activityPub, DateTimeOffset before, CancellationToken cancellationToken = default)
+    {
+        // Ones from Pixelfed were asked by it.
+        var follows = await db.RemoteFollows.AsNoTracking()
+            .Where(x => x.State == RemoteFollowState.Pending && x.CreatedUtc < before && x.RemoteActor!.Inbox != ""
+                && !x.FollowActivityId.Contains(RemoteFollow.ImportedId)
+                && !db.FederatedActivities.Any(a => a.ActivityId == x.FollowActivityId))
+            .Select(x => new { x.Id, x.RemoteActorId })
+            .ToListAsync(cancellationToken);
+        var asked = 0;
+        foreach (var found in follows)
+        {
+            // One at a time, each held while it's asked: it can be withdrawn, or its actor given a new id, meanwhile.
+            await using var own = NewContext(db);
+            await using var transaction = own.Database.IsNpgsql() ? await own.Database.BeginTransactionAsync(cancellationToken) : null;
+            if (await HoldActorAsync(own, found.RemoteActorId, cancellationToken) is not { } actor
+                || await HoldFollowAsync(own, x => x.Id == found.Id && x.RemoteActorId == actor.Id && x.State == RemoteFollowState.Pending, cancellationToken) is not { } follow
+                || await own.LocalUsers.FirstOrDefaultAsync(x => x.Id == follow.LocalUserId && x.SuspendedUtc == null && x.DeletedUtc == null, cancellationToken) is not { } user
+                || AddressOf(follow, null) is not { } address
+                || await IsAskedAsync(own, follow, actor.Uri, cancellationToken))
+            {
+                continue;
+            }
+
+            Ask(own, new FederatedActivity { ActivityId = follow.FollowActivityId, Username = user.Username, Type = "Follow", Direction = ActivityDirection.Outbound },
+                follow, user, actor, activityPub, address);
+            await own.SaveChangesAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            asked++;
+        }
+
+        return asked;
+    }
+
+    /// <summary>
+    /// The actor as it's stored now, kept from being given a new id or merged until the transaction ends.
+    /// <paramref name="alone"/> also keeps everyone else who holds it out.
+    /// </summary>
+    public static async Task<RemoteActor?> HoldActorAsync(AppDbContext db, Guid id, CancellationToken cancellationToken, bool alone = false)
+        => db.Database.IsNpgsql()
+            ? (await (alone
+                ? db.RemoteActors.FromSql($"""SELECT * FROM "RemoteActors" WHERE "Id" = {id} FOR UPDATE""")
+                : db.RemoteActors.FromSql($"""SELECT * FROM "RemoteActors" WHERE "Id" = {id} FOR SHARE""")).AsNoTracking().ToListAsync(cancellationToken)).FirstOrDefault()
+            : await db.RemoteActors.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+
+    /// <summary>The follow as it's stored now, for the transaction alone until it ends. Hold its actor first.</summary>
+    public static async Task<RemoteFollow?> HoldFollowAsync(AppDbContext db, Expression<Func<RemoteFollow, bool>> which, CancellationToken cancellationToken)
+    {
+        if (db.Database.IsNpgsql())
+        {
+            var id = await db.RemoteFollows.IgnoreQueryFilters().Where(which).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(cancellationToken);
+            await db.Database.ExecuteSqlAsync($"""SELECT 1 FROM "RemoteFollows" WHERE "Id" = {id} FOR UPDATE""", cancellationToken);
+        }
+
+        var row = await db.RemoteFollows.IgnoreQueryFilters().FirstOrDefaultAsync(which, cancellationToken);
+        if (row is not null && db.Database.IsNpgsql())
+        {
+            // The caller can have read it before.
+            await db.Entry(row).ReloadAsync(cancellationToken);
+        }
+
+        return row;
+    }
+
+    // Messages still to go, or going now, are kept in order by the two accounts they're between, so they follow a change to either.
+    private static async Task RekeyAsync(AppDbContext db, string start, string oldEnd, string newEnd, CancellationToken cancellationToken)
+    {
+        var now = DateTimeOffset.UtcNow;
+        foreach (var activity in await db.FederatedActivities
+            .Where(x => x.Direction == ActivityDirection.Outbound && x.ObjectKey != null && x.ObjectKey.StartsWith(start) && x.ObjectKey.EndsWith(oldEnd)
+                && (x.DeliveryStatus == "pending" || x.DeliveryStatus.StartsWith("failed:") || x.ClaimedUntilUtc >= now))
+            .ToListAsync(cancellationToken))
+        {
+            activity.ObjectKey = activity.ObjectKey![..^oldEnd.Length] + newEnd;
+        }
+    }
+
     // Whether a Follow for it has been queued or sent that names the actor by this id.
     private static async Task<bool> IsAskedAsync(AppDbContext db, RemoteFollow follow, string actorUri, CancellationToken cancellationToken)
     {
@@ -191,7 +277,12 @@ public static class RemoteActorIds
                 .Where(x => x.Direction == ActivityDirection.Outbound && x.DestinationInbox == from
                     && (x.DeliveryStatus == "pending" || x.DeliveryStatus.StartsWith("failed:")))
                 .ToListAsync(cancellationToken);
-            waiting.ForEach(x => x.DestinationInbox = to);
+            foreach (var activity in waiting)
+            {
+                activity.DestinationInbox = to;
+                // A relay's are kept in order by its inbox, also once it's been unsubscribed from.
+                activity.ObjectKey = activity.ObjectKey == RelayFollows.KeyOf(from) ? RelayFollows.KeyOf(to) : activity.ObjectKey;
+            }
         }
     }
 
@@ -242,6 +333,7 @@ public static class RemoteActorIds
 
         queued.PayloadJson = JsonSerializer.Serialize(activityPub.BuildFollowActivity(address, user, actor.Uri, follow.FollowActivityId));
         queued.DestinationInbox = actor.Inbox;
+        queued.ObjectKey = follow.ObjectKey();
         queued.DeliveryStatus = "pending";
         queued.DeliveryAttempts = 0;
         queued.NextRetryUtc = null;
@@ -274,6 +366,8 @@ public static class RemoteActorIds
 
             db.RemoteFollows.Remove(follow);
         }
+
+        await RekeyAsync(db, "follow:", RemoteFollow.KeyEnd(from.Id), RemoteFollow.KeyEnd(to.Id), cancellationToken);
 
         var boosts = await db.RemoteBoosts.IgnoreQueryFilters().Where(x => x.BoosterId == from.Id || x.BoosterId == to.Id).ToListAsync(cancellationToken);
         var boosted = boosts.Where(x => x.BoosterId == to.Id).Select(x => x.RemotePostId).ToHashSet();
@@ -318,6 +412,8 @@ public static class RemoteActorIds
 
             db.FollowRequests.Remove(request);
         }
+
+        await RekeyAsync(db, "follower:", FollowRequest.KeyEnd(old), FollowRequest.KeyEnd(uri), cancellationToken);
 
         var likes = await db.LikeActivities.IgnoreQueryFilters().Where(x => x.RemoteActorId == old || x.RemoteActorId == uri).ToListAsync(cancellationToken);
         var liked = likes.Where(x => x.RemoteActorId == uri).Select(x => x.PostId).ToHashSet();
@@ -381,10 +477,12 @@ public static class RemoteActorIds
                     (kept.Approved, kept.FollowActivityId) = (relay.Approved, relay.FollowActivityId);
                 }
 
+                await RekeyAsync(db, "", RelayFollows.KeyOf(relay.RelayInbox), RelayFollows.KeyOf(kept.RelayInbox), cancellationToken);
                 db.RelaySubscriptions.Remove(relay);
             }
             else
             {
+                await RekeyAsync(db, "", RelayFollows.KeyOf(relay.RelayInbox), RelayFollows.KeyOf(current.SharedInbox ?? current.Inbox), cancellationToken);
                 relay.RelayActorId = uri;
                 relay.RelayInbox = current.SharedInbox ?? current.Inbox;
             }
@@ -424,7 +522,8 @@ public static class RemoteActorIds
             Type = "Accept",
             PayloadJson = JsonSerializer.Serialize(activityPub.BuildAcceptFollowActivity(configured, user, follow.RemoteActorId, follow.ActivityId)),
             Direction = ActivityDirection.Outbound,
-            DestinationInbox = follow.RemoteInbox
+            DestinationInbox = follow.RemoteInbox,
+            ObjectKey = follow.ObjectKey()
         });
         return true;
     }

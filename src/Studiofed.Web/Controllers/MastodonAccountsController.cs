@@ -451,15 +451,11 @@ public sealed class MastodonAccountsController(
             return MastodonErrors.NotFound();
         }
 
-        var decided = approve
-            ? await followRequests.ApproveForUserAsync(pending.Value, viewer.Id, cancellationToken)
-            : await followRequests.RejectForUserAsync(pending.Value, viewer.Id, null, cancellationToken);
-        if (decided?.LocalUser is null)
+        if (await followRequests.DecideAsync(activityPub, activities, Request, pending.Value, viewer.Id, approve, cancellationToken: cancellationToken) is null)
         {
             return MastodonErrors.NotFound();
         }
 
-        await ApiProfileController.QueueFollowResponseAsync(activityPub, activities, Request, decided, decided.LocalUser, approve, cancellationToken);
         return Ok((await entities.RelationshipsAsync(viewer.Id, [(accountId.ToString(), local, remote)], cancellationToken))[0]);
     }
 

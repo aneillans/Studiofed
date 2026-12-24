@@ -140,14 +140,15 @@ public sealed class Boosts(AppDbContext db, IRemotePosts remotePosts, PublicUrls
         await RemotePosts.DropUnkeptAsync(db, [.. boosts.Select(x => x.RemotePostId)], cancellationToken);
     }
 
-    // The same boost arrived through another inbox at the same moment; the other copy won.
+    // The same boost arrived through another inbox at the same moment; the other copy won. Any other failure is reported,
+    // so the sender tries again.
     private async Task SaveIgnoringDuplicateAsync(CancellationToken cancellationToken)
     {
         try
         {
             await db.SaveChangesAsync(cancellationToken);
         }
-        catch (DbUpdateException)
+        catch (DbUpdateException ex) when (ex.IsDuplicate() || ex.IsUnstorable())
         {
             db.ChangeTracker.Clear();
         }
