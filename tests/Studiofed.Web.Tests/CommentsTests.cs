@@ -392,6 +392,85 @@ public sealed class CommentsTests
     }
 
     [Fact]
+    public async Task InboundUpdate_NarrowsWhoCanReadAComment_ButNeverWidensIt()
+    {
+        var (db, comments) = New();
+        var owner = AddUser(db, "alice");
+        var bob = AddUser(db, "bob");
+        var dan = AddUser(db, "dan");
+        var post = AddPost(db, owner);
+        AddCarol(db);
+        string[] alice = [$"{Base}/users/alice"], withBob = [.. alice, $"{Base}/users/bob"];
+        Task Update(string[] to, string[] cc) => comments.HandleAsync(Request(), Activity("Update", Carol, Note(Carol, PostUri(post), "https://remote.example/notes/1", "<p>Edited</p>", to, cc)));
+        async Task AssertStored(PostVisibility visibility, params LocalUser[] addressed)
+        {
+            var comment = await db.Comments.AsNoTracking().SingleAsync();
+            Assert.Equal(visibility, comment.Visibility);
+            Assert.Equal(addressed.Select(x => x.Id).Order(), comment.AddressedUserIds.Order());
+        }
+
+        await comments.HandleAsync(Request(), Reply(Carol, PostUri(post), "https://remote.example/notes/1", to: [Public], cc: withBob));
+        await AssertStored(PostVisibility.Public, owner, bob);
+
+        // Bob is no longer mentioned, and keeps what he could already read. Dan now is.
+        await Update([Public], [.. alice, $"{Base}/users/dan"]);
+        await AssertStored(PostVisibility.Public, owner, bob, dan);
+
+        // Narrowed, it's for those it names now.
+        await Update([$"{Carol}/followers"], alice);
+        await AssertStored(PostVisibility.FollowersOnly, owner);
+
+        await Update([Public], withBob);
+        await AssertStored(PostVisibility.FollowersOnly, owner, bob);
+
+        await Update(alice, []);
+        await AssertStored(PostVisibility.Private, owner);
+
+        // Addressed to no one here any more.
+        (await db.Comments.SingleAsync()).Visibility = PostVisibility.FollowersOnly;
+        await db.SaveChangesAsync();
+        await Update([Dave], []);
+        Assert.Empty(db.Comments);
+    }
+
+    [Fact]
+    public async Task InboundUpdate_WithoutAddressing_LeavesWhoCanReadTheComment()
+    {
+        var (db, comments) = New();
+        var post = AddPost(db, AddUser(db, "alice"));
+        await comments.HandleAsync(Request(), Reply(Carol, PostUri(post), "https://remote.example/notes/1"));
+        var bare = Note(Carol, PostUri(post), "https://remote.example/notes/1", "<p>Edited</p>");
+        bare.Remove("to");
+        bare.Remove("cc");
+
+        await comments.HandleAsync(Request(), Activity("Update", Carol, bare));
+
+        var stored = await db.Comments.AsNoTracking().SingleAsync();
+        Assert.Equal(("Edited", PostVisibility.Public), (stored.Content, stored.Visibility));
+    }
+
+    [Fact]
+    public async Task InboundUpdate_OlderThanTheOneApplied_ChangesNothing()
+    {
+        var (db, comments) = New();
+        var post = AddPost(db, AddUser(db, "alice"));
+        await comments.HandleAsync(Request(), Reply(Carol, PostUri(post), "https://remote.example/notes/1"));
+        async Task<string> Edit(string content, string? updated, string[]? to = null)
+        {
+            var note = Note(Carol, PostUri(post), "https://remote.example/notes/1", $"<p>{content}</p>", to);
+            note["updated"] = updated;
+            await comments.HandleAsync(Request(), Activity("Update", Carol, note));
+            return (await db.Comments.AsNoTracking().SingleAsync()).Content;
+        }
+
+        Assert.Equal("second", await Edit("second", "2026-12-01T10:00:00Z"));
+        Assert.Equal("second", await Edit("first", "2026-12-01T09:00:00Z", to: [$"{Carol}/followers"]));
+        Assert.Equal(PostVisibility.Public, (await db.Comments.AsNoTracking().SingleAsync()).Visibility);
+        Assert.Equal("third", await Edit("third", "2026-12-01T11:00:00Z"));
+        Assert.Equal("undated", await Edit("undated", null));
+    }
+
+    [Fact]
     public async Task InboundReply_KeepsItsContentWarning_AndAnEditChangesIt()
     {
         var (db, comments) = New();

@@ -23,6 +23,7 @@ import { useBoost } from '../hooks/useBoost';
 import { usePlayback } from '../hooks/usePlayback';
 import { AnimatedBadge } from '../components/AnimatedBadge';
 import { useSensitive } from '../hooks/useSensitive';
+import { imageAlt } from '../utils/postText';
 import { useReloadOnRecovery } from '../hooks/useReloadOnRecovery';
 import '../styles/profile-page.css';
 import '../styles/photo-page.css';
@@ -237,8 +238,8 @@ export function PhotoPage({ remote = false }) {
                     key={image.id}
                     url={image.url}
                     blurHash={image.blurHash}
-                    alt={image.altText || post.caption || 'Image'}
-                    title={sensitivity.hideText ? undefined : image.altText || undefined}
+                    alt={imageAlt(post, sensitivity, image.altText)}
+                    title={sensitivity.hideMedia ? undefined : image.altText || undefined}
                     restricted={restricted}
                     token={token}
                     sizes={photoSizes(image)}

@@ -557,6 +557,109 @@ public sealed class RemotePostsTests
         Assert.Single(db.RemotePostMedia);
     }
 
+    [Theory]
+    [InlineData("public", "unlisted", RemotePostVisibility.Unlisted)]
+    [InlineData("public", "followers", RemotePostVisibility.FollowersOnly)]
+    [InlineData("unlisted", "followers", RemotePostVisibility.FollowersOnly)]
+    [InlineData("unlisted", "public", RemotePostVisibility.Unlisted)]
+    [InlineData("followers", "unlisted", RemotePostVisibility.FollowersOnly)]
+    [InlineData("followers", "public", RemotePostVisibility.FollowersOnly)]
+    public async Task Update_NarrowsWhoCanSeeAPost_ButNeverWidensIt(string before, string after, RemotePostVisibility kept)
+    {
+        var (db, posts, remote) = NewWithRemote();
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Addressed(before)), false);
+
+        await posts.HandleAsync(Activity("Update", Carol, Addressed(after, "<p>edited</p>")), false);
+
+        var post = await db.RemotePosts.AsNoTracking().SingleAsync();
+        Assert.Equal(("edited", kept), (post.Content, post.Visibility));
+
+        // Nor does asking its server again widen it.
+        remote.Objects[post.Uri] = Addressed("public", "<p>as it is now</p>").ToJsonString();
+        await posts.RefreshAsync(post.Uri);
+        post = await db.RemotePosts.AsNoTracking().SingleAsync();
+        Assert.Equal(("as it is now", kept), (post.Content, post.Visibility));
+    }
+
+    [Fact]
+    public async Task Update_NarrowingAPostToFollowers_HidesItFromEveryoneElse()
+    {
+        var (db, posts) = New();
+        var alice = Follow(db, true);
+        var bob = new LocalUser { Username = "bob" };
+        db.LocalUsers.Add(bob);
+        await posts.HandleAsync(Activity("Create", Carol, Addressed("public")), false);
+        var id = (await db.RemotePosts.SingleAsync()).Id;
+        Assert.IsType<OkObjectResult>(await RemoteApi(db, null).Get(id, CancellationToken.None));
+
+        await posts.HandleAsync(Activity("Update", Carol, Addressed("followers")), false);
+
+        Assert.IsType<NotFoundResult>(await RemoteApi(db, null).Get(id, CancellationToken.None));
+        Assert.IsType<NotFoundResult>(await RemoteApi(db, bob).Get(id, CancellationToken.None));
+        Assert.IsType<OkObjectResult>(await RemoteApi(db, alice).Get(id, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Update_AddressedOnlyToSomeone_RemovesThePost()
+    {
+        var (db, posts) = New();
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Addressed("public")), false);
+
+        await posts.HandleAsync(Activity("Update", Carol, Note("1", to: [Dave], cc: [])), false);
+
+        Assert.Empty(db.RemotePosts);
+    }
+
+    [Fact]
+    public async Task Update_OlderThanTheOneApplied_ChangesNothing()
+    {
+        var (db, posts) = New();
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), false);
+        await posts.HandleAsync(Activity("Update", Carol, Edited("second", "2026-12-01T10:00:00Z")), false);
+
+        // The first edit arrives last. It had no images, which would remove the post.
+        await posts.HandleAsync(Activity("Update", Carol, Edited("first", "2026-12-01T09:59:59Z", images: 0)), false);
+        var post = await db.RemotePosts.AsNoTracking().SingleAsync();
+        Assert.Equal(("second", DateTimeOffset.Parse("2026-12-01T10:00:00Z")), (post.Content, post.OriginUpdatedUtc));
+
+        // One from the same second counts, as does a later one, and one that gives no time.
+        await posts.HandleAsync(Activity("Update", Carol, Edited("same second", "2026-12-01T10:00:00Z")), false);
+        Assert.Equal("same second", (await db.RemotePosts.AsNoTracking().SingleAsync()).Content);
+        await posts.HandleAsync(Activity("Update", Carol, Edited("third", "2026-12-01T12:00:00+01:00")), false);
+        await posts.HandleAsync(Activity("Update", Carol, Edited("undated", null)), false);
+        post = await db.RemotePosts.AsNoTracking().SingleAsync();
+        Assert.Equal(("undated", DateTimeOffset.Parse("2026-12-01T11:00:00Z")), (post.Content, post.OriginUpdatedUtc));
+    }
+
+    [Fact]
+    public async Task Update_StoringAPostNotSeenBefore_KeepsItsEditTime_ForAnOlderOneArrivingNext()
+    {
+        var (db, posts) = New();
+        Follow(db, true);
+
+        await posts.HandleAsync(Activity("Update", Carol, Edited("second", "2026-12-01T10:00:00Z")), false);
+        await posts.HandleAsync(Activity("Update", Carol, Edited("first", "2026-12-01T09:00:00Z")), false);
+
+        Assert.Equal("second", (await db.RemotePosts.AsNoTracking().SingleAsync()).Content);
+    }
+
+    private static System.Text.Json.Nodes.JsonObject Edited(string content, string? updated, int images = 1)
+    {
+        var note = Note("1", images: images, content: $"<p>{content}</p>");
+        note["updated"] = updated;
+        return note;
+    }
+
+    private static System.Text.Json.Nodes.JsonObject Addressed(string visibility, string content = "<p>text</p>") => visibility switch
+    {
+        "public" => Note("1", content: content, to: [Public], cc: [CarolFollowers]),
+        "unlisted" => Note("1", content: content, to: [CarolFollowers], cc: [Public]),
+        _ => Note("1", content: content, to: [CarolFollowers], cc: [])
+    };
+
     [Fact]
     public async Task Update_FromSomeoneElse_IsIgnored_AndOneRemovingEveryImage_DropsThePost()
     {

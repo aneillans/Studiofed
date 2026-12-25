@@ -14,6 +14,7 @@ import {
 } from '@opentelemetry/sdk-trace';
 import { ATTR_SERVICE_NAME } from '@opentelemetry/semantic-conventions';
 import { getAuthBase } from './contexts/AuthContext';
+import { recordedPath, recordedUrl } from './utils/telemetryUrls';
 
 // The OpenTelemetry SDK, loaded (as its own chunk) only when the API says to trace. See telemetry.js.
 
@@ -37,22 +38,12 @@ function samplerFor(ratio) {
   };
 }
 
-// Recorded URLs keep their origin and path: query strings can carry tokens (password resets, confirmations).
-function withoutQuery(url) {
-  try {
-    const parsed = new URL(url, window.location.href);
-    return `${parsed.origin}${parsed.pathname}`;
-  } catch {
-    return undefined;
-  }
-}
-
 // Applied as each span starts, while its attributes can still change.
-const stripQueries = {
+const cleanUrls = {
   onStart(span) {
     for (const key of ['url.full', 'http.url']) {
       const value = span.attributes?.[key];
-      if (typeof value === 'string') span.setAttribute(key, withoutQuery(value) ?? '');
+      if (typeof value === 'string') span.setAttribute(key, recordedUrl(value) ?? '');
     }
   },
   onEnd() {},
@@ -76,7 +67,7 @@ export function start(config) {
   provider = new TracerProvider({
     resource: resourceFromAttributes({ [ATTR_SERVICE_NAME]: config.serviceName || 'studiofed-spa' }),
     sampler: samplerFor(ratio),
-    spanProcessors: [stripQueries, new BatchSpanProcessor({ exporter: new OTLPTraceExporter({ url: telemetryUrl() }) })]
+    spanProcessors: [cleanUrls, new BatchSpanProcessor({ exporter: new OTLPTraceExporter({ url: telemetryUrl() }) })]
   });
   trace.setGlobalTracerProvider(provider);
   context.setGlobalContextManager(new StackContextManager().enable());
@@ -122,7 +113,7 @@ export function record({ kind, error, attributes, time }) {
     attributes: {
       [ERROR_ATTRIBUTE]: kind,
       'error.type': exception.name || 'Error',
-      'url.path': window.location.pathname,
+      'url.path': recordedPath(window.location.pathname),
       ...attributes
     }
   });

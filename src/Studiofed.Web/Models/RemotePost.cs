@@ -54,6 +54,12 @@ public sealed class RemotePost : IEmojiText
     /// <summary>When the author's server says it was published, but never later than when it arrived.</summary>
     public DateTimeOffset PublishedUtc { get; set; }
     public DateTimeOffset? UpdatedUtc { get; set; }
+
+    /// <summary>
+    /// The author's own time for the last edit applied (its "updated"), so an older one arriving late is ignored. Null
+    /// when it gave none. <see cref="UpdatedUtc"/> is when the edit arrived.
+    /// </summary>
+    public DateTimeOffset? OriginUpdatedUtc { get; set; }
     public DateTimeOffset ReceivedUtc { get; set; } = DateTimeOffset.UtcNow;
 
     /// <summary>

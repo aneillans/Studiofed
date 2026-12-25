@@ -23,6 +23,7 @@ import { useBoost } from '../hooks/useBoost';
 import { usePlayback } from '../hooks/usePlayback';
 import { AnimatedBadge } from '../components/AnimatedBadge';
 import { useSensitive } from '../hooks/useSensitive';
+import { imageAlt } from '../utils/postText';
 import '../styles/feed-page.css';
 
 function moodForIndex(i) {
@@ -72,7 +73,7 @@ function FeedCard({ post, index, token }) {
             <MediaImage
               url={post.mediaUrl}
               blurHash={post.blurHash}
-              alt={post.altText || post.caption || 'Image'}
+              alt={imageAlt(post, sensitivity)}
               restricted={!post.remote && isRestrictedVisibility(post.visibility)}
               token={token}
               sizes="(max-width: 640px) 100vw, 600px"

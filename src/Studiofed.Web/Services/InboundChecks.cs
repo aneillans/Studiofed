@@ -138,6 +138,18 @@ internal static class InboundChecks
             ? parsed.ToUniversalTime()
             : now;
 
+    /// <summary>When an object says it was last edited (its "updated"), but never later than now; null when it doesn't say.</summary>
+    public static DateTimeOffset? EditTimeOf(JsonElement obj)
+        => DateTimeOffset.TryParse(Text(obj, "updated"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out _)
+            ? TimeOr(obj, "updated", DateTimeOffset.UtcNow)
+            : null;
+
+    /// <summary>
+    /// Whether an edit is older than the one already applied, as when deliveries arrive out of order. As on Mastodon,
+    /// it's ignored then, and applied when either has no time.
+    /// </summary>
+    public static bool IsOutdated(JsonElement obj, DateTimeOffset? applied) => EditTimeOf(obj) < applied;
+
     /// <summary>A property holding an id: the string itself, or an object's "id".</summary>
     public static string? IdOf(JsonElement element, string property)
     {

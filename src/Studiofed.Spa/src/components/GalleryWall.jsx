@@ -10,6 +10,7 @@ import { postPath } from '../api/posts';
 import { AnimatedBadge } from './AnimatedBadge';
 import { usePlayback } from '../hooks/usePlayback';
 import { useSensitive } from '../hooks/useSensitive';
+import { imageAlt, postLabel } from '../utils/postText';
 
 function hasDimensions(post) {
   return post.width > 0 && post.height > 0;
@@ -21,14 +22,16 @@ function aspectRatioOf(post) {
 }
 
 function GalleryTile({ post, index, columnWidth, token, showAuthor, showVisibility }) {
-  const { playing, hover } = usePlayback(post.animated, { hold: useSensitive(post).hideMedia });
+  const sensitivity = useSensitive(post);
+  const { playing, hover } = usePlayback(post.animated, { hold: sensitivity.hideMedia });
+  const text = sensitivity.hideText ? `CW · ${sensitivity.warning}` : post.caption;
   // Hidden media has no image to take its height from, so it keeps the square Masonry placed it as.
   const sized = hasDimensions(post) || post.mediaHidden;
   return (
     <Link
       to={postPath(post)}
       className="gallery-tile"
-      aria-label={post.caption || `Image ${index + 1}`}
+      aria-label={postLabel(post, sensitivity)}
       {...hover}
     >
       <div
@@ -36,11 +39,11 @@ function GalleryTile({ post, index, columnWidth, token, showAuthor, showVisibili
         style={sized ? { aspectRatio: aspectRatioOf(post) } : undefined}
       >
         {post.mediaHidden ? <HiddenMedia post={post} /> : (
-        <SensitiveCover post={post} interactive={false}>
+        <SensitiveCover post={post} state={sensitivity} interactive={false}>
           <MediaImage
             url={post.mediaUrl}
             blurHash={post.blurHash}
-            alt={post.altText || post.caption || 'Image'}
+            alt={imageAlt(post, sensitivity)}
             restricted={!post.remote && isRestrictedVisibility(post.visibility)}
             token={token}
             loading="lazy"
@@ -63,7 +66,7 @@ function GalleryTile({ post, index, columnWidth, token, showAuthor, showVisibili
         )}
         {showAuthor && (
           <div className="photo__meta">
-            {post.caption && <strong>{post.caption.slice(0, 40)}{post.caption.length > 40 ? '…' : ''}</strong>}
+            {text && <strong>{text.slice(0, 40)}{text.length > 40 ? '…' : ''}</strong>}
             <span className="muted">@{post.username}</span>
           </div>
         )}

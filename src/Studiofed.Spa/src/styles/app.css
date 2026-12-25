@@ -2,8 +2,8 @@
    STUDIOFED — shared design system
    A refined dark "gallery wall" for photographers & artists.
 
-   FONTS: 'Instrument Serif' is loaded via <link> in index.html
-   (Google Fonts). Do NOT @import it here — keep the network request in HTML.
+   FONTS: 'Instrument Serif' is bundled with the app (@fontsource/instrument-serif, imported in main.jsx).
+   Don't load fonts from another server: that gives it every visitor's address.
    ========================================================================== */
 
 /* --------------------------------------------------------------------------

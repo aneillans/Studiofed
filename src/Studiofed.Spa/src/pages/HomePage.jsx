@@ -9,6 +9,7 @@ import { SiteCredits } from '../components/SiteCredits';
 import { postPath } from '../api/posts';
 import { usePlayback } from '../hooks/usePlayback';
 import { useSensitive } from '../hooks/useSensitive';
+import { imageAlt, postLabel } from '../utils/postText';
 import '../styles/home-page.css';
 
 // Enough to fill both rows on a wide screen; the strip hides what doesn't fit.
@@ -18,21 +19,22 @@ const WALL_COUNT = 60;
 
 // The newest public posts as a two-row strip, each at its own proportions.
 function RecentTile({ post }) {
-  const { playing, hover } = usePlayback(post.animated, { hold: useSensitive(post).hideMedia });
+  const sensitivity = useSensitive(post);
+  const { playing, hover } = usePlayback(post.animated, { hold: sensitivity.hideMedia });
   const ratio = post.width > 0 && post.height > 0 ? post.width / post.height : 1.5;
   return (
     <Link
       to={postPath(post)}
       className="recent-tile"
       style={{ flex: `${ratio} 1 calc(var(--recent-row) * ${ratio.toFixed(3)})` }}
-      aria-label={post.caption || `A photo by @${post.username}`}
+      aria-label={postLabel(post, sensitivity)}
       {...hover}
     >
-      <SensitiveCover post={post} interactive={false}>
+      <SensitiveCover post={post} state={sensitivity} interactive={false}>
         <MediaImage
           url={post.mediaUrl}
           blurHash={post.blurHash}
-          alt={post.altText || post.caption || 'Photo'}
+          alt={imageAlt(post, sensitivity)}
           restricted={isRestrictedVisibility(post.visibility)}
           loading="lazy"
           sizes="(max-width: 860px) 50vw, 25vw"
