@@ -124,6 +124,8 @@ builder.Services.AddScoped<MastodonInstance>();
 builder.Services.AddScoped<MastodonEntities>();
 builder.Services.AddScoped<MastodonLookup>();
 builder.Services.AddScoped<MediaUploads>();
+builder.Services.AddScoped<SubmissionKeys>();
+builder.Services.AddHostedService<SubmissionKeyCleanupService>();
 builder.Services.AddScoped<InstanceStatistics>();
 builder.Services.AddHostedService<AccountCleanupService>();
 builder.Services.AddScoped<DomainBlocks>();
@@ -216,7 +218,7 @@ builder.Services.AddHealthChecks()
 builder.Services.AddCors(options =>
 {
     options.AddDefaultPolicy(policy =>
-        policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod());
+        policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod().WithExposedHeaders(SubmissionKeys.ReplayedHeader));
 });
 
 var app = builder.Build();

@@ -82,6 +82,7 @@ public sealed class ImagePostingService : IImagePostingService
         IReadOnlyList<string>? tags = null,
         PostSensitivity? sensitivity = null,
         PhotoLicense? license = null,
+        Action<Guid>? saving = null,
         CancellationToken cancellationToken = default)
     {
         if (media.Count == 0)
@@ -110,6 +111,7 @@ public sealed class ImagePostingService : IImagePostingService
             post.Mentions = await _mentions.ResolveAsync(request, post, [], cancellationToken);
         }
 
+        var saveStarted = false;
         try
         {
             for (var position = 0; position < media.Count; position++)
@@ -117,8 +119,10 @@ public sealed class ImagePostingService : IImagePostingService
                 post.Media.Add(await StoreAsync(post.Id, position, media[position], cancellationToken));
             }
 
+            saveStarted = true;
             await _imageRepository.AddAsync(post, async () =>
             {
+                saving?.Invoke(post.Id);
                 var audience = AudienceFor(visibility);
                 if (audience != Audience.None)
                 {
@@ -131,8 +135,13 @@ public sealed class ImagePostingService : IImagePostingService
         }
         catch
         {
-            // Nothing points at images stored before the failure, so don't leave them behind.
-            await DeleteObjectsAsync(post, cancellationToken: CancellationToken.None);
+            // Nothing points at images stored before the failure, so don't leave them behind. A save can go through
+            // with only its answer lost, though, and that post needs them: a repeat of the request answers with it.
+            if (!saveStarted || !await MayBeSavedAsync(post.Id))
+            {
+                await DeleteObjectsAsync(post, cancellationToken: CancellationToken.None);
+            }
+
             throw;
         }
 
@@ -143,6 +152,20 @@ public sealed class ImagePostingService : IImagePostingService
         }
 
         return post;
+    }
+
+    // True too when it can't be told: a file left behind only costs storage.
+    private async Task<bool> MayBeSavedAsync(Guid postId)
+    {
+        try
+        {
+            return await _imageRepository.FindAsync(postId, CancellationToken.None) is not null;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not tell whether post {PostId} was saved, so its images are kept", postId);
+            return true;
+        }
     }
 
     private async Task<PostMedia> StoreAsync(Guid postId, int position, NewMedia upload, CancellationToken cancellationToken)
@@ -173,6 +196,11 @@ public sealed class ImagePostingService : IImagePostingService
         await using (var pixels = upload.File.OpenReadStream())
         {
             blurHash = _imageProcessor.ComputeBlurHash(pixels);
+        }
+
+        if (blurHash is null && upload.ContentType is not null)
+        {
+            throw new UnreadableImageException(upload.File.FileName);
         }
 
         // Stored as what the bytes are (when the caller checked), with a matching extension, not as the upload claimed.

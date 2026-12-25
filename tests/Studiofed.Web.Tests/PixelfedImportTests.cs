@@ -322,6 +322,18 @@ public sealed class PixelfedImportTests
     }
 
     [Fact]
+    public async Task Import_WarnsOfImagesThatCantBeDecoded_AndKeepsTheirPosts()
+    {
+        var kit = new Kit { Damaged = true };
+
+        var report = await kit.RunAsync(Sample());
+
+        Assert.Empty(report.Errors);
+        Assert.Contains(report.Warnings, x => x.Contains("/p/andy/1002") && x.Contains("four.jpg") && x.Contains("can't be decoded"));
+        Assert.True(await kit.Db.ImagePosts.AnyAsync(x => x.LegacyUri == $"{Base}/p/andy/1002"));
+    }
+
+    [Fact]
     public async Task Import_TakesOverAnEmptyAccount_ButNotOneWithPosts()
     {
         var kit = new Kit();
@@ -1198,12 +1210,13 @@ public sealed class PixelfedImportTests
         public AppDbContext Db { get; } = NewDb();
         public SavingStorage Storage { get; } = new();
         public FakeFiles Files { get; } = new();
+        public bool Damaged { get; init; }
 
         public Task<PixelfedImportReport> RunAsync(
             PixelfedData data, string appUrl = Base, bool dryRun = false, bool allowDomainChange = false, bool postsOnly = false, Dictionary<string, string>? targets = null)
         {
             var options = Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = BaseUrl });
-            var processor = new FakeImageProcessor { Dimensions = (1200, 800) };
+            var processor = new FakeImageProcessor { Dimensions = (1200, 800), Damaged = Damaged };
             var importer = new PixelfedImporter(
                 Db,
                 Storage,

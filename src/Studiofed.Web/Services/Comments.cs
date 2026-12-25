@@ -38,12 +38,13 @@ public interface IComments
 {
     /// <summary>
     /// Comments on a local post. <paramref name="visibility"/> is narrowed to the post's, and left out means the
-    /// post's (see <see cref="CommentAudience.For"/>).
+    /// post's (see <see cref="CommentAudience.For"/>). <paramref name="saving"/>, here and below, is called with the
+    /// comment's id just before the save: what it adds to the database is saved with the comment or not at all.
     /// </summary>
-    Task<CommentView> AddAsync(HttpRequest request, AuthUser author, ImagePost post, string content, string? contentWarning = null, PostVisibility? visibility = null, CancellationToken cancellationToken = default);
+    Task<CommentView> AddAsync(HttpRequest request, AuthUser author, ImagePost post, string content, string? contentWarning = null, PostVisibility? visibility = null, Action<Guid>? saving = null, CancellationToken cancellationToken = default);
 
     /// <summary>Comments on a remote post. <paramref name="post"/> needs its RemoteActor loaded.</summary>
-    Task<CommentView> AddToRemoteAsync(HttpRequest request, AuthUser author, RemotePost post, string content, string? contentWarning = null, PostVisibility? visibility = null, CancellationToken cancellationToken = default);
+    Task<CommentView> AddToRemoteAsync(HttpRequest request, AuthUser author, RemotePost post, string content, string? contentWarning = null, PostVisibility? visibility = null, Action<Guid>? saving = null, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// A local post's comments that <paramref name="viewerId"/> can read (null for someone signed out), oldest first,
@@ -86,15 +87,15 @@ public sealed class Comments(
     /// <summary>A post shows at most this many comments.</summary>
     public const int MaxListed = 1000;
 
-    public async Task<CommentView> AddAsync(HttpRequest request, AuthUser author, ImagePost post, string content, string? contentWarning = null, PostVisibility? visibility = null, CancellationToken cancellationToken = default)
+    public async Task<CommentView> AddAsync(HttpRequest request, AuthUser author, ImagePost post, string content, string? contentWarning = null, PostVisibility? visibility = null, Action<Guid>? saving = null, CancellationToken cancellationToken = default)
     {
-        var comment = await SaveAsync(request, author, content, contentWarning, c => c.PostId = post.Id, ParentOf(request, post), CommentAudience.For(visibility, post.Visibility), cancellationToken);
+        var comment = await SaveAsync(request, author, content, contentWarning, c => c.PostId = post.Id, ParentOf(request, post), CommentAudience.For(visibility, post.Visibility), saving, cancellationToken);
         return await LocalViewAsync(request, comment, author.Id, cancellationToken);
     }
 
-    public async Task<CommentView> AddToRemoteAsync(HttpRequest request, AuthUser author, RemotePost post, string content, string? contentWarning = null, PostVisibility? visibility = null, CancellationToken cancellationToken = default)
+    public async Task<CommentView> AddToRemoteAsync(HttpRequest request, AuthUser author, RemotePost post, string content, string? contentWarning = null, PostVisibility? visibility = null, Action<Guid>? saving = null, CancellationToken cancellationToken = default)
     {
-        var comment = await SaveAsync(request, author, content, contentWarning, c => c.RemotePostId = post.Id, ParentOf(post), CommentAudience.For(visibility, VisibilityOf(post.Visibility)), cancellationToken);
+        var comment = await SaveAsync(request, author, content, contentWarning, c => c.RemotePostId = post.Id, ParentOf(post), CommentAudience.For(visibility, VisibilityOf(post.Visibility)), saving, cancellationToken);
         return await LocalViewAsync(request, comment, author.Id, cancellationToken);
     }
 
@@ -166,7 +167,7 @@ public sealed class Comments(
         }
     }
 
-    private async Task<Comment> SaveAsync(HttpRequest request, AuthUser author, string content, string? contentWarning, Action<Comment> attach, CommentParent parent, PostVisibility visibility, CancellationToken cancellationToken)
+    private async Task<Comment> SaveAsync(HttpRequest request, AuthUser author, string content, string? contentWarning, Action<Comment> attach, CommentParent parent, PostVisibility visibility, Action<Guid>? saving, CancellationToken cancellationToken)
     {
         var comment = new Comment
         {
@@ -185,6 +186,7 @@ public sealed class Comments(
         db.Comments.Add(comment);
         await CustomEmojis.AttachAsync(db, [comment], cancellationToken);
         await QueueAsync(request, author.Username, author.Id, comment, parent, delete: false, cancellationToken);
+        saving?.Invoke(comment.Id);
         await db.SaveChangesAsync(cancellationToken);
         return comment;
     }

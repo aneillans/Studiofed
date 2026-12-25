@@ -254,6 +254,7 @@ public sealed class Accounts(
         }
 
         db.PendingMedia.RemoveRange(unposted);
+        db.SubmissionKeys.RemoveRange(await db.SubmissionKeys.IgnoreQueryFilters().Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken));
         db.Comments.RemoveRange(await db.Comments.IgnoreQueryFilters().Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken));
         db.LikeActivities.RemoveRange(await db.LikeActivities.IgnoreQueryFilters().Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken));
         db.RemotePostLikes.RemoveRange(await db.RemotePostLikes.IgnoreQueryFilters().Where(x => x.LocalUserId == userId).ToListAsync(cancellationToken));

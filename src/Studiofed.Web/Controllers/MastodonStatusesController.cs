@@ -27,6 +27,7 @@ public sealed class MastodonStatusesController(
     IImagePostingService posting,
     IImageRepository images,
     MediaUploads uploads,
+    SubmissionKeys submissionKeys,
     IOptions<PostOptions> postOptions,
     MastodonEntities entities,
     MastodonLookup lookup,
@@ -79,7 +80,8 @@ public sealed class MastodonStatusesController(
     /// Posts photos uploaded with POST /api/v2/media (<c>media_ids</c>), with <c>status</c> as the caption, or replies to
     /// a post or comment (<c>in_reply_to_id</c>) with a comment. <c>spoiler_text</c> is the content warning either way.
     /// Visibility maps back from Mastodon's (private is followers-only, direct is private). A post gets it as given; a
-    /// comment gets it narrowed to its post's, and without it is as visible as the post.
+    /// comment gets it narrowed to its post's, and without it is as visible as the post. Sent again with the same
+    /// Idempotency-Key header, it answers with the status already made (see <see cref="SubmissionKeys"/>).
     /// </summary>
     [HttpPost("/api/v1/statuses")]
     [AppScope(AppScopes.WritePosts, AppScopes.WriteComments)]
@@ -89,6 +91,12 @@ public sealed class MastodonStatusesController(
         if (viewer is null)
         {
             return MastodonErrors.Unauthorized();
+        }
+
+        var (key, keyError) = SubmissionKeys.Read(Request);
+        if (keyError is not null)
+        {
+            return MastodonErrors.Unprocessable($"Validation failed: {keyError}");
         }
 
         var parameters = await MastodonParameters.ReadAsync(Request, cancellationToken);
@@ -118,7 +126,7 @@ public sealed class MastodonStatusesController(
         {
             return !AppScopeFilter.Grants(HttpContext, AppScopes.WritePosts)
                 ? AppScopeFilter.InsufficientScope(HttpContext, AppScopes.WritePosts)
-                : await PostPhotosAsync(viewer, text, warning, mediaIds, values.GetValueOrDefault("visibility"), parameters.Flag("sensitive"), cancellationToken);
+                : await PostPhotosAsync(viewer, key, text, warning, mediaIds, values.GetValueOrDefault("visibility"), parameters.Flag("sensitive"), cancellationToken);
         }
 
         if (!hasReply)
@@ -129,6 +137,11 @@ public sealed class MastodonStatusesController(
         if (!AppScopeFilter.Grants(HttpContext, AppScopes.WriteComments))
         {
             return AppScopeFilter.InsufficientScope(HttpContext, AppScopes.WriteComments);
+        }
+
+        if (await submissionKeys.FindAsync(viewer.Id, key, cancellationToken) is { } made)
+        {
+            return await AlreadyMadeAsync(made, viewer, cancellationToken);
         }
 
         if (!Guid.TryParse(values.GetValueOrDefault("in_reply_to_id"), out var replyTo))
@@ -161,16 +174,39 @@ public sealed class MastodonStatusesController(
             return MastodonErrors.NotFound();
         }
 
-        var added = post is not null
-            ? await comments.AddAsync(Request, viewer, post, text, warning, replyVisibility, cancellationToken)
-            : await comments.AddToRemoteAsync(Request, viewer, remote!, text, warning, replyVisibility, cancellationToken);
-        var comment = await lookup.Comments().FirstAsync(x => x.Id == added.Id, cancellationToken);
+        var (added, earlier) = await submissionKeys.RunAsync(viewer.Id, key, saving => post is not null
+            ? comments.AddAsync(Request, viewer, post, text, warning, replyVisibility, saving, cancellationToken)
+            : comments.AddToRemoteAsync(Request, viewer, remote!, text, warning, replyVisibility, saving, cancellationToken));
+        if (earlier is { } first)
+        {
+            return await AlreadyMadeAsync(first, viewer, cancellationToken);
+        }
+
+        var comment = await lookup.Comments().FirstAsync(x => x.Id == added!.Id, cancellationToken);
         return Ok(await entities.StatusAsync(Request, new StatusSource(Comment: comment), viewer.Id, cancellationToken));
     }
 
-    private async Task<IActionResult> PostPhotosAsync(
-        AuthUser viewer, string caption, string? warning, string[] mediaIds, string? visibility, bool? sensitive, CancellationToken cancellationToken)
+    // The answer to a repeated request: the status the first one made, or 404 if it has been deleted since.
+    private async Task<IActionResult> AlreadyMadeAsync(Guid id, AuthUser viewer, CancellationToken cancellationToken)
     {
+        if (await lookup.FindStatusAsync(id, viewer, remoteAllowed: true, cancellationToken) is not { } source)
+        {
+            return MastodonErrors.NotFound();
+        }
+
+        Response.Headers[SubmissionKeys.ReplayedHeader] = "true";
+        return Ok(await entities.StatusAsync(Request, source, viewer.Id, cancellationToken));
+    }
+
+    private async Task<IActionResult> PostPhotosAsync(
+        AuthUser viewer, string? key, string caption, string? warning, string[] mediaIds, string? visibility, bool? sensitive, CancellationToken cancellationToken)
+    {
+        // Before the photos are looked for: the first request has used them.
+        if (await submissionKeys.FindAsync(viewer.Id, key, cancellationToken) is { } made)
+        {
+            return await AlreadyMadeAsync(made, viewer, cancellationToken);
+        }
+
         if (caption.Length == 0)
         {
             return MastodonErrors.Unprocessable("Validation failed: Studiofed posts need a caption.");
@@ -197,24 +233,60 @@ public sealed class MastodonStatusesController(
         var opened = ids.Contains(Guid.Empty) ? null : await uploads.OpenAsync(viewer.Id, ids, cancellationToken);
         if (opened is null)
         {
-            return MastodonErrors.Unprocessable("Validation failed: Some of the photos weren't found. Upload them again.");
+            // A request with the same key may have used them just now.
+            if (await submissionKeys.FindAsync(viewer.Id, key, cancellationToken) is { } justMade)
+            {
+                return await AlreadyMadeAsync(justMade, viewer, cancellationToken);
+            }
+
+            return PhotosNotFound();
         }
 
-        var created = await posting.CreatePostAsync(
-            Request,
-            viewer.Username,
-            caption,
-            [.. opened.Select(x => x.Image)],
-            parsedVisibility.Value,
-            tags: null,
-            // Left out, sensitive follows the author's "mark sensitive by default" setting, as on Mastodon.
-            new PostSensitivity(sensitive ?? viewer.MarkSensitiveByDefault, warning),
-            license: null,
-            cancellationToken);
-        await uploads.RemoveAsync(opened.Select(x => x.Media), cancellationToken);
-        var post = await images.FindAsync(created.Id, cancellationToken) ?? created;
+        var taken = opened.Select(x => x.Media).ToList();
+        ImagePost? created;
+        Guid? earlier;
+        try
+        {
+            (created, earlier) = await submissionKeys.RunAsync(viewer.Id, key, saving => posting.CreatePostAsync(
+                Request,
+                viewer.Username,
+                caption,
+                [.. opened.Select(x => x.Image)],
+                parsedVisibility.Value,
+                tags: null,
+                // Left out, sensitive follows the author's "mark sensitive by default" setting, as on Mastodon.
+                new PostSensitivity(sensitive ?? viewer.MarkSensitiveByDefault, warning),
+                license: null,
+                // The uploads are taken in the same save, so none is left counting towards how many the app can have waiting.
+                id =>
+                {
+                    saving?.Invoke(id);
+                    MediaUploads.Take(taken);
+                },
+                cancellationToken));
+        }
+        catch (UnreadableImageException ex)
+        {
+            return MastodonErrors.Unprocessable($"Validation failed: {ex.Message}");
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Another post took them first.
+            return PhotosNotFound();
+        }
+
+        if (earlier is { } first)
+        {
+            return await AlreadyMadeAsync(first, viewer, cancellationToken);
+        }
+
+        await uploads.RemoveTakenAsync(taken);
+        var post = await images.FindAsync(created!.Id, cancellationToken) ?? created;
         return Ok(await entities.StatusAsync(Request, new StatusSource(post), viewer.Id, cancellationToken));
     }
+
+    private static ObjectResult PhotosNotFound()
+        => MastodonErrors.Unprocessable("Validation failed: Some of the photos weren't found. Upload them again.");
 
     /// <summary>
     /// Edits the caller's own post: its caption (<c>status</c>), content warning, sensitive flag and alt texts

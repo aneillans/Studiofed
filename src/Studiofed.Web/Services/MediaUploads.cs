@@ -32,7 +32,7 @@ public sealed class MediaUploads(AppDbContext db, IMediaStorage storage, IOption
             return (null, descriptionError);
         }
 
-        if (await db.PendingMedia.CountAsync(x => x.LocalUserId == userId, cancellationToken) >= MaxPending)
+        if (await db.PendingMedia.CountAsync(x => x.LocalUserId == userId && x.PostedUtc == null, cancellationToken) >= MaxPending)
         {
             return (null, $"You have {MaxPending} uploads waiting to be posted. Post or remove some first.");
         }
@@ -59,6 +59,10 @@ public sealed class MediaUploads(AppDbContext db, IMediaStorage storage, IOption
         {
             (media.Width, media.Height) = imageProcessor.ReadDimensions(new MemoryStream(bytes)) is { } size ? (size.Width, size.Height) : ((int?)null, (int?)null);
             media.BlurHash = imageProcessor.ComputeBlurHash(new MemoryStream(bytes));
+            if (media.BlurHash is null)
+            {
+                return (null, UnreadableImageException.MessageFor(media.FileName));
+            }
         }
 
         await storage.SaveObjectAsync(media.ObjectKey, bytes, contentType, cancellationToken);
@@ -71,14 +75,14 @@ public sealed class MediaUploads(AppDbContext db, IMediaStorage storage, IOption
     public Task<PendingMedia?> FindAsync(Guid userId, Guid id, CancellationToken cancellationToken = default)
     {
         var since = DateTimeOffset.UtcNow - Lifetime;
-        return db.PendingMedia.FirstOrDefaultAsync(x => x.Id == id && x.LocalUserId == userId && x.CreatedUtc > since, cancellationToken);
+        return db.PendingMedia.FirstOrDefaultAsync(x => x.Id == id && x.LocalUserId == userId && x.PostedUtc == null && x.CreatedUtc > since, cancellationToken);
     }
 
     /// <summary>Any waiting upload by its id alone, for its owner's app to show it before it's posted.</summary>
     public Task<PendingMedia?> FindAnyAsync(Guid id, CancellationToken cancellationToken = default)
     {
         var since = DateTimeOffset.UtcNow - Lifetime;
-        return db.PendingMedia.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id && x.CreatedUtc > since, cancellationToken);
+        return db.PendingMedia.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id && x.PostedUtc == null && x.CreatedUtc > since, cancellationToken);
     }
 
     /// <summary>Changes an upload's alt text. False when it's too long.</summary>
@@ -101,7 +105,7 @@ public sealed class MediaUploads(AppDbContext db, IMediaStorage storage, IOption
     public async Task<List<(PendingMedia Media, NewMedia Image)>?> OpenAsync(Guid userId, IReadOnlyList<Guid> ids, CancellationToken cancellationToken = default)
     {
         var since = DateTimeOffset.UtcNow - Lifetime;
-        var found = await db.PendingMedia.Where(x => ids.Contains(x.Id) && x.LocalUserId == userId && x.CreatedUtc > since).ToDictionaryAsync(x => x.Id, cancellationToken);
+        var found = await db.PendingMedia.Where(x => ids.Contains(x.Id) && x.LocalUserId == userId && x.PostedUtc == null && x.CreatedUtc > since).ToDictionaryAsync(x => x.Id, cancellationToken);
         if (ids.Distinct().Count() != ids.Count || ids.Any(id => !found.ContainsKey(id)))
         {
             return null;
@@ -126,7 +130,34 @@ public sealed class MediaUploads(AppDbContext db, IMediaStorage storage, IOption
         return opened;
     }
 
-    /// <summary>Removes uploads and their files, once a post has taken them.</summary>
+    /// <summary>
+    /// Marks uploads as taken by a post, for the save that makes it. Saving fails with a
+    /// <see cref="DbUpdateConcurrencyException"/> if another post has taken one. Once that's saved, they go with
+    /// <see cref="RemoveTakenAsync"/>.
+    /// </summary>
+    public static void Take(IEnumerable<PendingMedia> media)
+    {
+        var now = DateTimeOffset.UtcNow;
+        foreach (var item in media)
+        {
+            item.PostedUtc = now;
+        }
+    }
+
+    /// <summary>Removes uploads a post has taken. The post is made, so a failure only leaves them to expire.</summary>
+    public async Task RemoveTakenAsync(IEnumerable<PendingMedia> media)
+    {
+        try
+        {
+            await RemoveAsync(media, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Couldn't remove the uploads a post has taken. They go once they expire.");
+        }
+    }
+
+    /// <summary>Removes uploads and their files.</summary>
     public async Task RemoveAsync(IEnumerable<PendingMedia> media, CancellationToken cancellationToken = default)
     {
         var list = media.ToList();
@@ -138,7 +169,7 @@ public sealed class MediaUploads(AppDbContext db, IMediaStorage storage, IOption
         }
     }
 
-    // Uploads someone left unposted for a day go when they next upload.
+    // Uploads someone left for a day go when they next upload.
     private async Task RemoveExpiredAsync(Guid userId, CancellationToken cancellationToken)
     {
         var before = DateTimeOffset.UtcNow - Lifetime;

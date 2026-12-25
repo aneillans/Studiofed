@@ -65,7 +65,7 @@ public sealed class ApiCommentsController(
             return NotFound();
         }
 
-        var comment = await comments.AddAsync(Request, viewer, post, body.Content!, body.ContentWarning, VisibilityOf(body), cancellationToken);
+        var comment = await comments.AddAsync(Request, viewer, post, body.Content!, body.ContentWarning, VisibilityOf(body), cancellationToken: cancellationToken);
         return StatusCode(StatusCodes.Status201Created, ToResponse(comment, viewer, post.OwnerId));
     }
 
@@ -108,7 +108,7 @@ public sealed class ApiCommentsController(
             return NotFound();
         }
 
-        var comment = await comments.AddToRemoteAsync(Request, viewer, post, body.Content!, body.ContentWarning, VisibilityOf(body), cancellationToken);
+        var comment = await comments.AddToRemoteAsync(Request, viewer, post, body.Content!, body.ContentWarning, VisibilityOf(body), cancellationToken: cancellationToken);
         return StatusCode(StatusCodes.Status201Created, ToResponse(comment, viewer, postOwnerId: null));
     }
 

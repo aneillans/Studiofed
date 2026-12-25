@@ -489,6 +489,7 @@ public sealed partial class PixelfedImporter(
     {
         var stored = new List<string>();
         var added = new List<object>();
+        var damaged = new List<string?>();
         try
         {
             for (var position = 0; position < images.Count; position++)
@@ -499,6 +500,12 @@ public sealed partial class PixelfedImporter(
                 var (key, contentType) = await SaveFileAsync(bytes, source.MediaPath, source.Mime, cancellationToken);
                 stored.Add(key);
                 var size = processor.ReadDimensions(new MemoryStream(bytes, writable: false));
+                var blurHash = processor.ComputeBlurHash(new MemoryStream(bytes, writable: false));
+                if (blurHash is null)
+                {
+                    damaged.Add(source.MediaPath);
+                }
+
                 post.Media.Add(new PostMedia
                 {
                     PostId = post.Id,
@@ -508,7 +515,7 @@ public sealed partial class PixelfedImporter(
                     Width = size?.Width ?? source.Width,
                     Height = size?.Height ?? source.Height,
                     // Pixelfed's own, which other servers already have; computed when it had none.
-                    BlurHash = Clean(source.Blurhash) ?? processor.ComputeBlurHash(new MemoryStream(bytes, writable: false)),
+                    BlurHash = Clean(source.Blurhash) ?? blurHash,
                     AltText = Clean(source.Caption),
                     Animated = processor.IsAnimated(new MemoryStream(bytes, writable: false)),
                     Exif = metadata.Read(new MemoryStream(bytes, writable: false))
@@ -565,6 +572,11 @@ public sealed partial class PixelfedImporter(
             }
 
             return false;
+        }
+
+        foreach (var path in damaged)
+        {
+            _report.Warnings.Add($"Post {post.LegacyUri ?? post.ImportedFrom}: image {path} can't be decoded, so it won't show while its owner's watermark is on.");
         }
 
         if (_options.CreateRenditions)

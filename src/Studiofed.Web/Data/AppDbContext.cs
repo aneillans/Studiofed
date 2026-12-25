@@ -82,6 +82,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<InstanceSetting> InstanceSettings => Set<InstanceSetting>();
     public DbSet<CustomEmoji> CustomEmojis => Set<CustomEmoji>();
     public DbSet<PendingMedia> PendingMedia => Set<PendingMedia>();
+    public DbSet<SubmissionKey> SubmissionKeys => Set<SubmissionKey>();
     public DbSet<Announcement> Announcements => Set<Announcement>();
     public DbSet<AnnouncementDismissal> AnnouncementDismissals => Set<AnnouncementDismissal>();
 
@@ -157,6 +158,17 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.Property(x => x.FileName).HasMaxLength(255);
             entity.Property(x => x.Description).HasMaxLength(PostLimits.MaxAltTextLength);
             entity.Property(x => x.BlurHash).HasMaxLength(100);
+            // Of two posts taking the same upload at once, only the first is saved.
+            entity.Property(x => x.PostedUtc).IsConcurrencyToken();
+            entity.HasOne(x => x.LocalUser).WithMany().HasForeignKey(x => x.LocalUserId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<SubmissionKey>(entity =>
+        {
+            entity.HasKey(x => new { x.LocalUserId, x.Key });
+            entity.HasQueryFilter(x => x.LocalUser != null);
+            entity.HasIndex(x => x.CreatedUtc);
+            entity.Property(x => x.Key).HasMaxLength(SubmissionKey.MaxLength);
             entity.HasOne(x => x.LocalUser).WithMany().HasForeignKey(x => x.LocalUserId).OnDelete(DeleteBehavior.Cascade);
         });
 

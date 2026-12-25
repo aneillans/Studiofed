@@ -20,6 +20,7 @@ public sealed class ApiImagesController : ControllerBase
     private readonly IAuthService _authService;
     private readonly IFollows _follows;
     private readonly PostOptions _postOptions;
+    private readonly SubmissionKeys _submissionKeys;
     private readonly IImageProcessor? _imageProcessor;
 
     public ApiImagesController(
@@ -31,9 +32,11 @@ public sealed class ApiImagesController : ControllerBase
         IFollows follows,
         IOptions<PostOptions> postOptions,
         ILocalBoosts boosts,
+        SubmissionKeys submissionKeys,
         IImageProcessor? imageProcessor = null)
     {
         _imageProcessor = imageProcessor;
+        _submissionKeys = submissionKeys;
         _boosts = boosts;
         _follows = follows;
         _postOptions = postOptions.Value;
@@ -99,7 +102,8 @@ public sealed class ApiImagesController : ControllerBase
     /// Creates a post from one or more images. Send them as repeated <c>files</c> parts in display order (the first
     /// is the cover), with an <c>altTexts</c> part for each, in the same order. A single <c>file</c> with
     /// <c>altText</c> also works. Width, height and blurHash only apply to a single image.
-    /// Answers 201 with the post, as GET /api/images/{id} gives it.
+    /// Answers 201 with the post, as GET /api/images/{id} gives it. Sent again with the same Idempotency-Key header, it
+    /// answers with the post already made, or 410 if that has been deleted (see <see cref="SubmissionKeys"/>).
     /// </summary>
     [HttpPost]
     [RequestSizeLimit(PostOptions.MaxRequestBytes)]
@@ -124,6 +128,17 @@ public sealed class ApiImagesController : ControllerBase
         if (authUser is null)
         {
             return Unauthorized(new { error = "Authentication required." });
+        }
+
+        var (key, keyError) = SubmissionKeys.Read(Request);
+        if (keyError is not null)
+        {
+            return ValidationProblem(keyError);
+        }
+
+        if (await _submissionKeys.FindAsync(authUser.Id, key, cancellationToken) is { } made)
+        {
+            return await AlreadyMadeAsync(made, authUser, cancellationToken);
         }
 
         var uploads = new List<IFormFile>();
@@ -207,20 +222,48 @@ public sealed class ApiImagesController : ControllerBase
                 contentTypes[i]))
             .ToList();
 
-        var post = await _imagePostingService.CreatePostAsync(
-            Request,
-            authUser.Username,
-            caption.Trim(),
-            media,
-            parsedVisibility,
-            tags,
-            // Left out, sensitive follows the author's "mark sensitive by default" setting, as on Mastodon.
-            new PostSensitivity(sensitive ?? authUser.MarkSensitiveByDefault, contentWarning),
-            // Left out, the licence is the author's default.
-            parsedLicense,
-            cancellationToken);
+        ImagePost? post;
+        Guid? earlier;
+        try
+        {
+            (post, earlier) = await _submissionKeys.RunAsync(authUser.Id, key, saving => _imagePostingService.CreatePostAsync(
+                Request,
+                authUser.Username,
+                caption.Trim(),
+                media,
+                parsedVisibility,
+                tags,
+                // Left out, sensitive follows the author's "mark sensitive by default" setting, as on Mastodon.
+                new PostSensitivity(sensitive ?? authUser.MarkSensitiveByDefault, contentWarning),
+                // Left out, the licence is the author's default.
+                parsedLicense,
+                saving,
+                cancellationToken));
+        }
+        catch (UnreadableImageException ex)
+        {
+            return ValidationProblem(ex.Message);
+        }
+
+        if (earlier is { } first)
+        {
+            return await AlreadyMadeAsync(first, authUser, cancellationToken);
+        }
+
         // The post as GET answers it, so a client needs no second request (nor the read scope) to show what it made.
-        return CreatedAtAction(nameof(GetById), new { id = post.Id }, await ToResponseAsync(post, authUser, cancellationToken));
+        return CreatedAtAction(nameof(GetById), new { id = post!.Id }, await ToResponseAsync(post, authUser, cancellationToken));
+    }
+
+    // The answer to a repeated upload: the post the first one made, as it was answered then.
+    private async Task<IActionResult> AlreadyMadeAsync(Guid id, AuthUser author, CancellationToken cancellationToken)
+    {
+        if (await _imageRepository.FindAsync(id, cancellationToken) is not { } post)
+        {
+            return StatusCode(StatusCodes.Status410Gone, new { error = "This was already published, and has since been deleted." });
+        }
+
+        Response.Headers[SubmissionKeys.ReplayedHeader] = "true";
+        return CreatedAtAction(nameof(GetById), new { id = post.Id }, await ToResponseAsync(post, author, cancellationToken));
     }
 
     /// <summary>

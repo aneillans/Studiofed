@@ -191,7 +191,7 @@ internal static class InteractionKit
 
     public sealed class NoPosting : IImagePostingService
     {
-        public Task<ImagePost> CreatePostAsync(HttpRequest request, string username, string caption, IReadOnlyList<NewMedia> media, PostVisibility visibility = PostVisibility.Public, IReadOnlyList<string>? tags = null, PostSensitivity? sensitivity = null, PhotoLicense? license = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<ImagePost> CreatePostAsync(HttpRequest request, string username, string caption, IReadOnlyList<NewMedia> media, PostVisibility visibility = PostVisibility.Public, IReadOnlyList<string>? tags = null, PostSensitivity? sensitivity = null, PhotoLicense? license = null, Action<Guid>? saving = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<ImagePost> UpdatePostAsync(HttpRequest request, ImagePost post, PostEdits edits, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task DeletePostAsync(HttpRequest request, ImagePost post, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }

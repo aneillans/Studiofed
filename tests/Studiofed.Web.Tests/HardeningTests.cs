@@ -499,7 +499,7 @@ public sealed class HardeningTests
 
     private static ApiImagesController ImagesController(RecordingPosting posting, IImageProcessor processor, long maxFileBytes = 100)
         => new(null!, posting, new FakeLikes(), null!, new FixedViewer(new AuthUser(Guid.NewGuid(), "alice", null, UserRole.User, null)), new NoFollows(),
-            Microsoft.Extensions.Options.Options.Create(new PostOptions { MaxImagesPerPost = 3, MaxFileBytes = maxFileBytes }), new NoBoosts(), processor)
+            Microsoft.Extensions.Options.Options.Create(new PostOptions { MaxImagesPerPost = 3, MaxFileBytes = maxFileBytes }), new NoBoosts(), new SubmissionKeys(TestInbox.NewDb()), processor)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -542,7 +542,7 @@ public sealed class HardeningTests
         public int Calls { get; private set; }
         public IReadOnlyList<NewMedia> Media { get; private set; } = [];
 
-        public Task<ImagePost> CreatePostAsync(HttpRequest request, string username, string caption, IReadOnlyList<NewMedia> media, PostVisibility visibility = PostVisibility.Public, IReadOnlyList<string>? tags = null, PostSensitivity? sensitivity = null, PhotoLicense? license = null, CancellationToken cancellationToken = default)
+        public Task<ImagePost> CreatePostAsync(HttpRequest request, string username, string caption, IReadOnlyList<NewMedia> media, PostVisibility visibility = PostVisibility.Public, IReadOnlyList<string>? tags = null, PostSensitivity? sensitivity = null, PhotoLicense? license = null, Action<Guid>? saving = null, CancellationToken cancellationToken = default)
         {
             Calls++;
             Media = media;

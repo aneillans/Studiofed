@@ -1,4 +1,5 @@
 using NetVips;
+using Studiofed.Web.Models;
 using Studiofed.Web.Services;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -59,6 +60,17 @@ public sealed class VipsImageProcessorTests
 
         using var image = Image.NewFromBuffer(rendition!);
         Assert.Equal((600, 400), (image.Width, image.Height));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CreateRendition_OfAVeryTallImage_FitsWebPsHeight(bool watermarked)
+    {
+        var rendition = _processor.CreateRendition(Jpeg(400, 20000), 2400, watermarked ? new Watermark("CC BY 4.0") : null);
+
+        using var image = Image.NewFromBuffer(rendition!);
+        Assert.Equal((328, MediaRenditionService.MaxHeight), (image.Width, image.Height));
     }
 
     [Fact]

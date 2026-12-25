@@ -8,6 +8,7 @@ import { EmojiButton } from '../components/EmojiButton';
 import { AccountLoading } from '../components/SessionNotice';
 import { LicensePicker, SensitivityFields, TagInput, VisibilityPicker } from '../components/PostFields';
 import { DEFAULT_LICENSE } from '../config/licenses';
+import { newSubmissionKey } from '../utils/submissionKey';
 
 function formatUploadLimit(bytes) {
   return `${(bytes / 1_000_000).toFixed(0)} MB`;
@@ -64,6 +65,11 @@ function UploadForm() {
   const [error, setError] = useState('');
   // The new post's page, once published. The form stays closed from then until that page opens.
   const [published, setPublished] = useState('');
+  // Sent with every try at publishing this draft: one whose answer was lost may have made the post. `drafts` holds what
+  // each try that may have made it sent, to tell whether that post is the one now in the form.
+  const submission = useRef(null);
+  // The page of a post an earlier try made, when the form has changed since.
+  const [earlierPost, setEarlierPost] = useState('');
   const fileInputRef = useRef(null);
   const itemsRef = useRef(items);
   const openRef = useRef(true);
@@ -146,7 +152,16 @@ function UploadForm() {
     if (items.length === 0) { setError('Please select at least one image.'); return; }
 
     setError('');
+    setEarlierPost('');
     setSubmitting(true);
+
+    submission.current ??= { key: newSubmissionKey(), drafts: new Set() };
+    const { key: submissionKey, drafts } = submission.current;
+    const draft = JSON.stringify([
+      caption.trim(), visibility, sensitive, contentWarning.trim(), license, tags, items.map(item => [item.key, item.altText.trim()]),
+    ]);
+    const firstTry = !drafts.has(draft);
+    drafts.add(draft);
 
     const base = getAuthBase();
     const formData = new FormData();
@@ -164,7 +179,7 @@ function UploadForm() {
     try {
       const res = await fetch(`${base}/images`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': submissionKey },
         body: formData,
       });
 
@@ -174,8 +189,16 @@ function UploadForm() {
         : await res.text();
 
       if (!res.ok) {
+        // Refused, so this try made nothing.
+        if (firstTry && res.status < 500) drafts.delete(draft);
+
         if (res.status === 413) {
           throw new Error('These images are too large to send together. Try fewer or smaller images.');
+        }
+
+        if (res.status === 410) {
+          submission.current = null;
+          throw new Error('An earlier try published this, and it has since been deleted. Publish again to post it anew.');
         }
 
         if (payload && typeof payload === 'object') {
@@ -186,6 +209,14 @@ function UploadForm() {
       }
 
       const postPage = `/photo/${payload.id}`;
+      // An earlier try made the post, and may have sent something else. The form keeps what's in it now.
+      if (res.headers.get('Idempotency-Replayed') === 'true' && drafts.size > 1) {
+        submission.current = null;
+        if (openRef.current) setEarlierPost(postPage);
+        else showToast({ text: 'An earlier try had already published your post, without your latest changes', to: postPage });
+        return;
+      }
+
       const text = 'Published to your gallery';
       if (openRef.current) {
         setPublished(postPage);
@@ -230,6 +261,12 @@ function UploadForm() {
 
       <div className="upload-wrap">
         {error && <div className="auth-error" style={{ marginBottom: '16px' }}>{error}</div>}
+        {earlierPost && (
+          <div className="auth-error" role="alert">
+            An earlier try had already published this post, so your latest changes may not be in it.{' '}
+            <Link to={earlierPost} target="_blank">View that post</Link>, or publish again to post this version as well.
+          </div>
+        )}
 
         <div className="upload-grid">
           {/* Left: media */}

@@ -27,6 +27,9 @@ public sealed class MediaController(
     // Browsers keep it for a year; the nginx cache (s-maxage) rechecks after a minute, so a removed picture goes.
     private const string VersionedAvatarCacheControl = "public, max-age=31536000, s-maxage=60, immutable";
 
+    // How long a client should wait before asking again for an image whose watermarked copy couldn't be made.
+    private const string RetryAfterSeconds = "30";
+
     // Only raster formats are served inline. Anything else (including SVG and HTML) is forced to download
     // so uploaded content can never execute in the application origin.
     private static readonly IReadOnlySet<string> InlineContentTypes = ImageFormats.Web;
@@ -36,8 +39,8 @@ public sealed class MediaController(
     /// up instead of the original, falling back to the original when the upload isn't a decodable image; for an
     /// animated image that rendition is its first frame, unless <paramref name="animated"/> asks for the moving one.
     /// A post whose owner watermarks their images is always served watermarked: without <paramref name="w"/> that's
-    /// the largest rendition (the largest moving one for an animation), never the clean original. Any <c>v</c> query
-    /// (the watermark's tag) is only for caches.
+    /// the largest rendition (the largest moving one for an animation), never the clean original: if none can be made,
+    /// the answer is 503. Any <c>v</c> query (the watermark's tag) is only for caches.
     /// </summary>
     [HttpGet("/api/media/{postId:guid}")]
     public Task<IActionResult> Get(Guid postId, [FromQuery] int? w, [FromQuery] bool animated, CancellationToken cancellationToken)
@@ -95,9 +98,29 @@ public sealed class MediaController(
             {
                 return Stream(rendition, media.ObjectKey, null, cacheControl);
             }
+
+            if (watermark is not null)
+            {
+                return await WithoutWatermarkedCopyAsync(media.ObjectKey, cancellationToken);
+            }
         }
 
         return await StreamAsync(media.ObjectKey, media.ContentType, cacheControl, cancellationToken);
+    }
+
+    // The owner asked for a watermark, so the original isn't served in its place. Never cached, so the image shows as
+    // soon as a copy can be made.
+    private async Task<IActionResult> WithoutWatermarkedCopyAsync(string objectKey, CancellationToken cancellationToken)
+    {
+        using var original = await mediaStorage.OpenReadAsync(objectKey, cancellationToken);
+        if (original is null)
+        {
+            return NotFound();
+        }
+
+        Response.Headers[HeaderNames.CacheControl] = "no-store";
+        Response.Headers[HeaderNames.RetryAfter] = RetryAfterSeconds;
+        return StatusCode(StatusCodes.Status503ServiceUnavailable);
     }
 
     [HttpGet("/api/users/{username}/avatar")]

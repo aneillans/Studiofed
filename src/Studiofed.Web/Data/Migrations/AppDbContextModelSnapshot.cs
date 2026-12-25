@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261224213038_ReportedItems";
+    public override string LastMigrationId => "20261225082210_SubmissionKeys";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1333,6 +1333,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(500)
                     .HasColumnType("character varying(500)");
 
+                b.Property<DateTimeOffset?>("PostedUtc")
+                    .IsConcurrencyToken()
+                    .HasColumnType("timestamp with time zone");
+
                 b.Property<int?>("Width")
                     .HasColumnType("integer");
 
@@ -1976,6 +1980,28 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("SignUpMessages");
             });
 
+        modelBuilder.Entity("Studiofed.Web.Models.SubmissionKey", b =>
+            {
+                b.Property<Guid>("LocalUserId")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("Key")
+                    .HasMaxLength(255)
+                    .HasColumnType("character varying(255)");
+
+                b.Property<DateTimeOffset>("CreatedUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid>("ItemId")
+                    .HasColumnType("uuid");
+
+                b.HasKey("LocalUserId", "Key");
+
+                b.HasIndex("CreatedUtc");
+
+                b.ToTable("SubmissionKeys");
+            });
+
         modelBuilder.Entity("Studiofed.Web.Models.UndoActivity", b =>
             {
                 b.Property<Guid>("Id")
@@ -2453,6 +2479,17 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasForeignKey("SignUpId")
                     .OnDelete(DeleteBehavior.Cascade)
                     .IsRequired();
+            });
+
+        modelBuilder.Entity("Studiofed.Web.Models.SubmissionKey", b =>
+            {
+                b.HasOne("Studiofed.Web.Models.LocalUser", "LocalUser")
+                    .WithMany()
+                    .HasForeignKey("LocalUserId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("LocalUser");
             });
 
         modelBuilder.Entity("Studiofed.Web.Models.UndoActivity", b =>

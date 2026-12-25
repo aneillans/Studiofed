@@ -465,7 +465,7 @@ public sealed class AppAuthorizationsTests
             token is null ? new InteractionKit.Viewers(h.User) : h.Auth,
             InteractionKit.FollowsFor(h.Db),
             Microsoft.Extensions.Options.Options.Create(new PostOptions()),
-            TestBoosts.For(h.Db))
+            TestBoosts.For(h.Db), new SubmissionKeys(h.Db))
         {
             ControllerContext = InteractionKit.Context()
         };
