@@ -712,7 +712,7 @@ public sealed class MastodonApiTests
             ControllerContext = Context(query, null)
         };
 
-    private static MastodonStatusesController Statuses(AppDbContext db, LocalUser? viewer, object? json = null, Media? media = null)
+    internal static MastodonStatusesController Statuses(AppDbContext db, LocalUser? viewer, object? json = null, Media? media = null)
     {
         media ??= new Media(db);
         return new(
@@ -724,6 +724,7 @@ public sealed class MastodonApiTests
             media.Posting,
             new PostgresImageRepository(db),
             media.Uploads,
+            new SubmissionKeys(db),
             Microsoft.Extensions.Options.Options.Create(new PostOptions()),
             Entities(db),
             Lookup(db),
@@ -735,10 +736,12 @@ public sealed class MastodonApiTests
     }
 
     /// <summary>Storage, an image processor, uploads and posting over <paramref name="db"/>.</summary>
-    private sealed class Media
+    internal sealed class Media
     {
-        public Media(AppDbContext db)
+        public Media(AppDbContext db, WatermarkTests.MemoryStorage? storage = null, bool damaged = false)
         {
+            Processor = new() { Dimensions = (640, 480), ContentType = "image/jpeg", Damaged = damaged };
+            Storage = storage ?? new WatermarkTests.MemoryStorage();
             Uploads = new MediaUploads(db, Storage, Microsoft.Extensions.Options.Options.Create(new PostOptions()), NullLogger<MediaUploads>.Instance, Processor);
             Posting = new ImagePostingService(
                 Storage,
@@ -756,8 +759,8 @@ public sealed class MastodonApiTests
                 new NoMentions());
         }
 
-        public WatermarkTests.MemoryStorage Storage { get; } = new();
-        public FakeImageProcessor Processor { get; } = new() { Dimensions = (640, 480), ContentType = "image/jpeg" };
+        public WatermarkTests.MemoryStorage Storage { get; }
+        public FakeImageProcessor Processor { get; }
         public MediaUploads Uploads { get; }
         public ImagePostingService Posting { get; }
 
@@ -765,7 +768,7 @@ public sealed class MastodonApiTests
             => new(new Viewers(viewer), Uploads, Storage, new PublicUrls(InteractionKit.Options())) { ControllerContext = Context(string.Empty, json) };
     }
 
-    private static IFormFile Photo()
+    internal static IFormFile Photo()
     {
         var bytes = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3 };
         return new FormFile(new MemoryStream(bytes), 0, bytes.Length, "file", "photo.jpg") { Headers = new HeaderDictionary(), ContentType = "image/jpeg" };

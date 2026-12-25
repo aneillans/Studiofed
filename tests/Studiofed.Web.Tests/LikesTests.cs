@@ -579,7 +579,7 @@ public sealed class LikesTests
         new Viewers(viewer),
         FollowsFor(db),
         Microsoft.Extensions.Options.Options.Create(new PostOptions()),
-        TestBoosts.For(db))
+        TestBoosts.For(db), new SubmissionKeys(db))
     {
         ControllerContext = Context()
     };

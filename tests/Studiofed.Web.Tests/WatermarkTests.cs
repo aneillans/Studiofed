@@ -326,6 +326,21 @@ public sealed class WatermarkTests
         Assert.Equal((960, 540), (attachment.GetProperty("width").GetInt32(), attachment.GetProperty("height").GetInt32()));
     }
 
+    [Theory]
+    [InlineData(4800, 3000, 2400, 1500)]
+    [InlineData(400, 20000, 328, 16383)]
+    [InlineData(600, 400, 600, 400)]
+    public void Note_GivesAWatermarkedImagesServedSize(int width, int height, int servedWidth, int servedHeight)
+    {
+        var post = Post(new LocalUser { Username = "andy" }, PhotoLicense.CcBy);
+        (post.Media[0].Width, post.Media[0].Height) = (width, height);
+
+        var note = JsonSerializer.SerializeToElement(new ActivityPubService(InteractionKit.Options()).BuildImageObject(Request(), post, 0, 0, 0));
+
+        var attachment = note.GetProperty("attachment")[0];
+        Assert.Equal((servedWidth, servedHeight), (attachment.GetProperty("width").GetInt32(), attachment.GetProperty("height").GetInt32()));
+    }
+
     [Fact]
     public async Task Media_WithoutAWatermark_ServesTheOriginal()
     {
@@ -389,7 +404,7 @@ public sealed class WatermarkTests
         var owner = Save(db, new LocalUser { Username = "alice", DefaultLicense = PhotoLicense.CcByNc });
         var (posting, _, _) = Posting(db);
         var controller = new ApiImagesController(new PostgresImageRepository(db), posting, TestLikes.For(db), new PostgresAnnounceActivityRepository(db),
-            new InteractionKit.Viewers(owner), new NoFollows(), Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.PostOptions()), TestBoosts.For(db))
+            new InteractionKit.Viewers(owner), new NoFollows(), Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.PostOptions()), TestBoosts.For(db), new SubmissionKeys(db))
         {
             ControllerContext = InteractionKit.Context()
         };
@@ -600,9 +615,20 @@ public sealed class WatermarkTests
             return Task.CompletedTask;
         }
 
-        public Task<MediaObject?> OpenReadAsync(string objectKey, CancellationToken cancellationToken = default)
-            => Task.FromResult(Objects.TryGetValue(objectKey, out var stored)
+        /// <summary>Runs once, before the next read.</summary>
+        public Func<Task>? BeforeRead { get; set; }
+
+        public async Task<MediaObject?> OpenReadAsync(string objectKey, CancellationToken cancellationToken = default)
+        {
+            if (BeforeRead is { } hook)
+            {
+                BeforeRead = null;
+                await hook();
+            }
+
+            return Objects.TryGetValue(objectKey, out var stored)
                 ? new MediaObject(new MemoryStream(stored.Content), stored.ContentType, stored.Content.Length, null, null)
-                : null);
+                : null;
+        }
     }
 }

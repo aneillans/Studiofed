@@ -19,6 +19,9 @@ public sealed class MediaRenditionService(IMediaStorage storage, IImageProcessor
     /// </summary>
     public static readonly IReadOnlyList<int> AnimatedWidths = [480, 960];
 
+    /// <summary>The tallest a WebP can be. A rendition that would be taller is made narrower than its width instead.</summary>
+    public const int MaxHeight = 16383;
+
     // Decoding large originals is CPU and memory heavy; cap how many run at once across all requests.
     private static readonly SemaphoreSlim Gate = new(Math.Max(2, Environment.ProcessorCount / 2));
 

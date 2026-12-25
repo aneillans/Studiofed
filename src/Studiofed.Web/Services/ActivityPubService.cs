@@ -451,7 +451,9 @@ public sealed class ActivityPubService : IActivityPubService
             {
                 // A watermarked image is served as its largest rendition, or largest moving one for an animation.
                 var cap = m.Animated ? MediaRenditionService.AnimatedWidths[^1] : largest;
-                var scale = watermark is not null && m.Width > cap ? (double)cap / m.Width.Value : 1;
+                var scale = watermark is not null && m is { Width: > 0, Height: > 0 }
+                    ? Math.Min(1, Math.Min((double)cap / m.Width.Value, (double)MediaRenditionService.MaxHeight / m.Height.Value))
+                    : 1;
                 return new
                 {
                     type = "Document",

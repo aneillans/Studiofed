@@ -261,7 +261,7 @@ public sealed class VipsImageProcessor : IImageProcessor
         try
         {
             using var turn = LargeImages.Enter(image);
-            using var thumbnail = Image.ThumbnailBuffer(image, width, height: Unbounded, size: Enums.Size.Down);
+            using var thumbnail = Image.ThumbnailBuffer(image, width, height: MediaRenditionService.MaxHeight, size: Enums.Size.Down);
             if (watermark is null || string.IsNullOrWhiteSpace(watermark.Text))
             {
                 return thumbnail.WebpsaveBuffer(q: WebpQuality, keep: Enums.ForeignKeep.Icc);

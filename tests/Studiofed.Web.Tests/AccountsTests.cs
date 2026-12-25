@@ -280,6 +280,7 @@ public sealed class AccountsTests
         h.Db.FollowRequests.Add(new FollowRequest { LocalUserId = bob.Id, FollowerUserId = alice.Id, RemoteActorId = $"{Base}/users/alice", Approved = true });
         h.Db.FollowRequests.Add(new FollowRequest { LocalUserId = alice.Id, RemoteActorId = "https://a.example/users/x", RemoteInbox = "https://a.example/inbox", Approved = true });
         h.Db.Invites.Add(new Invite { Code = "abc", CreatedById = alice.Id });
+        h.Db.SubmissionKeys.Add(new SubmissionKey { LocalUserId = alice.Id, Key = "k1", ItemId = post.Id });
         h.Db.Albums.Add(new Album { OwnerId = alice.Id, Title = "Trips", Items = [new AlbumItem { PostId = post.Id }] });
         h.Db.FederatedActivities.Add(new FederatedActivity { ActivityId = $"{post.Id}:outbox", Username = "alice", Type = "Create", Direction = ActivityDirection.Outbound });
         await h.Db.SaveChangesAsync();
@@ -295,6 +296,7 @@ public sealed class AccountsTests
         Assert.Empty(await h.Db.FollowRequests.IgnoreQueryFilters().ToListAsync());
         Assert.Empty(await h.Db.Invites.IgnoreQueryFilters().ToListAsync());
         Assert.Empty(await h.Db.Albums.IgnoreQueryFilters().ToListAsync());
+        Assert.Empty(await h.Db.SubmissionKeys.IgnoreQueryFilters().ToListAsync());
         var left = await h.Db.FederatedActivities.SingleAsync();
         Assert.Equal("Delete", left.Type);
         var tombstone = await h.Db.LocalUsers.IgnoreQueryFilters().SingleAsync(x => x.Id == alice.Id);

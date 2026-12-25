@@ -140,7 +140,7 @@ public sealed class ImageUploadValidationTests
     private static string Detail(ObjectResult result) => Assert.IsType<ValidationProblemDetails>(result.Value).Detail ?? string.Empty;
 
     private static ApiImagesController Build(RecordingPosting posting, bool signedIn = true)
-        => new(new NoImages(), posting, new FakeLikes(), null!, new BearerAuth(signedIn ? Alice : null), new NoFollows(), Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.PostOptions { MaxImagesPerPost = 3, MaxFileBytes = 100 }), new NoBoosts())
+        => new(new NoImages(), posting, new FakeLikes(), null!, new BearerAuth(signedIn ? Alice : null), new NoFollows(), Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.PostOptions { MaxImagesPerPost = 3, MaxFileBytes = 100 }), new NoBoosts(), new SubmissionKeys(TestInbox.NewDb()))
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -162,7 +162,7 @@ public sealed class ImageUploadValidationTests
         public int? Height => Media.FirstOrDefault()?.Height;
         public string? BlurHash => Media.FirstOrDefault()?.BlurHash;
 
-        public Task<ImagePost> CreatePostAsync(HttpRequest request, string username, string caption, IReadOnlyList<NewMedia> media, PostVisibility visibility = PostVisibility.Public, IReadOnlyList<string>? tags = null, PostSensitivity? sensitivity = null, PhotoLicense? license = null, CancellationToken cancellationToken = default)
+        public Task<ImagePost> CreatePostAsync(HttpRequest request, string username, string caption, IReadOnlyList<NewMedia> media, PostVisibility visibility = PostVisibility.Public, IReadOnlyList<string>? tags = null, PostSensitivity? sensitivity = null, PhotoLicense? license = null, Action<Guid>? saving = null, CancellationToken cancellationToken = default)
         {
             Calls++;
             (Username, Caption, Media) = (username, caption, media);

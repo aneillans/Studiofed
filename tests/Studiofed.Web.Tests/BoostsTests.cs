@@ -290,7 +290,7 @@ public sealed class BoostsTests
         db.AnnounceActivities.Add(new AnnounceActivity { PostId = post.Id, RemoteActorId = Carol, ActivityId = "1" });
         await db.SaveChangesAsync();
         var controller = new ApiImagesController(new PostgresImageRepository(db), null!, TestLikes.For(db), new PostgresAnnounceActivityRepository(db),
-            new Viewers(viewer is null ? null : viewer == "bob" ? bob : alice), new NoFollows(), Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.PostOptions()), TestBoosts.For(db))
+            new Viewers(viewer is null ? null : viewer == "bob" ? bob : alice), new NoFollows(), Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.PostOptions()), TestBoosts.For(db), new SubmissionKeys(db))
         {
             ControllerContext = Context()
         };

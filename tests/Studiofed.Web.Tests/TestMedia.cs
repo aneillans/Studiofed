@@ -55,7 +55,10 @@ internal sealed class FakeImageProcessor : IImageProcessor
     /// <summary>What ComputeBlurHash returns for a decodable image.</summary>
     public string BlurHash { get; init; } = "LKO2?U%2Tw=w]~RBVZRi};RPxuwH";
 
-    public string? ComputeBlurHash(Stream image) => Undecodable ? null : BlurHash;
+    /// <summary>The header reads, but not the image data.</summary>
+    public bool Damaged { get; init; }
+
+    public string? ComputeBlurHash(Stream image) => Undecodable || Damaged ? null : BlurHash;
 
     /// <summary>What DetectContentType answers for a decodable image.</summary>
     public string ContentType { get; init; } = "image/png";

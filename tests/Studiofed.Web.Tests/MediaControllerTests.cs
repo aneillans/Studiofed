@@ -270,6 +270,38 @@ public sealed class MediaControllerTests
         Assert.Empty(storage.Writes);
     }
 
+    [Theory]
+    [InlineData(PostVisibility.Public, null, false, false)]
+    [InlineData(PostVisibility.Public, 480, false, false)]
+    [InlineData(PostVisibility.Public, null, false, true)]
+    [InlineData(PostVisibility.Public, 480, true, true)]
+    [InlineData(PostVisibility.Private, 480, false, false)]
+    public async Task Get_NeverServesTheOriginal_WhenItsWatermarkedCopyCantBeMade(PostVisibility visibility, int? width, bool animated, bool isAnimated)
+    {
+        var post = NewPost(visibility, "image/png");
+        post.Owner = new LocalUser { Id = post.OwnerId, Username = "alice", WatermarkLicense = true };
+        post.Cover!.Animated = isAnimated;
+        var storage = new InMemoryMediaStorage();
+        storage.Objects[post.Cover!.ObjectKey] = (Bytes, "image/png");
+        var owner = new AuthUser(post.OwnerId, "alice", null, UserRole.User, null);
+        var controller = BuildController(post, storage: storage, viewer: owner, processor: new FakeImageProcessor { Undecodable = true });
+
+        var result = await controller.Get(post.Id, width, animated, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, Assert.IsType<StatusCodeResult>(result).StatusCode);
+        Assert.Equal("no-store", controller.Response.Headers.CacheControl.ToString());
+        Assert.Equal("30", controller.Response.Headers.RetryAfter.ToString());
+    }
+
+    [Fact]
+    public async Task Get_ReturnsNotFound_WhenAWatermarkedPostsObjectIsMissing()
+    {
+        var post = NewPost(PostVisibility.Public, "image/png");
+        post.Owner = new LocalUser { Id = post.OwnerId, Username = "alice", WatermarkLicense = true };
+
+        Assert.IsType<NotFoundResult>(await BuildController(post, storage: new FakeMediaStorage { Missing = true }).Get(post.Id, 480, false, CancellationToken.None));
+    }
+
     [Fact]
     public async Task GetAvatar_ReturnsNotFound_WhenUserMissing()
     {

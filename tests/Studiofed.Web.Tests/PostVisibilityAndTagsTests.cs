@@ -839,7 +839,7 @@ public sealed class PostVisibilityAndTagsTests
         public ApiHarness(AuthUser? viewer, ImagePost? post = null)
         {
             Images.Post = post;
-            Controller = new ApiImagesController(Images, Posting, new FakeLikes(), new FakeAnnounces(), new FakeAuth(viewer), new NoFollows(), Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.PostOptions()), new NoBoosts())
+            Controller = new ApiImagesController(Images, Posting, new FakeLikes(), new FakeAnnounces(), new FakeAuth(viewer), new NoFollows(), Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.PostOptions()), new NoBoosts(), new SubmissionKeys(TestInbox.NewDb()))
             {
                 ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
             };
@@ -939,7 +939,7 @@ public sealed class PostVisibilityAndTagsTests
         public IReadOnlyList<string>? LastTags { get; private set; }
         public PostSensitivity? LastSensitivity { get; private set; }
 
-        public Task<ImagePost> CreatePostAsync(HttpRequest request, string username, string caption, IReadOnlyList<NewMedia> media, PostVisibility visibility = PostVisibility.Public, IReadOnlyList<string>? tags = null, PostSensitivity? sensitivity = null, PhotoLicense? license = null, CancellationToken cancellationToken = default)
+        public Task<ImagePost> CreatePostAsync(HttpRequest request, string username, string caption, IReadOnlyList<NewMedia> media, PostVisibility visibility = PostVisibility.Public, IReadOnlyList<string>? tags = null, PostSensitivity? sensitivity = null, PhotoLicense? license = null, Action<Guid>? saving = null, CancellationToken cancellationToken = default)
         {
             LastVisibility = visibility;
             LastTags = tags;
