@@ -159,7 +159,7 @@ public sealed class Comments(
                 await StoreAsync(request, actor, activity, cancellationToken);
                 break;
             case "Update":
-                await EditAsync(actor, activity, cancellationToken);
+                await EditAsync(request, actor, activity, cancellationToken);
                 break;
             case "Delete":
                 await RemoveAsync(actor, activity, cancellationToken);
@@ -301,6 +301,7 @@ public sealed class Comments(
             Content = content,
             ContentWarning = WarningOf(obj),
             CreatedUtc = InboundChecks.TimeOr(obj, "published", now),
+            OriginUpdatedUtc = InboundChecks.EditTimeOf(obj),
             Visibility = visibility,
             AddressedUserIds = addressed,
             Mentions = RemoteMentions.Of(obj, actor, await ActorDomainAsync(actor, cancellationToken), HtmlOf(obj), content)
@@ -327,9 +328,7 @@ public sealed class Comments(
             comment.RemotePostId = post.Id;
         }
 
-        // Nobody here could read it: a narrow reply addressed to no one here, from someone no one here follows.
-        if (!comment.IsOpen() && addressed.Count == 0
-            && !(visibility == PostVisibility.FollowersOnly && await FollowedHereAsync(actor, cancellationToken)))
+        if (!await HasReadersAsync(comment, actor, cancellationToken))
         {
             return;
         }
@@ -381,6 +380,11 @@ public sealed class Comments(
         => await db.RemoteActors.AsNoTracking().Where(x => x.Uri == actor).Select(x => x.Domain).FirstOrDefaultAsync(cancellationToken)
            ?? CustomEmojis.DomainOf(actor);
 
+    // False when nobody here could read it: a narrow reply addressed to no one here, from someone no one here follows.
+    private async Task<bool> HasReadersAsync(Comment comment, string actor, CancellationToken cancellationToken)
+        => comment.IsOpen() || comment.AddressedUserIds.Count > 0
+            || (comment.Visibility == PostVisibility.FollowersOnly && await FollowedHereAsync(actor, cancellationToken));
+
     private Task<bool> FollowedHereAsync(string actor, CancellationToken cancellationToken)
         => db.RemoteFollows.AnyAsync(x => x.State == RemoteFollowState.Accepted && x.RemoteActor!.Uri == actor, cancellationToken);
 
@@ -399,7 +403,7 @@ public sealed class Comments(
             : await db.LocalUsers.AsNoTracking().Where(x => names.Contains(x.Username.ToLower())).Select(x => x.Id).ToListAsync(cancellationToken);
     }
 
-    private async Task EditAsync(string actor, JsonElement activity, CancellationToken cancellationToken)
+    private async Task EditAsync(HttpRequest request, string actor, JsonElement activity, CancellationToken cancellationToken)
     {
         if (!activity.TryGetProperty("object", out var obj) || InboundChecks.Text(obj, "id") is not { } id)
         {
@@ -408,7 +412,7 @@ public sealed class Comments(
 
         var comment = await db.Comments.FirstOrDefaultAsync(x => x.Uri == id && x.RemoteActorId == actor, cancellationToken);
         var content = ContentOf(obj);
-        if (comment is null || content.Length == 0)
+        if (comment is null || content.Length == 0 || InboundChecks.IsOutdated(obj, comment.OriginUpdatedUtc))
         {
             return;
         }
@@ -417,8 +421,35 @@ public sealed class Comments(
         comment.ContentWarning = WarningOf(obj);
         comment.Mentions = RemoteMentions.Of(obj, actor, await ActorDomainAsync(actor, cancellationToken), HtmlOf(obj), content);
         comment.UpdatedUtc = DateTimeOffset.UtcNow;
+        comment.OriginUpdatedUtc = InboundChecks.EditTimeOf(obj) ?? comment.OriginUpdatedUtc;
+        await ReaddressAsync(request, comment, actor, obj, activity, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
         await CustomEmojis.KeepAsync(db, CustomEmojis.DomainOf(actor), CustomEmojis.TagsOf(obj), cancellationToken);
+    }
+
+    // Who can read an edited comment. As with posts (RemotePosts.SaveEditAsync) an edit can narrow it but not widen it.
+    // Narrowed, it's only for the people it names now. Otherwise, as on Mastodon, whoever it newly names can read it
+    // too, and someone it no longer names still can.
+    private async Task ReaddressAsync(HttpRequest request, Comment comment, string actor, JsonElement obj, JsonElement activity, CancellationToken cancellationToken)
+    {
+        if (!new[] { obj, activity }.Any(x => x.TryGetProperty("to", out _) || x.TryGetProperty("cc", out _)))
+        {
+            return;
+        }
+
+        var (visibility, addressed) = await AddressingOfAsync(request, actor, obj, activity, cancellationToken);
+        if (visibility <= comment.Visibility)
+        {
+            comment.AddressedUserIds = [.. comment.AddressedUserIds.Union(addressed)];
+            return;
+        }
+
+        comment.Visibility = visibility;
+        comment.AddressedUserIds = addressed;
+        if (!await HasReadersAsync(comment, actor, cancellationToken))
+        {
+            db.Comments.Remove(comment);
+        }
     }
 
     private async Task RemoveAsync(string actor, JsonElement activity, CancellationToken cancellationToken)

@@ -17,6 +17,16 @@ public sealed class TelemetryTests
 {
     private static readonly Func<string, string?> NoEnvironment = _ => null;
 
+    [Theory]
+    [InlineData("/api/auth/invites/s3cret", "/api/auth/invites/:code")]
+    [InlineData("/api/embed/head/invite/s3cret", "/api/embed/head/invite/:code")]
+    [InlineData("/api/embed/head/Invite/s3cret/", "/api/embed/head/Invite/:code/")]
+    [InlineData("/api/invites/6f1c", "/api/invites/6f1c")]
+    [InlineData("/api/images", "/api/images")]
+    [InlineData("/", "/")]
+    public void RecordedPath_LeavesOutInviteCodes(string path, string recorded)
+        => Assert.Equal(recorded, StudiofedTelemetry.RecordedPath(path));
+
     [Fact]
     public void Resolve_IsOff_WithNothingConfigured()
     {

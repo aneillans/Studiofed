@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
 // Shares a post's address: the system share sheet where there is one (phones), otherwise copies it.
-// Remote posts share their original on the author's server.
+// Remote posts share their original on the author's server. A content warning goes with the link in place of the caption.
 export function ShareButton({ post, className = 'icon-btn', size }) {
   const [copied, setCopied] = useState(false);
   const url = post.remote && post.url ? post.url : `${window.location.origin}/photo/${post.id}`;
@@ -9,7 +9,7 @@ export function ShareButton({ post, className = 'icon-btn', size }) {
   async function share() {
     if (navigator.share) {
       try {
-        await navigator.share({ url, title: post.caption || undefined });
+        await navigator.share({ url, title: post.contentWarning || post.caption || undefined });
         return;
       } catch (err) {
         if (err?.name === 'AbortError') return;

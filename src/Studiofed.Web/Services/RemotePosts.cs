@@ -833,7 +833,7 @@ public sealed class RemotePosts(
             return;
         }
 
-        if (stored.RemoteActor!.Uri != actorUri || IdOf(obj, "attributedTo") != actorUri)
+        if (stored.RemoteActor!.Uri != actorUri || IdOf(obj, "attributedTo") != actorUri || InboundChecks.IsOutdated(obj, stored.OriginUpdatedUtc))
         {
             return;
         }
@@ -862,6 +862,18 @@ public sealed class RemotePosts(
             stored.Tags = edited.Tags;
             stored.Mentions = edited.Mentions;
             stored.UpdatedUtc = updatedUtc;
+            stored.OriginUpdatedUtc = edited.OriginUpdatedUtc ?? stored.OriginUpdatedUtc;
+            // Mastodon never changes it. An author who narrows a post elsewhere means it, so that's followed; nothing
+            // needs an edit to widen one.
+            if (edited.Visibility > stored.Visibility)
+            {
+                stored.Visibility = edited.Visibility;
+            }
+            else if (edited.Visibility < stored.Visibility)
+            {
+                logger.LogDebug("An edit of {Uri} would make it {Edited}; it stays {Stored}", stored.Uri, edited.Visibility, stored.Visibility);
+            }
+
             db.RemotePostMedia.RemoveRange(stored.Media);
             foreach (var media in edited.Media)
             {
@@ -1012,6 +1024,7 @@ public sealed class RemotePosts(
             Mentions = RemoteMentions.Of(obj, author.Uri, author.Domain, content, text),
             Visibility = visibility.Value,
             PublishedUtc = published,
+            OriginUpdatedUtc = InboundChecks.EditTimeOf(obj),
             Media = media,
             EmojiTags = CustomEmojis.TagsOf(obj)
         };

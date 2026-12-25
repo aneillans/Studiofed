@@ -55,6 +55,12 @@ public sealed class Comment : IEmojiText
     public DateTimeOffset CreatedUtc { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? UpdatedUtc { get; set; }
 
+    /// <summary>
+    /// A remote author's own time for the last edit applied (its "updated"), so an older one arriving late is ignored. Null
+    /// when it gave none. <see cref="UpdatedUtc"/> is when the edit arrived.
+    /// </summary>
+    public DateTimeOffset? OriginUpdatedUtc { get; set; }
+
     // Custom emoji in the text: see Services.CustomEmojis.AttachAsync.
     string IEmojiText.EmojiDomain => Services.CustomEmojis.DomainOf(RemoteActorId);
     IEnumerable<string?> IEmojiText.EmojiTexts => [Content, ContentWarning];

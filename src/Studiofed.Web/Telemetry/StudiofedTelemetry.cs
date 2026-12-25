@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Text.RegularExpressions;
 using Npgsql;
 using OpenTelemetry.Exporter;
 using OpenTelemetry.Logs;
@@ -14,7 +15,7 @@ namespace Studiofed.Web.Telemetry;
 /// Studiofed's own spans and metrics (background work that no request covers), and the OpenTelemetry setup:
 /// traces, metrics and logs, each exported over OTLP to wherever <see cref="TelemetryOptions"/> says.
 /// </summary>
-public static class StudiofedTelemetry
+public static partial class StudiofedTelemetry
 {
     public const string Name = "Studiofed";
 
@@ -28,6 +29,16 @@ public static class StudiofedTelemetry
     /// <summary>Paths not worth a trace: probes, and the browser's own telemetry posts.</summary>
     public static bool IsTraced(PathString path)
         => !path.StartsWithSegments("/api/health") && !path.StartsWithSegments("/api/telemetry") && !path.StartsWithSegments("/healthz");
+
+    /// <summary>
+    /// A path as traces record it: without the code in an invite's address (<c>/api/auth/invites/{code}</c>, and
+    /// <c>/invite/{code}</c>, which a page's link preview asks about), as whoever has the code can sign up. The SPA does
+    /// the same (telemetryUrls.js).
+    /// </summary>
+    public static string RecordedPath(string path) => InviteCode().Replace(path, "$1:code");
+
+    [GeneratedRegex("(/invite/|/api/auth/invites/)[^/]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex InviteCode();
 
     /// <summary>Marks a span as failed with the exception, as the OpenTelemetry conventions describe.</summary>
     public static void Fail(this Activity? activity, Exception exception)
@@ -72,6 +83,7 @@ public static class StudiofedTelemetry
                 {
                     o.Filter = context => IsTraced(context.Request.Path);
                     o.RecordException = true;
+                    o.EnrichWithHttpRequest = (activity, request) => activity.SetTag("url.path", RecordedPath(request.PathBase + request.Path));
                 })
                 .AddHttpClientInstrumentation(o => o.RecordException = true)
                 .AddNpgsql()

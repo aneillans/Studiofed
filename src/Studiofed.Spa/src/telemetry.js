@@ -5,6 +5,7 @@
 // This module stays small: the SDK (telemetrySdk.js) is only downloaded when tracing is on.
 
 import { getAuthBase } from './contexts/AuthContext';
+import { recordedUrl } from './utils/telemetryUrls';
 
 const CONFIG_KEY = 'studiofed.telemetry';
 const MAX_PENDING = 20;
@@ -27,15 +28,6 @@ function cacheConfig(config) {
     window.localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
   } catch {
     // Private browsing or storage full: the next load fetches the config again.
-  }
-}
-
-function withoutQuery(url) {
-  try {
-    const parsed = new URL(url, window.location.href);
-    return `${parsed.origin}${parsed.pathname}`;
-  } catch {
-    return undefined;
   }
 }
 
@@ -82,7 +74,7 @@ export const reactErrorHandlers = {
 export function initTelemetry() {
   window.addEventListener('error', event => {
     reportError('error', event.error ?? event.message, {
-      'code.filepath': withoutQuery(event.filename ?? '') ?? '',
+      'code.filepath': recordedUrl(event.filename ?? '') ?? '',
       'code.lineno': event.lineno ?? 0,
       'code.column': event.colno ?? 0
     });
