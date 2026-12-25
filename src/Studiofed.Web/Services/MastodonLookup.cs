@@ -14,22 +14,23 @@ public sealed class MastodonLookup(AppDbContext db, IImageRepository images, IFo
 {
     /// <summary>
     /// The post, remote post or comment with this id, if <paramref name="viewer"/> may read it. Remote posts, and
-    /// comments on them, only when <paramref name="remoteAllowed"/>.
+    /// comments on them, only when <paramref name="remoteAllowed"/>. <paramref name="undoing"/> is for taking back what the viewer did: see
+    /// <see cref="ApiRemotePostsController.VisibleTo"/>.
     /// </summary>
-    public async Task<StatusSource?> FindStatusAsync(Guid id, AuthUser? viewer, bool remoteAllowed, CancellationToken cancellationToken = default)
+    public async Task<StatusSource?> FindStatusAsync(Guid id, AuthUser? viewer, bool remoteAllowed, CancellationToken cancellationToken = default, bool undoing = false)
     {
         if (await images.FindAsync(id, cancellationToken) is { } post)
         {
             return await CanOpenAsync(post, viewer, cancellationToken) ? new StatusSource(post) : null;
         }
 
-        if (remoteAllowed && await ApiRemotePostsController.VisibleTo(db, viewer?.Id, followedOnly: false).FirstOrDefaultAsync(x => x.Id == id, cancellationToken) is { } remote)
+        if (remoteAllowed && await ApiRemotePostsController.VisibleTo(db, viewer?.Id, followedOnly: false, undoing).FirstOrDefaultAsync(x => x.Id == id, cancellationToken) is { } remote)
         {
             return new StatusSource(RemotePost: remote);
         }
 
         var comment = await Comments().FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
-        return comment is not null && await CanReadAsync(comment, viewer, remoteAllowed, cancellationToken) ? new StatusSource(Comment: comment) : null;
+        return comment is not null && await CanReadAsync(comment, viewer, remoteAllowed, undoing, cancellationToken) ? new StatusSource(Comment: comment) : null;
     }
 
     /// <summary>Comments with what a status needs: their post (and its owner and author) and their local author.</summary>
@@ -42,11 +43,11 @@ public sealed class MastodonLookup(AppDbContext db, IImageRepository images, IFo
         => post.Visibility.IsLinkReadable() || post.Visibility.CanOpen(await follows.AudienceAsync(post.OwnerId, viewer?.Id, cancellationToken));
 
     // The post must be one the viewer can open, and the comment one they can read (see CommentAudience).
-    private async Task<bool> CanReadAsync(Comment comment, AuthUser? viewer, bool remoteAllowed, CancellationToken cancellationToken)
+    private async Task<bool> CanReadAsync(Comment comment, AuthUser? viewer, bool remoteAllowed, bool undoing, CancellationToken cancellationToken)
         => (comment.Post is { } post
                ? await CanOpenAsync(post, viewer, cancellationToken)
                : remoteAllowed && comment.RemotePostId is { } remoteId
-                 && await ApiRemotePostsController.VisibleTo(db, viewer?.Id, followedOnly: false).AnyAsync(x => x.Id == remoteId, cancellationToken))
+                 && await ApiRemotePostsController.VisibleTo(db, viewer?.Id, followedOnly: false, undoing).AnyAsync(x => x.Id == remoteId, cancellationToken))
            && (comment.IsOpen() || await db.Comments.Where(x => x.Id == comment.Id).ReadableBy(db, viewer?.Id).AnyAsync(cancellationToken));
 
     /// <summary>

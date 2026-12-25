@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -12,6 +13,37 @@ namespace Studiofed.Web.Tests;
 // one after another, and wait 10 s between batches even with a backlog: a post to 359 inboxes took over two minutes.
 public sealed class FederationDeliveryQueueTests
 {
+    [Theory]
+    [InlineData("Create")]
+    [InlineData("Update")]
+    public async Task ADeliveryTakenDuringAnEdit_GoesOutAsThePostIsNow_IfItsTriedAgain(string type)
+    {
+        var db = TestInbox.NewDb();
+        var taken = DateTimeOffset.UtcNow.AddMinutes(5);
+        db.FederatedActivities.Add(new FederatedActivity
+        {
+            ActivityId = "a",
+            Username = "alice",
+            Type = type,
+            ObjectKey = "post",
+            PayloadJson = "old",
+            Direction = ActivityDirection.Outbound,
+            DestinationInbox = "https://remote.example/inbox",
+            DeliveryStatus = "failed:503",
+            DeliveryAttempts = 3,
+            ClaimedUntilUtc = taken
+        });
+        await db.SaveChangesAsync();
+
+        var refreshed = await new PostgresActivityRepository(db).RefreshWaitingAsync("post", "new Create", "new Update");
+        await db.SaveChangesAsync();
+
+        // The old one may be on its way, so an Update still has to follow.
+        Assert.Empty(refreshed);
+        var row = await db.FederatedActivities.AsNoTracking().SingleAsync();
+        Assert.Equal(($"new {type}", 3, taken, "failed:503"), (row.PayloadJson, row.DeliveryAttempts, row.ClaimedUntilUtc!.Value, row.DeliveryStatus));
+    }
+
     [Fact]
     public async Task DeliverAll_KeepsWithinTheOverallAndPerServerLimits()
     {
@@ -94,11 +126,11 @@ public sealed class FederationDeliveryQueueTests
         var delivery = new FederationDeliveryService(new PostgresActivityRepository(db), null!, null!, null!, null!, null!, null!, null!,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<FederationDeliveryService>.Instance, null!);
 
-        var claimed = await delivery.ClaimPendingAsync(10, 2);
+        var claimed = await delivery.ClaimPendingAsync(15, 2);
 
         Assert.Equal(["Create", "Update", "Delete"], claimed.Select(x => x.Type));
         Assert.All(claimed, x => Assert.True(x.ClaimedUntilUtc > DateTimeOffset.UtcNow.AddMinutes(19)));
-        Assert.Empty(await delivery.ClaimPendingAsync(10, 2));
+        Assert.Empty(await delivery.ClaimPendingAsync(15, 2));
     }
 
     [Theory]

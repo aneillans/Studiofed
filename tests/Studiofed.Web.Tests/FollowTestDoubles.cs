@@ -33,7 +33,7 @@ internal class NoEmail : IEmailNotificationService
     public Task QueueSignUpApprovedAsync(string email, string username, string signInLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task QueueSignUpRejectedAsync(string email, string username, string? message, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task QueueSignUpQuestionAsync(string email, string username, string message, string replyLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
-    public Task<bool> QueuePolicyChangeAsync(string email, string username, string title, DateOnly? effectiveDate, string? changelog, string pageLink, CancellationToken cancellationToken = default) => Task.FromResult(true);
+    public Task QueuePolicyChangeAsync(string email, string username, string title, DateOnly? effectiveDate, string? changelog, string pageLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
     public Task QueuePasswordResetAsync(LocalUser user, string resetToken, DateTimeOffset expiresUtc, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task QueueRemoteModerationReportAsync(string remoteActorId, IReadOnlyList<ReportNotice> reports, CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -75,6 +75,11 @@ internal sealed class StubRemoteActors : IRemoteActors
     public HashSet<string> Gone { get; } = [];
 
     public Task<bool> IsGoneAsync(string uri, CancellationToken cancellationToken = default) => Task.FromResult(Gone.Contains(uri));
+
+    /// <summary>Whose server doesn't answer.</summary>
+    public HashSet<string> Silent { get; } = [];
+
+    public Task<bool?> WhetherGoneAsync(string uri, CancellationToken cancellationToken = default) => Task.FromResult<bool?>(Silent.Contains(uri) ? null : Gone.Contains(uri));
 
     /// <summary>What <see cref="FetchFeedAsync"/> returns, by URL.</summary>
     public Dictionary<string, string> Feeds { get; } = [];

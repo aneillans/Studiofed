@@ -247,6 +247,8 @@ public sealed class PostgresFederationMonitor(AppDbContext dbContext) : IFederat
                 return false;
         }
 
+        // Whoever does this thinks the server is back, so it isn't held to its past.
+        await ServerFailures.ForgetAsync(dbContext, row.DestinationInbox, cancellationToken);
         await dbContext.SaveChangesAsync(cancellationToken);
         return true;
     }

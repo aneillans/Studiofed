@@ -307,6 +307,13 @@ public sealed class ImagePostingService : IImagePostingService
     // they don't, so both go where either could be the case.
     private async Task QueueEditAsync(HttpRequest request, ImagePost post, PostVisibility previousVisibility, List<PostMention> held, CancellationToken cancellationToken)
     {
+        // What hasn't gone out yet goes out as the post is now, so a server that couldn't be reached doesn't get the old
+        // version first, or one addressed to more people. An Update follows a Create all the same: the server may have had
+        // the post already, and ignore the Create.
+        var create = _activityPubService.BuildCreateActivity(request, post);
+        var update = _activityPubService.BuildUpdateActivity(request, post);
+        var refreshed = await _activityRepository.RefreshWaitingAsync(ObjectKey(post), JsonSerializer.Serialize(create), JsonSerializer.Serialize(update), cancellationToken);
+
         var before = AudienceFor(previousVisibility);
         var after = AudienceFor(post.Visibility);
         var known = await KnownInboxesAsync(post, before | after, cancellationToken);
@@ -349,11 +356,10 @@ public sealed class ImagePostingService : IImagePostingService
         QueueDeliveries(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, previousVisibility), lost);
 
         // The outbox entry is rebuilt so it always shows the post as it is now.
-        var create = _activityPubService.BuildCreateActivity(request, post);
         await _activityRepository.RemoveOutboundAsync(OutboxActivityId(post.Id), cancellationToken);
         QueueOutboxEntry(post, after, create);
         QueueDeliveries(post, "Create", create, added);
-        QueueDeliveries(post, "Update", _activityPubService.BuildUpdateActivity(request, post), updated);
+        QueueDeliveries(post, "Update", update, updated.Except(refreshed));
     }
 
     // Someone edited out of the caption is kept as a former mention, since their server still holds the post. When the

@@ -10,20 +10,35 @@ public sealed class PostgresImageRepository(AppDbContext dbContext) : IImageRepo
     {
         dbContext.ImagePosts.Add(post);
         await CustomEmojis.AttachAsync(dbContext, [post], cancellationToken);
-        await SaveAsync(queue, cancellationToken);
+        await SaveAsync(post.Id, queue, cancellationToken);
         return post;
     }
 
     // Once the save starts it isn't cancelled: whether it went through would be unknown.
-    private async Task SaveAsync(Func<Task>? queue, CancellationToken cancellationToken)
+    private async Task SaveAsync(Guid id, Func<Task>? queue, CancellationToken cancellationToken)
     {
+        // One transaction, as what's queued can lock deliveries that are still to go.
+        await using var transaction = queue is not null && dbContext.Database.IsNpgsql() && dbContext.Database.CurrentTransaction is null
+            ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
+            : null;
         if (queue is not null)
         {
+            if (dbContext.Database.IsNpgsql())
+            {
+                // The post before its deliveries, the order RemoteActorIds.MoveAsync takes them in, or the two could each
+                // wait for the other.
+                await dbContext.Database.ExecuteSqlAsync($"""SELECT 1 FROM "ImagePosts" WHERE "Id" = {id} FOR UPDATE""", cancellationToken);
+            }
+
             await queue();
         }
 
         cancellationToken.ThrowIfCancellationRequested();
         await dbContext.SaveChangesAsync(CancellationToken.None);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(CancellationToken.None);
+        }
     }
 
     public async Task<IReadOnlyList<ImagePost>> ListPublicAsync(int limit, string? tag = null, DateTimeOffset? before = null, CancellationToken cancellationToken = default)
@@ -107,7 +122,7 @@ public sealed class PostgresImageRepository(AppDbContext dbContext) : IImageRepo
         stored.SetSensitivity(post.Sensitive, post.ContentWarning);
         stored.UpdatedUtc = post.UpdatedUtc;
         await CustomEmojis.AttachAsync(dbContext, [post], cancellationToken);
-        await SaveAsync(queue, cancellationToken);
+        await SaveAsync(post.Id, queue, cancellationToken);
     }
 
     public async Task<bool> DeleteAsync(Guid id, Func<Task>? queue = null, CancellationToken cancellationToken = default)
@@ -122,7 +137,7 @@ public sealed class PostgresImageRepository(AppDbContext dbContext) : IImageRepo
         dbContext.AnnounceActivities.RemoveRange(dbContext.AnnounceActivities.Where(x => x.PostId == id));
         dbContext.Comments.RemoveRange(dbContext.Comments.Where(x => x.PostId == id));
         dbContext.ImagePosts.Remove(stored);
-        await SaveAsync(queue, cancellationToken);
+        await SaveAsync(id, queue, cancellationToken);
         return true;
     }
 

@@ -45,6 +45,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<RemotePostMedia> RemotePostMedia => Set<RemotePostMedia>();
     public DbSet<LocalUser> LocalUsers => Set<LocalUser>();
     public DbSet<FederatedActivity> FederatedActivities => Set<FederatedActivity>();
+    public DbSet<ServerFailure> ServerFailures => Set<ServerFailure>();
+    public DbSet<OutgoingEmail> OutgoingEmails => Set<OutgoingEmail>();
     public DbSet<FollowRequest> FollowRequests => Set<FollowRequest>();
     public DbSet<RemoteActor> RemoteActors => Set<RemoteActor>();
     public DbSet<InstanceKey> InstanceKeys => Set<InstanceKey>();
@@ -337,6 +339,13 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.HasIndex(x => x.Uri).IsUnique();
             entity.HasIndex(x => new { x.RemoteActorId, x.PublishedUtc });
             entity.HasIndex(x => x.PublishedUtc);
+            entity.Property(x => x.PendingMedia)
+                .HasColumnType("jsonb")
+                .HasConversion(
+                    media => JsonSerializer.Serialize(media, (JsonSerializerOptions?)null),
+                    json => JsonSerializer.Deserialize<List<PendingAttachment>>(json, (JsonSerializerOptions?)null),
+                    new ValueComparer<List<PendingAttachment>?>((a, b) => a == b || (a != null && b != null && a.SequenceEqual(b)), list => list == null ? 0 : list.Count, list => list == null ? null : list.ToList()));
+            entity.HasIndex(x => x.MediaCheckUtc).HasFilter("\"MediaCheckUtc\" IS NOT NULL");
             // Pruning relayed posts past retention.
             entity.HasIndex(x => x.RelayedUtc);
             entity.Property(x => x.Visibility).HasConversion<string>();
@@ -400,6 +409,21 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.Property(x => x.TraceParent).HasMaxLength(64);
             // Its index is on an expression, so it's in the migration that added it.
             entity.Property(x => x.ObjectKey).HasMaxLength(512);
+        });
+
+        modelBuilder.Entity<OutgoingEmail>(entity =>
+        {
+            entity.HasIndex(x => new { x.Bulk, x.NextAttemptUtc });
+            entity.HasIndex(x => x.Topic).HasFilter("\"Topic\" IS NOT NULL");
+            entity.Property(x => x.Topic).HasMaxLength(200);
+            entity.Property(x => x.Recipient).HasMaxLength(320);
+            entity.Property(x => x.LastError).HasMaxLength(200);
+        });
+
+        modelBuilder.Entity<ServerFailure>(entity =>
+        {
+            entity.HasKey(x => x.Host);
+            entity.Property(x => x.Host).HasMaxLength(300);
         });
 
         modelBuilder.Entity<FollowRequest>(entity =>

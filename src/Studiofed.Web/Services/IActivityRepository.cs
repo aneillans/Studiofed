@@ -44,6 +44,17 @@ public interface IActivityRepository
     /// </summary>
     Task<IReadOnlyList<string>> ListWaitingInboxesAsync(string objectKey, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<string>>([]);
 
+    /// <summary>
+    /// Puts the content an object has now in what's still to be delivered with this <see cref="FederatedActivity.ObjectKey"/>,
+    /// with the next save: <paramref name="create"/> in each Create and <paramref name="update"/> in the latest Update to an
+    /// inbox, the others being cancelled. When each is next tried stays the same, but it gets all its attempts again, as
+    /// something new. One a worker holds goes out as it was, and has the new content if it's tried again. Call it in the
+    /// transaction the save is in. Gives the inboxes with such an Update, which need no other. The default (for
+    /// test doubles) finds none.
+    /// </summary>
+    Task<IReadOnlySet<string>> RefreshWaitingAsync(string objectKey, string create, string update, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlySet<string>>(new HashSet<string>());
+
     /// <summary>Stores the deliveries a fanout job expands into and marks the job done, all or none of it.</summary>
     async Task CompleteFanoutAsync(Guid jobId, IReadOnlyList<FederatedActivity> deliveries, CancellationToken cancellationToken = default)
     {

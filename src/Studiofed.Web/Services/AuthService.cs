@@ -253,6 +253,7 @@ public sealed class AuthService(
                 TokenHash = tokenHash,
                 ExpiresUtc = expires
             });
+            await emailNotificationService.QueuePasswordResetAsync(user, rawToken, expires, cancellationToken);
             await dbContext.SaveChangesAsync(cancellationToken);
             return null;
         }, cancellationToken);
@@ -263,7 +264,6 @@ public sealed class AuthService(
         }
 
         logger.LogInformation("Created password reset token for user {Username}", user.Username);
-        await emailNotificationService.QueuePasswordResetAsync(user, rawToken, expires, cancellationToken);
 
         return authOptions.Value.ExposePasswordResetTokenInResponse ? rawToken : null;
     }

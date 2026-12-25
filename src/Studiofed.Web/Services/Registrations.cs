@@ -174,17 +174,29 @@ public sealed class Registrations(
             PoliciesAcceptedUtc = DateTimeOffset.UtcNow,
             EmailConfirmedUtc = ConfirmationRequired ? null : DateTimeOffset.UtcNow
         };
+
+        // One transaction: if the name turns out to be taken, the email of whoever took it is left alone.
+        await using var transaction = db.Database.IsNpgsql() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
         var confirmToken = ConfirmationRequired ? Passwords.NewToken() : null;
         if (confirmToken is not null)
         {
             signUp.ConfirmationTokenHash = Passwords.HashToken(confirmToken);
             signUp.ConfirmationEmailsSent = 1;
+            await email.QueueEmailConfirmationAsync(address, username, ConfirmLink(request, confirmToken), cancellationToken);
+        }
+        else
+        {
+            await NotifyAdminsAsync(request, signUp, answered: false, cancellationToken);
         }
 
         db.SignUps.Add(signUp);
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
         }
         catch (DbUpdateException)
         {
@@ -192,14 +204,7 @@ public sealed class Registrations(
             return RegisterResult.Fail("Username or email is already taken.");
         }
 
-        if (confirmToken is not null)
-        {
-            await email.QueueEmailConfirmationAsync(address, username, ConfirmLink(request, confirmToken), cancellationToken);
-            return new RegisterResult(true, null, RegisterOutcome.ConfirmEmail);
-        }
-
-        await NotifyAdminsAsync(request, signUp, answered: false, cancellationToken);
-        return new RegisterResult(true, null, RegisterOutcome.PendingApproval);
+        return new RegisterResult(true, null, confirmToken is null ? RegisterOutcome.PendingApproval : RegisterOutcome.ConfirmEmail);
     }
 
     /// <summary>Confirms the address behind <paramref name="token"/>; creates the account if nothing else is outstanding.</summary>
@@ -231,8 +236,8 @@ public sealed class Registrations(
             return await CompleteAsync(request, signUp, cancellationToken);
         }
 
-        await db.SaveChangesAsync(cancellationToken);
         await NotifyAdminsAsync(request, signUp, answered: false, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
         return new RegisterResult(true, null, RegisterOutcome.PendingApproval);
     }
 
@@ -251,11 +256,16 @@ public sealed class Registrations(
             return;
         }
 
+        await using var transaction = db.Database.IsNpgsql() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
         var token = Passwords.NewToken();
         signUp.ConfirmationTokenHash = Passwords.HashToken(token);
         signUp.ConfirmationEmailsSent++;
-        await db.SaveChangesAsync(cancellationToken);
         await email.QueueEmailConfirmationAsync(signUp.Email, signUp.Username, ConfirmLink(request, token), cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
     }
 
     /// <summary>The application behind an applicant's reply link, or null.</summary>
@@ -281,8 +291,8 @@ public sealed class Registrations(
 
         db.SignUpMessages.Add(new SignUpMessage { SignUpId = signUp.Id, FromAdmin = false, Text = answer });
         signUp.State = SignUpState.Pending;
-        await db.SaveChangesAsync(cancellationToken);
         await NotifyAdminsAsync(request, signUp, answered: true, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
         return null;
     }
 
@@ -327,14 +337,10 @@ public sealed class Registrations(
             return null;
         }
 
-        var result = await CompleteAsync(request, signUp, cancellationToken);
-        if (!result.Success)
-        {
-            return result.Error;
-        }
-
+        // Saved with the account, or not at all.
         await email.QueueSignUpApprovedAsync(signUp.Email, signUp.Username, urls.Absolute(request, "/auth"), cancellationToken);
-        return null;
+        var result = await CompleteAsync(request, signUp, cancellationToken);
+        return result.Success ? null : result.Error;
     }
 
     /// <summary>Rejects and deletes an application (as Mastodon does), telling the applicant if asked to.</summary>
@@ -347,12 +353,12 @@ public sealed class Registrations(
         }
 
         db.SignUps.Remove(signUp);
-        await db.SaveChangesAsync(cancellationToken);
         if (notify && signUp.EmailConfirmedUtc is not null)
         {
             await email.QueueSignUpRejectedAsync(signUp.Email, signUp.Username, string.IsNullOrWhiteSpace(message) ? null : message.Trim(), cancellationToken);
         }
 
+        await db.SaveChangesAsync(cancellationToken);
         return true;
     }
 
@@ -385,8 +391,8 @@ public sealed class Registrations(
         signUp.ReplyTokenHash = Passwords.HashToken(token);
         signUp.State = SignUpState.AwaitingInfo;
         db.SignUpMessages.Add(new SignUpMessage { SignUpId = signUp.Id, FromAdmin = true, AuthorUsername = admin, Text = question });
-        await db.SaveChangesAsync(cancellationToken);
         await email.QueueSignUpQuestionAsync(signUp.Email, signUp.Username, question, urls.Absolute(request, $"/join/reply?token={Uri.EscapeDataString(token)}"), cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
         return null;
     }
 

@@ -188,8 +188,68 @@ public sealed class RemotePostsTests
 
         Assert.Equal(RefreshPostOutcome.Failed, (await posts.RefreshAsync("https://remote.example/notes/private")).Outcome);
         Assert.Equal(RefreshPostOutcome.Failed, (await posts.RefreshAsync("https://remote.example/notes/bare")).Outcome);
-        Assert.Equal(RefreshPostOutcome.Failed, (await posts.RefreshAsync("https://remote.example/notes/video")).Outcome);
+        Assert.Equal(RefreshPostOutcome.Refreshed, (await posts.RefreshAsync("https://remote.example/notes/video")).Outcome);
+        Assert.NotEmpty((await db.RemotePosts.AsNoTracking().Include(x => x.Media).SingleAsync(x => x.Uri.EndsWith("/video"))).Media);
         Assert.Equal(3, await db.RemotePosts.CountAsync());
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(0)]
+    public async Task AnEditThatDoesntSayWhoItsFor_StillTakesOutPhotos(int left)
+    {
+        var (db, posts, remote) = NewWithRemote();
+        Follow(db, true);
+        foreach (var slug in new[] { "1", "2" })
+        {
+            await posts.HandleAsync(Activity("Create", Carol, Note(slug, images: 2)), forwardedByRelay: false);
+        }
+
+        var update = System.Text.Json.Nodes.JsonNode.Parse(Activity("Update", Carol, Bare("1")).GetRawText())!.AsObject();
+        update.Remove("to");
+        await posts.HandleAsync(JsonSerializer.SerializeToElement(update), forwardedByRelay: false);
+        remote.Objects["https://remote.example/notes/2"] = Bare("2").ToJsonString();
+        var refreshed = await posts.RefreshAsync("https://remote.example/notes/2");
+
+        db.ChangeTracker.Clear();
+        var post = db.RemotePosts.Include(x => x.Media).SingleOrDefault(x => x.Uri.EndsWith("/1"));
+        Assert.Equal(left == 0 ? null : (RemotePostVisibility.Public, left), post is null ? null : ((RemotePostVisibility, int)?)(post.Visibility, post.Media.Count));
+        // What its server shows anyone who asks may leave that out, so then only one without any photos is clear.
+        Assert.Equal(left == 0 ? RefreshPostOutcome.Removed : RefreshPostOutcome.Failed, refreshed.Outcome);
+
+        System.Text.Json.Nodes.JsonObject Bare(string slug)
+        {
+            var note = Note(slug, images: left);
+            note.Remove("to");
+            note.Remove("cc");
+            return note;
+        }
+    }
+
+    [Fact]
+    public async Task Backfill_ReadsEachOutboxOnce_WhenAPostCantBeDecided()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        var stored = await StoredBeforeAMoveAsync(db, posts);
+        remote.Silent.Add(stored.Uri);
+        var alice = await db.LocalUsers.FirstAsync();
+        var author = await db.RemoteActors.SingleAsync();
+        // Read after the one with the post, as they're read by key.
+        foreach (var name in new[] { "0", "1", "2" })
+        {
+            var actor = new RemoteActor { Id = Guid.Parse($"ffffffff-ffff-ffff-ffff-fffffffffff{name}"), Uri = $"https://remote.example/users/{name}", Username = name, Domain = "remote.example", Inbox = "https://remote.example/inbox", OutboxUrl = $"https://remote.example/outbox/{name}" };
+            db.AddRange(actor, new RemoteFollow { LocalUserId = alice.Id, RemoteActorId = actor.Id, State = RemoteFollowState.Accepted, FollowActivityId = name });
+        }
+
+        (author.OutboxUrl, author.OutboxFetchedUtc) = ("https://remote.example/outbox/carol", null);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        remote.Objects["https://remote.example/outbox/carol"] = $"{{\"orderedItems\":[{Activity("Create", Carol, Note("new-1")).GetRawText()}]}}";
+
+        Assert.Equal(4, await posts.BackfillAsync());
+
+        Assert.Equal(0, await posts.BackfillAsync());
+        Assert.Single(remote.Fetched, "https://remote.example/outbox/carol");
     }
 
     [Fact]
@@ -871,14 +931,430 @@ public sealed class RemotePostsTests
         Assert.Equal(RemoteMediaKind.Gif, RemotePosts.Parse(note, null, carol, gifs: new HashSet<string> { "https://media.remote.example/clip.mp4" })!.Cover!.Kind);
     }
 
+    private const string Clip = "https://media.remote.example/clip.mp4";
+
+    private static System.Text.Json.Nodes.JsonObject OnlyClip(string content = "<p>Edited</p>") => Note("1", images: 0, content: content, extra: [Attachment(Clip, "video/mp4")]);
+
+    private static async Task<int> CheckNowAsync(AppDbContext db, RemotePosts posts)
+    {
+        foreach (var post in db.RemotePosts)
+        {
+            post.MediaCheckUtc = DateTimeOffset.UtcNow.AddSeconds(-1);
+        }
+
+        await db.SaveChangesAsync();
+        return await posts.CheckMediaAsync();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnEdit_KeepsThePost_WhileItsVideoCantBeChecked_AndSettlesItLater(bool isGif)
+    {
+        var gifs = new StubGifs(isGif ? [Clip] : []) { Unreachable = { Clip } };
+        var (db, posts) = NewWithGifs(gifs);
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), forwardedByRelay: false);
+
+        await posts.HandleAsync(Activity("Update", Carol, OnlyClip()), forwardedByRelay: false);
+
+        db.ChangeTracker.Clear();
+        var kept = await db.RemotePosts.Include(x => x.Media).SingleAsync();
+        Assert.Contains("Edited", kept.Content);
+        // The author took the photo out, so it's gone already, and there's nothing to show.
+        Assert.Equal((Clip, RemoteMediaKind.Video), (Assert.Single(kept.Media).Url, kept.Media[0].Kind));
+        Assert.Equal(0, await FeedCountAsync(db));
+        Assert.InRange(kept.MediaCheckUtc!.Value, DateTimeOffset.UtcNow.AddMinutes(5), DateTimeOffset.UtcNow.AddMinutes(15));
+        Assert.Equal(0, await posts.CheckMediaAsync());
+
+        // Still no answer.
+        Assert.Equal(1, await CheckNowAsync(db, posts));
+        Assert.Equal(1, (await db.RemotePosts.SingleAsync()).MediaChecks);
+        Assert.Single(db.RemotePostMedia);
+
+        gifs.Unreachable.Clear();
+        await CheckNowAsync(db, posts);
+        db.ChangeTracker.Clear();
+        if (!isGif)
+        {
+            // A real video, which isn't shown.
+            Assert.Empty(db.RemotePosts);
+            return;
+        }
+
+        var shown = await db.RemotePosts.Include(x => x.Media).SingleAsync();
+        Assert.Equal((Clip, RemoteMediaKind.Gif), (Assert.Single(shown.Media).Url, shown.Media[0].Kind));
+        Assert.Null(shown.MediaCheckUtc);
+        Assert.Null(shown.PendingMedia);
+        Assert.Equal(1, await FeedCountAsync(db));
+    }
+
+    private static async Task<int> FeedCountAsync(AppDbContext db)
+        => (await Timelines.HomeAsync(db, TestBoosts.For(db), db.RemoteFollows.First().LocalUserId, 10, null)).Count;
+
+    [Fact]
+    public async Task AnEdit_WhoseVideoCanNeverBeChecked_DoesntLeaveTheOldPhotosForGood()
+    {
+        var (db, posts) = NewWithGifs(new StubGifs { Unreachable = { Clip } });
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), forwardedByRelay: false);
+        await posts.HandleAsync(Activity("Update", Carol, OnlyClip()), forwardedByRelay: false);
+
+        for (var i = 1; i < RemotePosts.MaxMediaChecks; i++)
+        {
+            await CheckNowAsync(db, posts);
+            Assert.Single(db.RemotePosts);
+        }
+
+        // What's there counts as a video.
+        await CheckNowAsync(db, posts);
+        Assert.Empty(db.RemotePosts);
+    }
+
+    [Fact]
+    public async Task ANewPost_WhoseVideoCouldntBeChecked_IsCheckedLater_AndByEdits()
+    {
+        var gifs = new StubGifs(Clip) { Unreachable = { Clip } };
+        var (db, posts) = NewWithGifs(gifs);
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1", extra: [Attachment(Clip, "video/mp4")])), forwardedByRelay: false);
+        Assert.Equal(RemoteMediaKind.Video, db.RemotePostMedia.Single(x => x.Url == Clip).Kind);
+
+        // With the photo gone and still no answer, it isn't taken for a post without photos.
+        await posts.HandleAsync(Activity("Update", Carol, OnlyClip()), forwardedByRelay: false);
+        Assert.Single(db.RemotePosts);
+
+        gifs.Unreachable.Clear();
+        await CheckNowAsync(db, posts);
+        db.ChangeTracker.Clear();
+        Assert.Equal((Clip, RemoteMediaKind.Gif), (db.RemotePostMedia.Single().Url, db.RemotePostMedia.Single().Kind));
+    }
+
+    [Fact]
+    public async Task OnePostThatFails_DoesntHoldUpTheOthersMedia()
+    {
+        var gifs = new StubGifs(Clip) { Unreachable = { Clip } };
+        var (db, posts) = NewWithGifs(gifs);
+        Follow(db, true);
+        foreach (var slug in new[] { "1", "2" })
+        {
+            await posts.HandleAsync(Activity("Create", Carol, Note(slug, extra: [Attachment(Clip, "video/mp4")])), forwardedByRelay: false);
+        }
+
+        gifs.Unreachable.Clear();
+        gifs.FailOnce = new InvalidDataException("Broken");
+        Assert.Equal(2, await CheckNowAsync(db, posts));
+
+        db.ChangeTracker.Clear();
+        Assert.Equal([0, 1], db.RemotePosts.Select(x => x.MediaChecks).OrderBy(x => x));
+        Assert.Single(db.RemotePostMedia, x => x.Kind == RemoteMediaKind.Gif);
+    }
+
+    [Fact]
+    public async Task AnEditOfTheText_AsksForNoMediaAgain_AndKeepsItsRows()
+    {
+        var gifs = new StubGifs(Clip);
+        var (db, posts) = NewWithGifs(gifs);
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, OnlyClip("<p>First</p>")), forwardedByRelay: false);
+        var before = (await db.RemotePostMedia.AsNoTracking().SingleAsync()).Id;
+        gifs.Unreachable.Add(Clip);
+
+        await posts.HandleAsync(Activity("Update", Carol, OnlyClip()), forwardedByRelay: false);
+
+        db.ChangeTracker.Clear();
+        Assert.Single(gifs.Checked);
+        var media = Assert.Single(db.RemotePostMedia);
+        Assert.Equal((before, RemoteMediaKind.Gif), (media.Id, media.Kind));
+        Assert.Null(db.RemotePosts.Single().PendingMedia);
+    }
+
+    private static async Task<RemotePost> StoredBeforeAMoveAsync(AppDbContext db, RemotePosts posts)
+    {
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), forwardedByRelay: false);
+        var post = await db.RemotePosts.Include(x => x.RemoteActor).SingleAsync();
+        post.RemoteActor!.IdChangedUtc = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync();
+        return post;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnEdit_ReachesAPostWhoseServerGaveItANewId(bool oldAddressAnswers)
+    {
+        var (db, posts, remote) = NewWithRemote();
+        var stored = await StoredBeforeAMoveAsync(db, posts);
+        var edited = Note("new-1", content: "<p>Edited</p>");
+        if (oldAddressAnswers)
+        {
+            remote.Objects[stored.Uri] = edited.ToJsonString();
+        }
+        else
+        {
+            remote.Gone.Add(stored.Uri);
+        }
+
+        await posts.HandleAsync(Activity("Update", Carol, edited), forwardedByRelay: false);
+
+        db.ChangeTracker.Clear();
+        var post = Assert.Single(db.RemotePosts);
+        Assert.Equal((stored.Id, "https://remote.example/notes/new-1"), (post.Id, post.Uri));
+        Assert.Contains("Edited", post.Content);
+        Assert.Single(db.RemotePostMedia);
+
+        await posts.HandleAsync(Activity("Delete", Carol, JsonValue("https://remote.example/notes/new-1")), forwardedByRelay: false);
+        Assert.Empty(db.RemotePosts);
+    }
+
+    [Fact]
+    public async Task APostWithANewId_IsTheSame_WhenItsOldAddressAnswersWithSomethingElse()
+    {
+        // As new software may, with its web page: neither a post nor gone.
+        var (db, posts, _) = NewWithRemote();
+        var stored = await StoredBeforeAMoveAsync(db, posts);
+
+        await posts.HandleAsync(Activity("Create", Carol, Note("new-1")), forwardedByRelay: false);
+
+        var post = Assert.Single(db.RemotePosts.AsNoTracking());
+        Assert.Equal((stored.Id, "https://remote.example/notes/new-1"), (post.Id, post.Uri));
+    }
+
+    [Theory]
+    [InlineData("0001-01-01T00:00:00Z")]
+    [InlineData("9999-12-31T23:59:59.9999999Z")]
+    public async Task APostWithoutARealTime_IsStored_AfterItsAuthorGotANewId(string published)
+    {
+        var (db, posts, _) = NewWithRemote();
+        await StoredBeforeAMoveAsync(db, posts);
+        var note = Note("2");
+        note["published"] = published;
+
+        await posts.HandleAsync(Activity("Create", Carol, note), forwardedByRelay: false);
+
+        Assert.Equal(2, db.RemotePosts.Count());
+    }
+
+    [Fact]
+    public async Task PostsOfTheSameMoment_KeepTheirOwnLikes_WhenTheirServerGivesThemNewIds()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        Follow(db, true);
+        // Only two of three were stored.
+        foreach (var name in new[] { "a", "b" })
+        {
+            await posts.HandleAsync(Activity("Create", Carol, Of(name, name)), forwardedByRelay: false);
+            remote.Gone.Add($"https://remote.example/notes/{name}");
+        }
+
+        var before = db.RemotePosts.AsNoTracking().ToDictionary(x => x.Uri[^1..], x => x.Id);
+        (await db.RemoteActors.SingleAsync()).IdChangedUtc = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync();
+
+        foreach (var name in new[] { "c", "b", "a" })
+        {
+            await posts.HandleAsync(Activity("Create", Carol, Of($"new-{name}", name)), forwardedByRelay: false);
+        }
+
+        var after = db.RemotePosts.AsNoTracking().ToDictionary(x => x.Uri[^5..], x => x.Id);
+        Assert.Equal(3, after.Count);
+        Assert.Equal((before["a"], before["b"]), (after["new-a"], after["new-b"]));
+
+        static System.Text.Json.Nodes.JsonObject Of(string id, string name)
+            => Note(id, images: 0, content: "", extra: [Attachment($"https://media.remote.example/{name}.jpg", "image/jpeg")]);
+    }
+
+    [Fact]
+    public async Task APostWithANewId_IsntStoredTwice_WhileItsOldAddressDoesntAnswer()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        var stored = await StoredBeforeAMoveAsync(db, posts);
+        // From before its server had https; it's asked over https.
+        stored.Uri = "http://remote.example/notes/1";
+        stored.RemoteActor!.OutboxUrl = "https://remote.example/outbox";
+        await db.SaveChangesAsync();
+        const string old = "https://remote.example/notes/1";
+        remote.Silent.Add(old);
+        var create = Activity("Create", Carol, Note("new-1"));
+
+        // Refused, so its server sends it again.
+        await Assert.ThrowsAnyAsync<Exception>(() => posts.HandleAsync(create, forwardedByRelay: false));
+        // Nobody sends what's in an outbox again, so that's passed over.
+        remote.Objects["https://remote.example/outbox"] = $"{{\"orderedItems\":[{create.GetRawText()}]}}";
+        Assert.Equal(1, await posts.BackfillAsync());
+        Assert.Equal("http://remote.example/notes/1", Assert.Single(db.RemotePosts.AsNoTracking()).Uri);
+
+        remote.Silent.Clear();
+        remote.Gone.Add(old);
+        await posts.HandleAsync(create, forwardedByRelay: false);
+
+        Assert.Equal((stored.Id, "https://remote.example/notes/new-1"), (Assert.Single(db.RemotePosts.AsNoTracking()).Id, db.RemotePosts.AsNoTracking().Single().Uri));
+    }
+
+    [Fact]
+    public async Task APostWithANewId_ThatCantBeStored_IsLeftOut_NotSentAgainForDays()
+    {
+        var refuse = new Refuse();
+        var db = new AppDbContext(TestInbox.NewOptions(refuse));
+        var remote = new StubRemoteActors();
+        var posts = new RemotePosts(db, remote, InteractionKit.Options(), NullLogger<RemotePosts>.Instance);
+        var stored = await StoredBeforeAMoveAsync(db, posts);
+        remote.Gone.Add(stored.Uri);
+        refuse.On = true;
+
+        await posts.HandleAsync(Activity("Update", Carol, Note("new-1", content: "<p>Edited</p>")), forwardedByRelay: false);
+
+        refuse.On = false;
+        Assert.Equal("https://remote.example/notes/1", Assert.Single(db.RemotePosts).Uri);
+    }
+
+    // As Postgres does for a null character.
+    private sealed class Refuse : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+    {
+        public bool On { get; set; }
+
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> SavingChangesAsync(
+            Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData, Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result, CancellationToken cancellationToken = default)
+            => On && eventData.Context!.ChangeTracker.Entries<RemotePost>().Any(x => x.State == EntityState.Modified)
+                ? throw new DbUpdateException("refused", new Npgsql.PostgresException("invalid byte sequence", "ERROR", "ERROR", "22021"))
+                : base.SavingChangesAsync(eventData, result, cancellationToken);
+    }
+
+    [Fact]
+    public async Task ABoostOfAPostThatsHiddenForNow_IsntListed_ButCanBeTakenBack()
+    {
+        var (db, posts) = NewWithGifs(new StubGifs { Unreachable = { Clip } });
+        var bob = AddUser(db, "bob");
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), forwardedByRelay: false);
+        var (boosts, id) = (TestBoosts.For(db), db.RemotePosts.Single().Id);
+        var controller = new Studiofed.Web.Controllers.ApiRemotePostsController(db, new InteractionKit.Viewers(bob), TestLikes.For(db), boosts, InteractionKit.Options())
+        {
+            ControllerContext = new() { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() }
+        };
+        Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(await controller.Boost(id, default));
+        Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(await controller.Like(id, default));
+        Assert.Single(await boosts.ListAsync([bob.Id], null, 10));
+
+        await posts.HandleAsync(Activity("Update", Carol, OnlyClip()), forwardedByRelay: false);
+        db.ChangeTracker.Clear();
+
+        Assert.Empty(await boosts.ListAsync([bob.Id], null, 10));
+        Assert.IsType<Microsoft.AspNetCore.Mvc.NotFoundResult>(await controller.Like(id, default));
+        Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(await controller.Unboost(id, default));
+        Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(await controller.Unlike(id, default));
+        Assert.Empty(db.RemotePostBoosts);
+    }
+
+    [Fact]
+    public async Task ACheckWithNothingToCheck_IsntDueForever()
+    {
+        var (db, posts) = NewWithGifs(new StubGifs());
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), forwardedByRelay: false);
+
+        Assert.Equal(1, await CheckNowAsync(db, posts));
+
+        Assert.Equal(0, await posts.CheckMediaAsync());
+        Assert.Single(db.RemotePosts);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APostOfTheSameMoment_IsAnother_WhenThatIsntCertain(bool followersOnly)
+    {
+        var (db, posts, remote) = NewWithRemote();
+        var stored = await StoredBeforeAMoveAsync(db, posts);
+        if (followersOnly)
+        {
+            // Mastodon says 404 of these to anyone who doesn't follow.
+            stored.Visibility = RemotePostVisibility.FollowersOnly;
+        }
+        else
+        {
+            // It came after the move, so it has the id it's meant to have.
+            stored.ReceivedUtc = DateTimeOffset.UtcNow.AddMinutes(1);
+        }
+
+        await db.SaveChangesAsync();
+        remote.Gone.Add(stored.Uri);
+
+        await posts.HandleAsync(Activity("Create", Carol, Note("2")), forwardedByRelay: false);
+
+        Assert.Equal(2, db.RemotePosts.Count());
+    }
+
+    [Fact]
+    public async Task AGif_AfterManyVideos_IsFoundInTheEnd()
+    {
+        // Two that never answer come first.
+        var videos = Enumerable.Range(0, 9).Select(i => $"https://media.remote.example/{i}.mp4").ToList();
+        var gifs = new StubGifs(Clip) { Unreachable = { videos[0], videos[1] } };
+        var (db, posts) = NewWithGifs(gifs);
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, Note("1")), forwardedByRelay: false);
+
+        await posts.HandleAsync(Activity("Update", Carol, Note("1", images: 0, extra: [.. videos.Append(Clip).Select(x => Attachment(x, "video/mp4"))])), forwardedByRelay: false);
+
+        Assert.Equal(RemotePosts.MaxGifChecks, gifs.Checked.Count);
+        for (var i = 1; i < RemotePosts.MaxMediaChecks && !gifs.Checked.Contains(Clip); i++)
+        {
+            await CheckNowAsync(db, posts);
+        }
+
+        db.ChangeTracker.Clear();
+        Assert.Equal(RemoteMediaKind.Gif, db.RemotePostMedia.Single(x => x.Url == Clip).Kind);
+        // What has been settled isn't asked for again.
+        Assert.All(videos.Skip(2), x => Assert.InRange(gifs.Checked.Count(y => y == x), 0, 1));
+    }
+
+    [Fact]
+    public async Task AKnownGif_IsFound_WhereverItComesInAnEdit()
+    {
+        var gifs = new StubGifs(Clip);
+        var (db, posts) = NewWithGifs(gifs);
+        Follow(db, true);
+        await posts.HandleAsync(Activity("Create", Carol, OnlyClip()), forwardedByRelay: false);
+        var videos = Enumerable.Range(0, RemotePosts.MaxGifChecks).Select(i => Attachment($"https://media.remote.example/{i}.mp4", "video/mp4"));
+
+        await posts.HandleAsync(Activity("Update", Carol, Note("1", images: 0, extra: [.. videos, Attachment(Clip, "video/mp4")])), forwardedByRelay: false);
+
+        Assert.Single(db.RemotePosts);
+        Assert.Equal(RemoteMediaKind.Gif, db.RemotePostMedia.Single(x => x.Url == Clip).Kind);
+    }
+
+    [Fact]
+    public async Task APostOfTheSameMoment_IsAnother_WhenTheStoredOneIsStillThere()
+    {
+        var (db, posts, remote) = NewWithRemote();
+        var stored = await StoredBeforeAMoveAsync(db, posts);
+        remote.Objects[stored.Uri] = Note("1").ToJsonString();
+
+        await posts.HandleAsync(Activity("Create", Carol, Note("3")), forwardedByRelay: false);
+
+        Assert.Equal(["https://remote.example/notes/1", "https://remote.example/notes/3"], db.RemotePosts.Select(x => x.Uri).OrderBy(x => x));
+    }
+
     private sealed class StubGifs(params string[] gifs) : IRemoteGifs
     {
         public List<string> Checked { get; } = [];
 
-        public Task<bool> IsGifAsync(string url, CancellationToken cancellationToken = default)
+        /// <summary>Whose server doesn't answer.</summary>
+        public HashSet<string> Unreachable { get; } = [];
+        public Exception? FailOnce { get; set; }
+
+        public Task<bool?> IsGifAsync(string url, CancellationToken cancellationToken = default)
         {
             Checked.Add(url);
-            return Task.FromResult(gifs.Contains(url));
+            if (FailOnce is { } failure)
+            {
+                FailOnce = null;
+                throw failure;
+            }
+
+            return Task.FromResult<bool?>(Unreachable.Contains(url) ? null : gifs.Contains(url));
         }
     }
 

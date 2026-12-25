@@ -164,7 +164,12 @@ public sealed class HardeningTests
         Assert.Empty(replay.Keys);
 
         var signed = InboxRequest(new MemoryStream(body), date, rsa);
-        await middleware.InvokeAsync(signed, actors, Verifying());
+        var db = TestInbox.NewDb();
+        db.ServerFailures.AddRange(new ServerFailure { Host = "remote.example", Days = 9 }, new ServerFailure { Host = "other.example", Days = 9 });
+        await db.SaveChangesAsync();
+        await middleware.InvokeAsync(signed, actors, Verifying(), db);
+        // Its server works again. The other is only named by it.
+        Assert.Equal("other.example", Assert.Single(db.ServerFailures).Host);
 
         Assert.True(called());
         Assert.Equal(KeyedActors.Actor, signed.Items[SignatureVerificationMiddleware.SignedActorKey]);
@@ -522,7 +527,7 @@ public sealed class HardeningTests
         public const string KeyId = Actor + "#main-key";
 
         public Task<RemoteActor?> GetByKeyIdAsync(string keyId, bool refresh = false, CancellationToken cancellationToken = default)
-            => Task.FromResult<RemoteActor?>(keyId == KeyId ? new RemoteActor { Uri = Actor, PublicKeyId = KeyId, PublicKeyPem = publicKeyPem } : null);
+            => Task.FromResult<RemoteActor?>(keyId == KeyId ? new RemoteActor { Uri = Actor, Inbox = $"{Actor}/inbox", SharedInbox = "https://other.example/inbox", PublicKeyId = KeyId, PublicKeyPem = publicKeyPem } : null);
 
         public Task<RemoteActor?> ResolveHandleAsync(string username, string domain, CancellationToken cancellationToken = default) => Task.FromResult<RemoteActor?>(null);
         public Task<RemoteActor?> GetAsync(string actorUri, bool refresh = false, CancellationToken cancellationToken = default) => Task.FromResult<RemoteActor?>(null);
@@ -579,7 +584,7 @@ public sealed class HardeningTests
         public Task QueueSignUpApprovedAsync(string email, string username, string signInLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task QueueSignUpRejectedAsync(string email, string username, string? message, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task QueueSignUpQuestionAsync(string email, string username, string message, string replyLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task<bool> QueuePolicyChangeAsync(string email, string username, string title, DateOnly? effectiveDate, string? changelog, string pageLink, CancellationToken cancellationToken = default) => Task.FromResult(true);
+        public Task QueuePolicyChangeAsync(string email, string username, string title, DateOnly? effectiveDate, string? changelog, string pageLink, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task QueueRemoteModerationReportAsync(string remoteActorId, IReadOnlyList<ReportNotice> reports, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 }

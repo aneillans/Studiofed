@@ -5,21 +5,21 @@ using Microsoft.Extensions.Options;
 
 namespace Studiofed.Web.Services;
 
-public sealed class SmtpEmailSender(IOptions<EmailOptions> emailOptions, ILogger<SmtpEmailSender> logger) : IEmailSender
+public sealed class SmtpEmailSender(IOptions<EmailOptions> emailOptions) : IEmailSender
 {
     public async Task SendAsync(EmailMessage message, CancellationToken cancellationToken = default)
     {
         var options = emailOptions.Value;
-        if (!options.Enabled)
-        {
-            logger.LogDebug("Email disabled; skipping send to {Recipient} for {Subject}", message.To, message.Subject);
-            return;
-        }
-
         if (string.IsNullOrWhiteSpace(options.SmtpHost) || string.IsNullOrWhiteSpace(options.FromAddress))
         {
-            logger.LogWarning("Email is enabled but SMTP host or from address is not configured.");
-            return;
+            // It stays queued, and goes once they're set.
+            throw new InvalidOperationException("Email is enabled but SMTP host or from address is not configured.");
+        }
+
+        if (!MailAddress.TryCreate(options.FromAddress, options.FromDisplayName, out var from))
+        {
+            // As above: it's not the email that's wrong.
+            throw new InvalidOperationException("Email:FromAddress isn't an email address.");
         }
 
         using var smtpClient = new SmtpClient(options.SmtpHost, options.SmtpPort)
@@ -35,9 +35,7 @@ public sealed class SmtpEmailSender(IOptions<EmailOptions> emailOptions, ILogger
 
         using var mailMessage = new MailMessage
         {
-            From = string.IsNullOrWhiteSpace(options.FromDisplayName)
-                ? new MailAddress(options.FromAddress)
-                : new MailAddress(options.FromAddress, options.FromDisplayName),
+            From = from,
             Subject = message.Subject,
             Body = message.BodyText,
             IsBodyHtml = false

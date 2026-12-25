@@ -181,6 +181,8 @@ public sealed class LocalBoosts(
             .Include(x => x.RemotePost!).ThenInclude(p => p.Media.OrderBy(m => m.Position))
             .Where(x => boosterIds.Contains(x.LocalUserId))
             .Where(x => x.RemotePost!.Visibility != RemotePostVisibility.FollowersOnly)
+            // As in ApiRemotePostsController.VisibleTo: nothing to show until its media could be checked.
+            .Where(x => x.RemotePost!.MediaCheckUtc == null || x.RemotePost.Media.Any(m => m.Kind == RemoteMediaKind.Image || m.Kind == RemoteMediaKind.Gif))
             .Where(x => !db.BlockedDomains.Any(b => b.Severity == DomainBlockSeverity.Suspend && (x.RemotePost!.RemoteActor!.Domain.ToLower() == b.Domain.ToLower() || x.RemotePost!.RemoteActor!.Domain.ToLower().EndsWith("." + b.Domain.ToLower()))))
             .Where(x => !db.BlockedUsers.Any(b => b.RemoteActorId == x.RemotePost!.RemoteActor!.Uri));
         if (before is { } cursor)

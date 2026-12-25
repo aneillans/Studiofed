@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Net;
 using System.Net.Http.Headers;
 
 namespace Studiofed.Web.Services;
@@ -10,7 +11,8 @@ namespace Studiofed.Web.Services;
 /// </summary>
 public interface IRemoteGifs
 {
-    Task<bool> IsGifAsync(string url, CancellationToken cancellationToken = default);
+    /// <summary>Null when it couldn't be checked: its server didn't answer, or didn't give the file.</summary>
+    Task<bool?> IsGifAsync(string url, CancellationToken cancellationToken = default);
 }
 
 public sealed class RemoteGifs(IHttpClientFactory httpClientFactory, ILogger<RemoteGifs> logger) : IRemoteGifs
@@ -23,7 +25,7 @@ public sealed class RemoteGifs(IHttpClientFactory httpClientFactory, ILogger<Rem
 
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
-    public async Task<bool> IsGifAsync(string url, CancellationToken cancellationToken = default)
+    public async Task<bool?> IsGifAsync(string url, CancellationToken cancellationToken = default)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(Timeout);
@@ -35,7 +37,8 @@ public sealed class RemoteGifs(IHttpClientFactory httpClientFactory, ILogger<Rem
                 .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             if (!response.IsSuccessStatusCode)
             {
-                return false;
+                // Gone is an answer; anything else can pass.
+                return response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone ? false : null;
             }
 
             // A server that ignores Range sends the whole file; only the start is read either way.
@@ -44,11 +47,11 @@ public sealed class RemoteGifs(IHttpClientFactory httpClientFactory, ILogger<Rem
             var read = await stream.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, timeout.Token);
             return Mp4.IsSilentVideo(buffer.AsSpan(0, read));
         }
-        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException
             || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
             logger.LogDebug(ex, "Could not read the MP4 at {Url}", url);
-            return false;
+            return null;
         }
     }
 }

@@ -104,21 +104,15 @@ public sealed class PoliciesTests
     }
 
     [Fact]
-    public async Task ANotice_WaitsForRoomInTheQueue_AndLeavesNobodyOut()
+    public async Task ANotice_LeavesNobodyOut()
     {
         var kit = new Kit();
         kit.Db.LocalUsers.AddRange(
             new LocalUser { Username = "alice", Email = "alice@example.com" },
             new LocalUser { Username = "bob", Email = "bob@example.com" });
         await kit.Db.SaveChangesAsync();
-        kit.Email.PolicyRefusals = 500;
 
         await kit.Policies.SavePageAsync(PolicyPages.TermsOfService, new PolicyPageEdit("Be nice.", NotifyUsers: true), "https://photos.example/terms-of-service");
-        for (var i = 0; i < 200 && kit.Email.PolicyNotices.Count < 2; i++)
-        {
-            await Task.Delay(20);
-        }
-
         Assert.Equal(["alice@example.com", "bob@example.com"], kit.Email.PolicyNotices.Select(x => x.Email).Order());
     }
 
@@ -140,11 +134,6 @@ public sealed class PoliciesTests
         Assert.Null(error);
         Assert.Equal((new DateOnly(2027, 1, 1), "Added a rule about being nice."), (page!.EffectiveDate, page.Changelog));
         Assert.NotNull(page.NotifiedUtc);
-        for (var i = 0; i < 100 && kit.Email.PolicyNotices.Count == 0; i++)
-        {
-            await Task.Delay(20);
-        }
-
         Assert.Equal([("alice@example.com", "Terms of Service")], kit.Email.PolicyNotices);
     }
 
@@ -208,12 +197,8 @@ public sealed class PoliciesTests
         public Kit()
         {
             var name = Guid.NewGuid().ToString();
-            var services = new ServiceCollection();
-            services.AddDbContext<AppDbContext>(o => o.UseInMemoryDatabase(name));
-            services.AddSingleton<IEmailNotificationService>(Email);
-            var provider = services.BuildServiceProvider();
-            Db = provider.CreateScope().ServiceProvider.GetRequiredService<AppDbContext>();
-            Policies = new Policies(Db, provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<Policies>.Instance) { QueueWait = TimeSpan.Zero };
+            Db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(name).Options);
+            Policies = new Policies(Db, Email, NullLogger<Policies>.Instance);
         }
 
         public AppDbContext Db { get; }

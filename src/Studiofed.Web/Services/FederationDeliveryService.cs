@@ -17,7 +17,8 @@ public sealed class FederationDeliveryService(
     PublicUrls urls,
     ILogger<FederationDeliveryService> logger,
     IInstanceActor instanceActor,
-    IBlockedDomainRepository? blockedDomains = null) : IFederationDeliveryService
+    IBlockedDomainRepository? blockedDomains = null,
+    ServerFailures? serverFailures = null) : IFederationDeliveryService
 {
     private const int SerialBatchSize = 25;
 
@@ -89,6 +90,15 @@ public sealed class FederationDeliveryService(
             return false;
         }
 
+        // Nor to one that hasn't been reached for days, except a Follow, so someone can still try.
+        if (serverFailures is not null && activity.Type != "Follow" && await serverFailures.IsUnavailableAsync(activity.DestinationInbox, cancellationToken))
+        {
+            Record(span, "dead_letter", "ServerUnavailable");
+            await activityRepository.MarkAsDeadLetterAsync(activity.Id, "ServerUnavailable", cancellationToken);
+            return false;
+        }
+
+        var delivered = false;
         try
         {
             // Signed with the sender's key: the instance actor's own, or the user's.
@@ -159,86 +169,71 @@ public sealed class FederationDeliveryService(
                 Record(span, "delivered", null);
                 logger.LogInformation("Successfully delivered activity {ActivityId} to {Inbox} (attempt {Attempt})",
                     activity.ActivityId, activity.DestinationInbox, activity.DeliveryAttempts + 1);
-                return true;
+                delivered = true;
             }
             else
             {
-                // Check if we should give up
-                if (activity.DeliveryAttempts >= 4)  // 5th attempt will fail permanently
-                {
-                    await activityRepository.MarkAsDeadLetterAsync(activity.Id, $"Failed after 5 attempts, last: HTTP {statusCode}", cancellationToken);
-                    Record(span, "dead_letter", $"HTTP {statusCode}");
-                    logger.LogError("Activity {ActivityId} moved to dead letter after 5 failed attempts to {Inbox}",
-                        activity.ActivityId, activity.DestinationInbox);
-                }
-                else
-                {
-                    await activityRepository.MarkDeliveredAsync(activity.Id, false, statusCode.ToString(), cancellationToken);
-                    Record(span, "retry", $"HTTP {statusCode}");
-                    logger.LogWarning("Delivery failed for activity {ActivityId} to {Inbox} (attempt {Attempt}, HTTP {StatusCode}). Scheduled for retry.",
-                        activity.ActivityId, activity.DestinationInbox, activity.DeliveryAttempts + 1, statusCode);
-                }
+                await FailedAsync(activity, span, $"HTTP {statusCode}", statusCode.ToString(), null, DeliveryRetries.IsPermanent(response.StatusCode), cancellationToken);
             }
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             stopwatch.Stop();
             span.Fail(ex);
-            Record(span, activity.DeliveryAttempts >= 4 ? "dead_letter" : "retry", ex.GetType().Name);
-
-            // Log network/timeout errors
             await deliveryRepository.LogDeliveryAttemptAsync(
                 activity.Id,
                 activity.DeliveryAttempts + 1,
                 activity.DestinationInbox,
                 false,
                 null,
-                ex.Message,
+                ex is HttpRequestException ? ex.Message : ex.GetType().Name,
                 stopwatch.ElapsedMilliseconds,
                 cancellationToken);
-
-            if (activity.DeliveryAttempts >= 4)
-            {
-                await activityRepository.MarkAsDeadLetterAsync(activity.Id, $"Network error after 5 attempts: {ex.Message}", cancellationToken);
-                logger.LogError(ex, "Activity {ActivityId} moved to dead letter after network errors to {Inbox}",
-                    activity.ActivityId, activity.DestinationInbox);
-            }
-            else
-            {
-                await activityRepository.MarkDeliveredAsync(activity.Id, false, ex.GetType().Name, cancellationToken);
-                logger.LogWarning(ex, "Network error delivering activity {ActivityId} to {Inbox} (attempt {Attempt}). Scheduled for retry.",
-                    activity.ActivityId, activity.DestinationInbox, activity.DeliveryAttempts + 1);
-            }
+            await FailedAsync(activity, span, ex is HttpRequestException ? $"Network error: {ex.Message}" : ex.GetType().Name, ex.GetType().Name, ex, false, cancellationToken);
         }
-        catch (Exception ex)
+
+        // Outside the above: it has arrived, whatever comes of this.
+        if (delivered && serverFailures is not null)
         {
-            stopwatch.Stop();
-            span.Fail(ex);
-            Record(span, activity.DeliveryAttempts >= 4 ? "dead_letter" : "retry", ex.GetType().Name);
-
-            logger.LogError(ex, "Unexpected error delivering activity {ActivityId} to {Inbox}", activity.ActivityId, activity.DestinationInbox);
-
-            await deliveryRepository.LogDeliveryAttemptAsync(
-                activity.Id,
-                activity.DeliveryAttempts + 1,
-                activity.DestinationInbox,
-                false,
-                null,
-                ex.GetType().Name,
-                stopwatch.ElapsedMilliseconds,
-                cancellationToken);
-
-            if (activity.DeliveryAttempts >= 4)
-            {
-                await activityRepository.MarkAsDeadLetterAsync(activity.Id, $"Exception after 5 attempts: {ex.GetType().Name}", cancellationToken);
-            }
-            else
-            {
-                await activityRepository.MarkDeliveredAsync(activity.Id, false, ex.GetType().Name, cancellationToken);
-            }
+            await serverFailures.WorksAsync([activity.DestinationInbox], cancellationToken);
         }
 
-        return false;
+        return delivered;
+    }
+
+    // Schedules another attempt, or gives up if that won't help. What's worth trying again counts against the server. One
+    // that refuses for good works, as on Mastodon.
+    private async Task FailedAsync(FederatedActivity activity, Activity? span, string reason, string status, Exception? exception, bool permanent, CancellationToken cancellationToken)
+    {
+        var attempt = activity.DeliveryAttempts + 1;
+        if (permanent || attempt >= DeliveryRetries.MaxAttempts)
+        {
+            await activityRepository.MarkAsDeadLetterAsync(activity.Id, permanent ? $"Refused: {reason}" : $"Failed after {attempt} attempts, last: {reason}", cancellationToken);
+            Record(span, "dead_letter", reason);
+            logger.LogError(exception, "Gave up delivering activity {ActivityId} to {Inbox} (attempt {Attempt}, {Reason})",
+                activity.ActivityId, activity.DestinationInbox, attempt, reason);
+        }
+        else
+        {
+            await activityRepository.MarkDeliveredAsync(activity.Id, false, status, cancellationToken);
+            Record(span, "retry", reason);
+            logger.LogWarning(exception, "Delivery failed for activity {ActivityId} to {Inbox} (attempt {Attempt}, {Reason}). Scheduled for retry.",
+                activity.ActivityId, activity.DestinationInbox, attempt, reason);
+        }
+
+        if (serverFailures is null)
+        {
+            return;
+        }
+
+        if (permanent)
+        {
+            await serverFailures.WorksAsync([activity.DestinationInbox], cancellationToken);
+        }
+        else if (exception is null or HttpRequestException or OperationCanceledException)
+        {
+            await serverFailures.FailedAsync(activity.DestinationInbox!, cancellationToken);
+        }
     }
 
     /// <summary>
@@ -310,7 +305,7 @@ public sealed class FederationDeliveryService(
         {
             // Nothing was queued, so it can simply be done again.
             logger.LogError(ex, "Failed to expand profile update fanout activity {ActivityId}", activity.ActivityId);
-            if (activity.DeliveryAttempts >= 4)
+            if (activity.DeliveryAttempts + 1 >= DeliveryRetries.MaxAttempts)
             {
                 await activityRepository.MarkAsDeadLetterAsync(activity.Id, $"ProfileUpdateFanoutFailed:{ex.GetType().Name}", cancellationToken);
             }

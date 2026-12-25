@@ -69,6 +69,14 @@ public sealed class RemotePost : IEmojiText
     public DateTimeOffset? RelayedUtc { get; set; }
     public List<RemotePostMedia> Media { get; set; } = [];
 
+    /// <summary>
+    /// Its attachments as they were given, while some of them couldn't be checked for being GIFs. They're checked again at
+    /// <see cref="MediaCheckUtc"/>. A post with nothing else to show isn't shown until that's known.
+    /// </summary>
+    public List<PendingAttachment>? PendingMedia { get; set; }
+    public DateTimeOffset? MediaCheckUtc { get; set; }
+    public int MediaChecks { get; set; }
+
     public IReadOnlyList<RemotePostMedia> Ordered => [.. Media.OrderBy(x => x.Position)];
 
     /// <summary>The first image, shown in grids and the feed.</summary>
@@ -102,6 +110,12 @@ public static class RemoteMediaKinds
     /// <summary>Whether Studiofed shows this kind of attachment itself: images, and GIFs sent as video.</summary>
     public static bool IsShown(this RemoteMediaKind kind) => kind is RemoteMediaKind.Image or RemoteMediaKind.Gif;
 }
+
+/// <summary>
+/// An attachment as its post gave it. See <see cref="RemotePost.PendingMedia"/>. <paramref name="Checked"/> is false for one
+/// that may still turn out to be a GIF.
+/// </summary>
+public sealed record PendingAttachment(string Url, string? MediaType, RemoteMediaKind Kind, int? Width, int? Height, string? BlurHash, string? AltText, bool Checked);
 
 /// <summary>One attachment of a remote post, linked at its remote address.</summary>
 public sealed class RemotePostMedia

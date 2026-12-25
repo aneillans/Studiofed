@@ -53,18 +53,21 @@ public sealed class AccountsTests
         Assert.True((await h.Db.LocalUsers.SingleAsync()).IsActive);
     }
 
-    [Fact]
-    public async Task Unsuspending_AsksAgain_OfThoseWhoGotANewId()
+    [Theory]
+    [InlineData(RemoteFollowState.Pending)]
+    [InlineData(RemoteFollowState.Accepted)]
+    public async Task Unsuspending_AsksAgain_OfThoseWhoGotANewId(RemoteFollowState state)
     {
         var h = new Harness();
         var alice = h.User("alice");
         alice.SuspendedUtc = DateTimeOffset.UtcNow;
         RemoteActor Remote(string name) => new() { Uri = $"https://remote.example/users/{name}", Inbox = $"https://remote.example/users/{name}/inbox" };
         var (carol, dan) = (Remote("carol"), Remote("dan"));
+        carol.IdChangedUtc = DateTimeOffset.UtcNow;
         FederatedActivity Sent(string id, string to) => new() { ActivityId = id, Username = "alice", Type = "Follow", PayloadJson = $$"""{"object":"{{to}}"}""", Direction = ActivityDirection.Outbound, DeliveryStatus = "delivered" };
         h.Db.AddRange(carol, dan, Sent("one", "https://remote.example/@carol"), Sent("two", dan.Uri),
-            new RemoteFollow { LocalUserId = alice.Id, RemoteActorId = carol.Id, FollowActivityId = "one" },
-            new RemoteFollow { LocalUserId = alice.Id, RemoteActorId = dan.Id, FollowActivityId = "two" });
+            new RemoteFollow { LocalUserId = alice.Id, RemoteActorId = carol.Id, FollowActivityId = "one", State = state },
+            new RemoteFollow { LocalUserId = alice.Id, RemoteActorId = dan.Id, FollowActivityId = "two", State = state });
         await h.Db.SaveChangesAsync();
 
         Assert.Null(await h.Accounts.UnsuspendAsync(h.Request, alice.Id));

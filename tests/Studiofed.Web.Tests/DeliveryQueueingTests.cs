@@ -314,9 +314,9 @@ public sealed class DeliveryQueueingTests
         await Posting(db).UpdatePostAsync(Request(), post, new PostEdits(Caption: "New"));
 
         await using var after = saves.NewContext();
-        // Carol's server keeps its copy, so nobody there gets a Delete.
+        // Carol's server keeps its copy, so nobody there gets a Delete, and one Update has both edits.
         Assert.Equal(
-            [("Update", $"{InteractionKit.Carol}/inbox"), ("Update", $"{InteractionKit.Carol}/inbox")],
+            [("Update", $"{InteractionKit.Carol}/inbox")],
             (await after.FederatedActivities.Where(x => x.DestinationInbox != null && x.Type != "Create").ToListAsync()).Select(x => (x.Type, x.DestinationInbox!)));
         Assert.Equal(2, await after.FederatedActivities.CountAsync(x => x.DeliveryStatus == "cancelled"));
     }
@@ -397,7 +397,7 @@ public sealed class DeliveryQueueingTests
         await Posting(db).UpdatePostAsync(Request(), post, new PostEdits(Caption: "New"));
         await Posting(db).UpdatePostAsync(Request(), post, new PostEdits(Visibility: PostVisibility.FollowersOnly));
 
-        Assert.Equal([("Create", shared), ("Update", shared), ("Update", shared)], await DeliveredAsync(saves));
+        Assert.Equal([("Create", shared), ("Update", shared)], await DeliveredAsync(saves));
     }
 
     [Fact]
@@ -644,6 +644,51 @@ public sealed class DeliveryQueueingTests
     }
 
     // ---- helpers ----
+
+    [Fact]
+    public async Task EditingAPost_PutsTheNewContent_InWhatHasntGoneOutYet()
+    {
+        var (db, alice, saves) = New();
+        Follow(db, alice, InteractionKit.Carol);
+        await db.SaveChangesAsync();
+        var post = await CreateAsync(db);
+        // Refused once, and to be tried again in a while.
+        var retry = DateTimeOffset.UtcNow.AddHours(3);
+        var create = await db.FederatedActivities.SingleAsync(x => x.DestinationInbox != null);
+        (create.DeliveryStatus, create.DeliveryAttempts, create.NextRetryUtc) = ("failed:503", 9, retry);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        await Posting(db).UpdatePostAsync(Request(), post, new PostEdits(Caption: "Second"));
+        await Posting(db).UpdatePostAsync(Request(), post, new PostEdits(Caption: "Third"));
+
+        await using var after = saves.NewContext();
+        var rows = await after.FederatedActivities.Where(x => x.DestinationInbox != null).OrderBy(x => x.CreatedUtc).ToListAsync();
+        Assert.Equal(["Create", "Update"], rows.Select(x => x.Type));
+        Assert.All(rows, x => Assert.Contains("Third", x.PayloadJson));
+        // Not sooner, but with all its attempts again.
+        Assert.Equal((0, retry), (rows[0].DeliveryAttempts, rows[0].NextRetryUtc!.Value));
+    }
+
+    [Fact]
+    public async Task EditingAPost_StillSendsAnUpdate_AfterADeliveryThatsBeingMade()
+    {
+        var (db, alice, saves) = New();
+        Follow(db, alice, InteractionKit.Carol);
+        await db.SaveChangesAsync();
+        var post = await CreateAsync(db);
+        Assert.Single(await ClaimAsync(saves));
+        db.ChangeTracker.Clear();
+
+        await Posting(db).UpdatePostAsync(Request(), post, new PostEdits(Caption: "Second"));
+
+        await using var after = saves.NewContext();
+        var rows = await after.FederatedActivities.Where(x => x.DestinationInbox != null).OrderBy(x => x.CreatedUtc).ToListAsync();
+        // The Create may be going out as it was, so an Update follows. If it fails, it goes out as the post is now.
+        Assert.Equal(["Create", "Update"], rows.Select(x => x.Type));
+        Assert.All(rows, x => Assert.Contains("Second", x.PayloadJson));
+        Assert.True(rows[0].ClaimedUntilUtc > DateTimeOffset.UtcNow);
+    }
 
     private static FederatedActivity Waiting(ImagePost post, string inbox) => new()
     {
