@@ -5,6 +5,10 @@ namespace Studiofed.Web.Services;
 /// <summary>A stored report, and links to what it names, for the email about it.</summary>
 public sealed record ReportNotice(ModerationReport Report, IReadOnlyList<string> Links);
 
+/// <summary>
+/// Writes the emails the server sends. Each is queued with the caller's next save, so it's sent if, and only if, what it's
+/// about was saved: queue it before that save.
+/// </summary>
 public interface IEmailNotificationService
 {
     Task QueuePasswordResetAsync(LocalUser user, string resetToken, DateTimeOffset expiresUtc, CancellationToken cancellationToken = default);
@@ -29,7 +33,7 @@ public interface IEmailNotificationService
     /// <summary>An admin's question about an application, with the link to answer it.</summary>
     Task QueueSignUpQuestionAsync(string email, string username, string message, string replyLink, CancellationToken cancellationToken = default);
 
-    /// <summary>Tells an account that a policy changed (the terms of service, as on Mastodon). False while the email queue is full.</summary>
-    Task<bool> QueuePolicyChangeAsync(string email, string username, string title, DateOnly? effectiveDate, string? changelog, string pageLink, CancellationToken cancellationToken = default);
+    /// <summary>Tells an account that a policy changed (the terms of service, as on Mastodon).</summary>
+    Task QueuePolicyChangeAsync(string email, string username, string title, DateOnly? effectiveDate, string? changelog, string pageLink, CancellationToken cancellationToken = default);
 }
 

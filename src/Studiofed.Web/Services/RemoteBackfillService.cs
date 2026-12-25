@@ -50,6 +50,8 @@ public sealed class RemoteBackfillService(
                 {
                 }
 
+                await posts.CheckMediaAsync(cancellationToken: stoppingToken);
+
                 // Relayed posts past Federation:RelayedPostRetentionDays, hourly.
                 if (DateTimeOffset.UtcNow - _prunedUtc >= PruneEvery)
                 {

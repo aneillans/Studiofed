@@ -101,7 +101,7 @@ public sealed class ApiRemotePostsController(AppDbContext db, IAuthService authS
             return Unauthorized();
         }
 
-        var post = await Visible(viewer.Id).FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+        var post = await Visible(viewer.Id, undoing: !boost).FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
         if (post is null)
         {
             return NotFound();
@@ -127,7 +127,7 @@ public sealed class ApiRemotePostsController(AppDbContext db, IAuthService authS
             return Unauthorized();
         }
 
-        var post = await Visible(viewer.Id).FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+        var post = await Visible(viewer.Id, undoing: !like).FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
         if (post is null)
         {
             return NotFound();
@@ -140,7 +140,7 @@ public sealed class ApiRemotePostsController(AppDbContext db, IAuthService authS
     }
 
     // Remote posts this viewer may read, leaving out blocked accounts and servers.
-    private IQueryable<RemotePost> Visible(Guid viewerId) => VisibleTo(db, viewerId, followedOnly: false);
+    private IQueryable<RemotePost> Visible(Guid viewerId, bool undoing) => VisibleTo(db, viewerId, followedOnly: false, undoing);
 
     /// <summary>
     /// Whether the caller may read remote posts at all (everyone, unless <c>Federation:RemoteContentAccess</c> says
@@ -156,9 +156,10 @@ public sealed class ApiRemotePostsController(AppDbContext db, IAuthService authS
     /// <summary>
     /// Remote posts a viewer (or, with null, a signed-out visitor) may read: followed authors' posts, plus anyone's
     /// public and unlisted posts unless <paramref name="followedOnly"/>. Blocked accounts and suspended servers (and
-    /// their subdomains) are left out.
+    /// their subdomains) are left out, and so is a post with nothing to show until its media could be checked, unless
+    /// <paramref name="undoing"/>: a like or boost of it can be taken back all the same.
     /// </summary>
-    internal static IQueryable<RemotePost> VisibleTo(AppDbContext db, Guid? viewerId, bool followedOnly)
+    internal static IQueryable<RemotePost> VisibleTo(AppDbContext db, Guid? viewerId, bool followedOnly, bool undoing = false)
     {
         var followed = db.RemoteFollows
             .Where(f => f.LocalUserId == viewerId && f.State == RemoteFollowState.Accepted)
@@ -170,6 +171,7 @@ public sealed class ApiRemotePostsController(AppDbContext db, IAuthService authS
             .Include(x => x.Media.OrderBy(m => m.Position))
             .Where(x => followed.Contains(x.RemoteActorId)
                 || (!followedOnly && x.Visibility != RemotePostVisibility.FollowersOnly))
+            .Where(x => undoing || x.MediaCheckUtc == null || x.Media.Any(m => m.Kind == RemoteMediaKind.Image || m.Kind == RemoteMediaKind.Gif))
             .Where(x => !db.BlockedDomains.Any(b => b.Severity == DomainBlockSeverity.Suspend && (x.RemoteActor!.Domain.ToLower() == b.Domain.ToLower() || x.RemoteActor!.Domain.ToLower().EndsWith("." + b.Domain.ToLower()))))
             .Where(x => !db.BlockedUsers.Any(b => b.RemoteActorId == x.RemoteActor!.Uri));
     }

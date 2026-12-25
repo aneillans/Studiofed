@@ -415,7 +415,7 @@ public sealed class MastodonStatusesController(
             return MastodonErrors.Unauthorized();
         }
 
-        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed: true, cancellationToken);
+        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed: true, cancellationToken, undoing: true);
         if (source?.Post is { } post && post.OwnerId == viewer.Id)
         {
             if (!AppScopeFilter.Grants(HttpContext, AppScopes.WritePosts))
@@ -559,7 +559,7 @@ public sealed class MastodonStatusesController(
             return MastodonErrors.Unauthorized();
         }
 
-        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed: true, cancellationToken);
+        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed: true, cancellationToken, undoing: !like);
         if (source is null)
         {
             return MastodonErrors.NotFound();
@@ -590,7 +590,7 @@ public sealed class MastodonStatusesController(
             return MastodonErrors.Unauthorized();
         }
 
-        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed: true, cancellationToken);
+        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed: true, cancellationToken, undoing: !boost);
         if (source is null)
         {
             return MastodonErrors.NotFound();

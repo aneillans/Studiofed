@@ -6,7 +6,7 @@ namespace Studiofed.Web.Services;
 
 /// <summary>
 /// Sends queued activities: takes a batch, delivers it in parallel within the Federation:Delivery* limits, and goes
-/// straight on to the next batch while there's a backlog. Once the queue is empty it waits DeliveryIdleSeconds.
+/// straight on to the next batch while there's anything due. Once the queue is empty it waits DeliveryIdleSeconds.
 /// </summary>
 public sealed class FederationDeliveryBackgroundService(
     IServiceProvider serviceProvider,
@@ -36,7 +36,8 @@ public sealed class FederationDeliveryBackgroundService(
                     logger.LogInformation("Delivered {DeliveredCount} federated activities.", delivered);
                 }
 
-                backlog = claimed.Count >= settings.DeliveryBatchSize;
+                // Fewer than a batch can also mean that one server has more waiting than its share.
+                backlog = claimed.Count > 0;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

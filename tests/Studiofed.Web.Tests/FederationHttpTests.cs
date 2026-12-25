@@ -85,6 +85,7 @@ public sealed class FederationHttpTests
     }
 
     private const string OldCarol = "https://remote.example/@carol";
+    private const string WebFinger = "https://remote.example/.well-known/webfinger?resource=acct%3Acarol%40remote.example";
     private const string DaveFollow = "https://studiofed.example/users/dave#follows/1";
 
     [Theory]
@@ -168,7 +169,9 @@ public sealed class FederationHttpTests
         Assert.Equal("Alice", db.LocalUsers.Single(x => x.Username == "alice").DisplayName);
         var row = Assert.Single(db.RemoteActors);
         Assert.Equal((old.Id, Carol, "KEY", $"{Carol}/inbox"), (row.Id, row.Uri, row.PublicKeyPem, row.Inbox));
-        Assert.NotNull(row.OutboxFetchedUtc);
+        // Read again, for the new ids of its posts.
+        Assert.Null(row.OutboxFetchedUtc);
+        Assert.NotNull(row.IdChangedUtc);
         Assert.Equal(row.Id, Assert.Single(db.RemotePosts).RemoteActorId);
         Assert.Equal(row.Id, db.RemoteFollows.Single(x => x.FollowActivityId == DaveFollow).RemoteActorId);
         var asked = db.FederatedActivities.Single(x => x.ActivityId == DaveFollow);
@@ -224,6 +227,244 @@ public sealed class FederationHttpTests
         // Its address isn't asked again at every refresh.
         await actors.GetAsync(Carol, refresh: true);
         Assert.Single(web.Requested, OldCarol);
+    }
+
+    private static string Finger(string subject, params string[] ids)
+        => System.Text.Json.JsonSerializer.Serialize(new { subject, links = ids.Select(x => new { rel = "self", type = "application/activity+json", href = x }) });
+
+    private static RemoteActor OldRow(string type = "Person")
+        => new() { Uri = OldCarol, Type = type, Username = "carol", Domain = "remote.example", Inbox = $"{OldCarol}/inbox", FetchedUtc = DateTimeOffset.UtcNow.AddDays(-2) };
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.Gone)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    public async Task Actor_WithANewId_IsTheSame_WhenItsServerGivesThatForTheHandle(HttpStatusCode oldAddress)
+    {
+        var db = TestInbox.NewDb();
+        var (old, alice) = (OldRow(), new LocalUser { Username = "alice" });
+        db.AddRange(old, alice, new RemoteFollow { LocalUserId = alice.Id, RemoteActorId = old.Id, State = RemoteFollowState.Accepted, FollowActivityId = DaveFollow });
+        await db.SaveChangesAsync();
+        // Its handles can be on another domain than its ids.
+        var web = new Web().Page(Carol, Actor(Carol, "KEY"), ActivityJson).Answer(OldCarol, oldAddress).Page(WebFinger, Finger("acct:Carol@example.org", Carol), "application/jrd+json");
+        var actors = Actors(db, web);
+
+        var found = await actors.GetAsync(Carol);
+
+        Assert.Equal((old.Id, Carol), (found!.Id, found.Uri));
+        db.ChangeTracker.Clear();
+        var row = Assert.Single(db.RemoteActors);
+        Assert.Null(row.OutboxFetchedUtc);
+        // Still followed, and its server is asked again, as it may not have kept its followers.
+        Assert.Equal((old.Id, RemoteFollowState.Accepted), (db.RemoteFollows.Single().RemoteActorId, db.RemoteFollows.Single().State));
+        var asked = Assert.Single(db.FederatedActivities);
+        Assert.Equal(("Follow", $"{Carol}/inbox"), (asked.Type, asked.DestinationInbox));
+        Assert.Contains(DaveFollow, asked.PayloadJson);
+
+        // The first post under the new id is kept.
+        var options = Microsoft.Extensions.Options.Options.Create(new FederationOptions());
+        await new RemotePosts(db, actors, options, NullLogger<RemotePosts>.Instance).HandleAsync(System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            type = "Create",
+            actor = Carol,
+            @object = new
+            {
+                id = "https://remote.example/notes/9",
+                type = "Note",
+                attributedTo = Carol,
+                to = new[] { "https://www.w3.org/ns/activitystreams#Public" },
+                attachment = new[] { new { type = "Document", mediaType = "image/jpeg", url = "https://remote.example/a.jpg" } }
+            }
+        }), forwardedByRelay: false);
+        Assert.Equal(old.Id, Assert.Single(db.RemotePosts).RemoteActorId);
+    }
+
+    [Theory]
+    [InlineData("OLD", true, false, false)]
+    [InlineData("OLD", false, false, true)]
+    // The same key shows that it's the same person. An alias doesn't, as the new one gives it.
+    [InlineData("KEY", true, false, true)]
+    [InlineData("OLD", true, true, false)]
+    // A limited server's follows are approved by hand by everyone.
+    [InlineData("OLD", false, false, false, true)]
+    [InlineData("KEY", false, false, true, true)]
+    public async Task AnApprovedFollower_WithANewId_IsApprovedAgain_UnlessItsCertainlyThem(string oldKey, bool byHand, bool alias, bool stays, bool limited = false)
+    {
+        var db = TestInbox.NewDb();
+        if (limited)
+        {
+            db.BlockedDomains.Add(new BlockedDomain { Domain = "remote.example", Severity = DomainBlockSeverity.Silence });
+        }
+
+        var old = OldRow();
+        old.PublicKeyPem = oldKey;
+        var alice = new LocalUser { Username = "alice", AutoApproveFollows = !byHand };
+        db.AddRange(old, alice,
+            new FollowRequest { LocalUserId = alice.Id, RemoteActorId = OldCarol, RemoteInbox = old.Inbox, ActivityId = "in", Approved = true },
+            new FederatedActivity { ActivityId = "waiting", Username = "alice", Type = "Create", PayloadJson = "{}", Direction = ActivityDirection.Outbound, DestinationInbox = old.Inbox });
+        await db.SaveChangesAsync();
+        var actor = alias ? Actor(Carol, "KEY").Replace("\"type\":\"Person\"", $"\"type\":\"Person\",\"alsoKnownAs\":[\"{OldCarol}\"]") : Actor(Carol, "KEY");
+        var web = new Web().Page(Carol, actor, ActivityJson).Answer(OldCarol, HttpStatusCode.Gone).Page(WebFinger, Finger("acct:carol@remote.example", Carol), "application/jrd+json");
+
+        await Actors(db, web).GetAsync(OldCarol);
+
+        db.ChangeTracker.Clear();
+        var follow = Assert.Single(db.FollowRequests);
+        Assert.Equal((Carol, stays, false), (follow.RemoteActorId, follow.Approved, follow.Rejected));
+        // Nor is what was on its way to them sent to who may be someone else.
+        Assert.Equal(stays ? $"{Carol}/inbox" : $"{OldCarol}/inbox", db.FederatedActivities.Single(x => x.ActivityId == "waiting").DestinationInbox);
+    }
+
+    [Fact]
+    public async Task AServerThatGoesBackAndForthBetweenIds_DoesntHaveItsOutboxReadEachTime()
+    {
+        var db = TestInbox.NewDb();
+        db.Add(OldRow());
+        await db.SaveChangesAsync();
+        var service = new ActivityPubService(InteractionKit.Options());
+        RemoteActor As(string uri) => new() { Uri = uri, Username = "carol", Inbox = $"{uri}/inbox" };
+
+        await RemoteActorIds.MoveAsync(db, OldCarol, As(Carol), service, null, []);
+        db.ChangeTracker.Clear();
+        var row = await db.RemoteActors.SingleAsync();
+        Assert.Null(row.OutboxFetchedUtc);
+        row.OutboxFetchedUtc = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync();
+
+        await RemoteActorIds.MoveAsync(db, Carol, As(OldCarol), service, null, []);
+
+        db.ChangeTracker.Clear();
+        row = await db.RemoteActors.SingleAsync();
+        Assert.Equal(OldCarol, row.Uri);
+        Assert.NotNull(row.OutboxFetchedUtc);
+    }
+
+    public static TheoryData<string, string> OtherAnswers => new()
+    {
+        { "Person", Finger("acct:carol@remote.example", OldCarol) },
+        { "Person", Finger("acct:someone@remote.example", Carol) },
+        // As Lemmy answers for a user and a community of the same name.
+        { "Person", Finger("acct:carol@remote.example", Carol, OldCarol) },
+        { "Group", Finger("acct:carol@remote.example", Carol) },
+        { "Person", """{"subject":"acct:carol@remote.example","links":["x",{"rel":"self"},null]}""" }
+    };
+
+    [Theory]
+    [MemberData(nameof(OtherAnswers))]
+    public async Task Actor_SharingAHandle_IsKept_WhenItsServerDoesntSayTheyreTheSame(string type, string answer)
+    {
+        var db = TestInbox.NewDb();
+        db.Add(OldRow(type));
+        await db.SaveChangesAsync();
+        var web = new Web().Page(Carol, Actor(Carol, "KEY"), ActivityJson).Page(WebFinger, answer, "application/jrd+json");
+
+        await Actors(db, web).GetAsync(Carol);
+
+        db.ChangeTracker.Clear();
+        Assert.Equal(2, db.RemoteActors.Count());
+    }
+
+    [Fact]
+    public async Task Actor_WhoseIdIsGone_MovesToTheOneItsServerGivesNow()
+    {
+        var db = TestInbox.NewDb();
+        var old = OldRow();
+        db.Add(old);
+        await db.SaveChangesAsync();
+        var web = new Web().Page(Carol, Actor(Carol, "KEY"), ActivityJson).Answer(OldCarol, HttpStatusCode.Gone).Page(WebFinger, Finger("acct:carol@remote.example", Carol), "application/jrd+json");
+
+        var found = await Actors(db, web).GetAsync(OldCarol);
+
+        Assert.Equal((old.Id, Carol), (found!.Id, found.Uri));
+        Assert.Single(db.RemoteActors);
+    }
+
+    [Fact]
+    public async Task Actor_WhoseIdIsGone_IsntMovedToOneWhoseNameDiffersInCase()
+    {
+        var db = TestInbox.NewDb();
+        var old = OldRow();
+        old.Username = "Carol";
+        db.Add(old);
+        await db.SaveChangesAsync();
+        var web = new Web().Page(Carol, Actor(Carol, "KEY"), ActivityJson).Answer(OldCarol, HttpStatusCode.Gone)
+            .Page(WebFinger.Replace("carol", "Carol"), Finger("acct:Carol@remote.example", Carol), "application/jrd+json");
+
+        Assert.Null(await Actors(db, web).GetAsync(OldCarol));
+
+        Assert.Contains(Carol, web.Requested);
+        Assert.Empty(db.RemoteActors);
+    }
+
+    [Fact]
+    public async Task Actor_WhoseIdIsGone_IsntMovedToAnAddressThatCantBeTrusted()
+    {
+        const string plain = "http://remote.example/users/carol";
+        var db = TestInbox.NewDb();
+        db.Add(OldRow());
+        await db.SaveChangesAsync();
+        var web = new Web().Page(plain, Actor(plain, "KEY"), ActivityJson).Answer(OldCarol, HttpStatusCode.Gone).Page(WebFinger, Finger("acct:carol@remote.example", plain), "application/jrd+json");
+
+        await Actors(db, web).GetAsync(OldCarol);
+
+        Assert.DoesNotContain(plain, web.Requested);
+        Assert.DoesNotContain(db.RemoteActors, x => x.Uri == plain);
+    }
+
+    [Theory]
+    [InlineData("robert", false)]
+    // Both have the name, and their server says which is the one in use.
+    [InlineData("carol", true)]
+    public async Task Actor_WhoseOldNameSomeoneElseHasNow_IsKept(string nameNow, bool same)
+    {
+        var db = TestInbox.NewDb();
+        var old = OldRow();
+        db.Add(old);
+        await db.SaveChangesAsync();
+        var web = new Web().Page(Carol, Actor(Carol, "KEY"), ActivityJson)
+            .Page(OldCarol, Actor(OldCarol, "OLD").Replace("\"preferredUsername\":\"carol\"", $"\"preferredUsername\":\"{nameNow}\""), ActivityJson)
+            .Page(WebFinger, Finger("acct:carol@remote.example", Carol), "application/jrd+json");
+
+        await Actors(db, web).GetAsync(Carol);
+
+        db.ChangeTracker.Clear();
+        Assert.Equal(same ? [Carol] : new[] { Carol, OldCarol }.Order(), db.RemoteActors.Select(x => x.Uri).ToList().Order());
+        Assert.Equal(same ? Carol : OldCarol, db.RemoteActors.Single(x => x.Id == old.Id).Uri);
+    }
+
+    [Fact]
+    public async Task Actor_WhoseNameDiffersInCase_IsKept_UnlessItsAddressSaysTheyreTheSame()
+    {
+        var db = TestInbox.NewDb();
+        var old = OldRow();
+        old.Username = "Carol";
+        db.Add(old);
+        await db.SaveChangesAsync();
+        var web = new Web().Page(Carol, Actor(Carol, "KEY"), ActivityJson).Page(OldCarol, Actor(OldCarol, "OLD"), ActivityJson)
+            .Page(WebFinger, Finger("acct:carol@remote.example", Carol), "application/jrd+json");
+
+        await Actors(db, web).GetAsync(Carol);
+
+        Assert.Equal(2, db.RemoteActors.Count());
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound, true)]
+    [InlineData(HttpStatusCode.Gone, true)]
+    // It can't say yet, and another row has the handle: that may be what this one is now.
+    [InlineData(HttpStatusCode.ServiceUnavailable, false)]
+    public async Task Actor_WhoseIdIsGone_IsRemoved_OnceItsServerHasNoOtherForIt(HttpStatusCode webFinger, bool removed)
+    {
+        var db = TestInbox.NewDb();
+        db.AddRange(OldRow(), new RemoteActor { Uri = Carol, Username = "carol", Domain = "remote.example", Inbox = $"{Carol}/inbox" });
+        await db.SaveChangesAsync();
+        var web = new Web().Answer(OldCarol, HttpStatusCode.Gone).Answer(WebFinger, webFinger);
+
+        var found = await Actors(db, web).GetAsync(OldCarol);
+
+        Assert.Equal(removed, found is null);
+        Assert.Equal(removed ? 1 : 2, db.RemoteActors.Count());
     }
 
     [Fact]
@@ -349,6 +590,63 @@ public sealed class FederationHttpTests
     }
 
     [Fact]
+    public async Task APost_WhoseAuthorTurnsOutToHaveANewIdAsItsSaved_IsntStoredTwice()
+    {
+        var published = DateTimeOffset.Parse("2026-12-01T10:00:00Z");
+        var before = new SaveHook();
+        var db = Hooked(before);
+        var (alice, row, kept) = (new LocalUser { Username = "alice" }, new RemoteActor { Uri = Carol, Username = "carol", Domain = "remote.example", Inbox = $"{Carol}/inbox" }, OldRow());
+        db.AddRange(alice, row, new RemoteFollow { LocalUserId = alice.Id, RemoteActorId = row.Id, State = RemoteFollowState.Accepted, FollowActivityId = DaveFollow });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var stored = new RemotePost
+        {
+            RemoteActorId = kept.Id,
+            Uri = "https://remote.example/notes/1",
+            PublishedUtc = published,
+            ReceivedUtc = published,
+            Media = [new RemotePostMedia { Url = "https://remote.example/a.jpg" }]
+        };
+        before.Saving = context =>
+        {
+            if (!context.ChangeTracker.Entries<RemotePost>().Any(x => x.State == EntityState.Added))
+            {
+                return;
+            }
+
+            // The author's two rows become one, as RemoteActorIds.MoveAsync does it.
+            before.Saving = null;
+            using var other = RemoteActorIds.NewContext((AppDbContext)context);
+            other.RemoteActors.Remove(other.RemoteActors.Single());
+            other.SaveChanges();
+            (kept.Uri, kept.IdChangedUtc) = (Carol, DateTimeOffset.UtcNow);
+            other.AddRange(kept, stored);
+            other.SaveChanges();
+            throw new DbUpdateException("The author isn't there");
+        };
+
+        await new RemotePosts(db, Actors(db, new Web().Page(Carol, Actor(Carol, "KEY"), ActivityJson)), InteractionKit.Options(), NullLogger<RemotePosts>.Instance)
+            .HandleAsync(System.Text.Json.JsonSerializer.SerializeToElement(new
+            {
+                type = "Create",
+                actor = Carol,
+                @object = new
+                {
+                    id = "https://remote.example/notes/new-1",
+                    type = "Note",
+                    attributedTo = Carol,
+                    published,
+                    to = new[] { "https://www.w3.org/ns/activitystreams#Public" },
+                    attachment = new[] { new { type = "Document", mediaType = "image/jpeg", url = "https://remote.example/a.jpg" } }
+                }
+            }), forwardedByRelay: false);
+
+        db.ChangeTracker.Clear();
+        var post = Assert.Single(db.RemotePosts);
+        Assert.Equal((stored.Id, "https://remote.example/notes/new-1"), (post.Id, post.Uri));
+    }
+
+    [Fact]
     public async Task Follow_OfAnActorWhoseRowIsReplaced_IsOfTheOneKept()
     {
         var db = TestInbox.NewDb();
@@ -443,7 +741,7 @@ public sealed class FederationHttpTests
         var web = new Web().Page(OldCarol, actor, ActivityJson).Page(Carol, actor, ActivityJson);
         var found = await Actors(db, web).GetByKeyIdAsync($"{Carol}#main-key");
 
-        Assert.Equal([OldCarol], web.Requested);
+        Assert.Equal([WebFinger, OldCarol], web.Requested);
         db.ChangeTracker.Clear();
         row = Assert.Single(db.RemoteActors);
         Assert.Equal((row.Id, Carol), (found!.Id, row.Uri));
@@ -672,6 +970,14 @@ public sealed class FederationHttpTests
     }
 
     [Theory]
+    [InlineData(HttpStatusCode.NotFound, true)]
+    [InlineData(HttpStatusCode.Forbidden, false)]
+    [InlineData(HttpStatusCode.TooManyRequests, null)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, null)]
+    public async Task WhetherSomethingIsGone_IsUnknown_WhileItsServerIsBusyOrFailing(HttpStatusCode status, bool? gone)
+        => Assert.Equal(gone, await Actors(TestInbox.NewDb(), new Web { Status = status }.Page(Carol, "", ActivityJson)).WhetherGoneAsync(Carol));
+
+    [Theory]
     [InlineData("https://remote.example/people/carol", true)]
     [InlineData("https://elsewhere.example/carol", false)]
     public async Task Objects_AreReadFromTheServerAsked(string answeredBy, bool read)
@@ -760,6 +1066,145 @@ public sealed class FederationHttpTests
 
         Assert.Equal(outcome, db.FederatedActivities.Single().DeliveryStatus);
         Assert.Equal([FederationNetwork.DeliveryClient], web.Clients);
+    }
+
+    private static (FederationDeliveryService Service, ServerFailures Failures) Delivery(AppDbContext db, Web web)
+    {
+        var options = InteractionKit.Options();
+        var failures = new ServerFailures(db);
+        return (new FederationDeliveryService(
+            new PostgresActivityRepository(db), new PostgresUserRepository(db), new PostgresFollowRequestRepository(db),
+            new ActivityPubService(options), new ActivityPubSignatureService(), new PostgresDeliveryRepository(db),
+            web, new PublicUrls(options), NullLogger<FederationDeliveryService>.Instance, new InstanceActor(db), serverFailures: failures), failures);
+    }
+
+    private static FederatedActivity Queue(AppDbContext db, string type = "Accept", int attempts = 0)
+    {
+        var activity = new FederatedActivity
+        {
+            ActivityId = Guid.NewGuid().ToString(),
+            Username = InstanceActor.ActivityUsername,
+            Type = type,
+            PayloadJson = "{}",
+            Direction = ActivityDirection.Outbound,
+            DestinationInbox = $"{Carol}/inbox",
+            DeliveryAttempts = attempts
+        };
+        db.FederatedActivities.Add(activity);
+        db.SaveChanges();
+        return activity;
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, true)]
+    [InlineData(HttpStatusCode.Gone, true)]
+    [InlineData(HttpStatusCode.NotImplemented, true)]
+    [InlineData(HttpStatusCode.Unauthorized, false)]
+    [InlineData(HttpStatusCode.RequestTimeout, false)]
+    [InlineData(HttpStatusCode.TooManyRequests, false)]
+    [InlineData(HttpStatusCode.BadGateway, false)]
+    public async Task ARefusedDelivery_IsOnlyTriedAgain_WhenThatCanHelp(HttpStatusCode status, bool permanent)
+    {
+        var db = TestInbox.NewDb();
+        Queue(db);
+        db.ServerFailures.Add(new ServerFailure { Host = "remote.example", Days = 3, LastDay = new DateOnly(2026, 1, 1) });
+        await db.SaveChangesAsync();
+
+        await Delivery(db, new Web().Answer($"{Carol}/inbox", status)).Service.DeliverPendingAsync();
+
+        var row = db.FederatedActivities.AsNoTracking().Single();
+        Assert.Equal(permanent, row.DeliveryStatus.StartsWith("dead_letter:"));
+        Assert.Equal(permanent, row.NextRetryUtc is null);
+        // A server that refuses can be reached.
+        Assert.Equal(permanent ? null : 4, db.ServerFailures.SingleOrDefault()?.Days);
+    }
+
+    [Fact]
+    public async Task ADeliveryCancelledWhileItsMade_StaysCancelled_WhenItsRefused()
+    {
+        var db = TestInbox.NewDb();
+        var activity = Queue(db);
+        activity.DeliveryStatus = DeliveryStates.Cancelled;
+        activity.ClaimedUntilUtc = DateTimeOffset.UtcNow.AddMinutes(5);
+        await db.SaveChangesAsync();
+
+        await new PostgresActivityRepository(db).MarkAsDeadLetterAsync(activity.Id, "Refused: HTTP 403");
+
+        Assert.Equal((DeliveryStates.Cancelled, null), (activity.DeliveryStatus, activity.ClaimedUntilUtc));
+    }
+
+    [Theory]
+    [InlineData(DeliveryRetries.MaxAttempts - 2, "failed:503")]
+    [InlineData(DeliveryRetries.MaxAttempts - 1, "dead_letter:")]
+    public async Task ADelivery_IsGivenUp_AfterItsLastAttempt(int before, string status)
+    {
+        var db = TestInbox.NewDb();
+        Queue(db, attempts: before);
+
+        await Delivery(db, new Web().Answer($"{Carol}/inbox", HttpStatusCode.ServiceUnavailable)).Service.DeliverPendingAsync();
+
+        Assert.StartsWith(status, db.FederatedActivities.AsNoTracking().Single().DeliveryStatus);
+    }
+
+    [Fact]
+    public void Retries_GoOnForMoreThanTwoDays()
+    {
+        var total = TimeSpan.Zero;
+        for (var failures = 1; failures < DeliveryRetries.MaxAttempts; failures++)
+        {
+            total += DeliveryRetries.DelayAfter(failures);
+        }
+
+        Assert.InRange(total, TimeSpan.FromDays(2), TimeSpan.FromDays(4));
+        Assert.InRange(DeliveryRetries.DelayAfter(1), TimeSpan.FromSeconds(16), TimeSpan.FromSeconds(17));
+    }
+
+    [Fact]
+    public async Task AServer_ThatFailsOnSevenDays_GetsOnlyFollows_UntilItWorks()
+    {
+        var db = TestInbox.NewDb();
+        var (service, failures) = Delivery(db, new Web().Answer($"{Carol}/inbox", HttpStatusCode.ServiceUnavailable));
+        await failures.FailedAsync($"{Carol}/inbox");
+        await failures.FailedAsync($"{Carol}/inbox");
+        var server = db.ServerFailures.Single();
+        // Once a day, however many fail.
+        Assert.Equal(("remote.example", 1), (server.Host, server.Days));
+        (server.Days, server.LastDay) = (ServerFailures.MaxDays - 1, server.LastDay.AddDays(-1));
+        Queue(db);
+        await service.DeliverPendingAsync();
+        Assert.Equal(ServerFailures.MaxDays, db.ServerFailures.Single().Days);
+
+        // Tried again each day, as nothing it sends may tell that it works.
+        Assert.True(await failures.IsUnavailableAsync($"{Carol}/inbox"));
+        db.ServerFailures.Single().LastDay = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-1);
+        await db.SaveChangesAsync();
+        Assert.False(await failures.IsUnavailableAsync($"{Carol}/inbox"));
+        await failures.FailedAsync($"{Carol}/inbox");
+
+        var web = new Web { [$"{Carol}/inbox"] = () => new StringContent("") };
+        (service, failures) = Delivery(db, web);
+        var skipped = Queue(db);
+        await service.DeliverPendingAsync();
+        Assert.Empty(web.Requested);
+        Assert.StartsWith("dead_letter:", db.FederatedActivities.AsNoTracking().Single(x => x.Id == skipped.Id).DeliveryStatus);
+
+        // An admin who tries again lifts it, either way.
+        await new PostgresActivityRepository(db).RequeueDeadLetterAsync(skipped.Id);
+        Assert.Empty(db.ServerFailures);
+        db.ServerFailures.Add(new ServerFailure { Host = "remote.example", Days = ServerFailures.MaxDays, LastDay = DateOnly.FromDateTime(DateTime.UtcNow) });
+        await db.SaveChangesAsync();
+        await new PostgresActivityRepository(db).MarkAsDeadLetterAsync(skipped.Id, "ServerUnavailable");
+        Assert.True(await new PostgresFederationMonitor(db).RetryNowAsync(skipped.Id));
+        Assert.Empty(db.ServerFailures);
+        db.ServerFailures.Add(new ServerFailure { Host = "remote.example", Days = ServerFailures.MaxDays, LastDay = DateOnly.FromDateTime(DateTime.UtcNow) });
+        db.FederatedActivities.RemoveRange(db.FederatedActivities);
+        await db.SaveChangesAsync();
+
+        Queue(db, "Follow");
+        await service.DeliverPendingAsync();
+        Assert.Single(web.Requested);
+        Assert.Empty(db.ServerFailures);
+        Assert.False(await failures.IsUnavailableAsync($"{Carol}/inbox"));
     }
 
     private static string Actor(string id, string key, string? keyId = null)

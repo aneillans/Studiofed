@@ -20,8 +20,11 @@ public static class RemoteActorIds
     /// </summary>
     public static AppDbContext NewContext(AppDbContext db) => new((DbContextOptions<AppDbContext>)db.GetService<IDbContextOptions>());
 
-    /// <summary>The inboxes the actor had before the move, but only those whose deliveries are its server's to redirect.</summary>
-    public sealed record OldInboxes(string? Inbox, string? SharedInbox);
+    /// <summary>
+    /// The inboxes the actor had before the move, but only those whose deliveries are its server's to redirect. What the
+    /// accounts here in <paramref name="Except"/> sent isn't redirected.
+    /// </summary>
+    public sealed record OldInboxes(string? Inbox, string? SharedInbox, IReadOnlyCollection<string>? Except = null);
 
     /// <summary>
     /// Gives the row stored as <paramref name="oldUri"/> the id and profile of <paramref name="actor"/>, and moves what
@@ -29,9 +32,12 @@ public static class RemoteActorIds
     /// its key. If the new id has a row too, its things are added to this one and it's removed. The caller's context isn't
     /// changed. Follow it with <see cref="MoveLateAsync"/>, given what this returns: null if another request did the move.
     /// <paramref name="configured"/> gives this server's address if the settings do, and <paramref name="relayInboxes"/> are
-    /// the relays named in the settings.
+    /// the relays named in the settings. A handle can have been given to someone else, so unless
+    /// <paramref name="addressSays"/>, or the actor has the same key, accounts here that approve followers themselves, or
+    /// have to as its server is limited, are asked to approve this one again. That it names the old id as its own proves
+    /// nothing, as anyone can.
     /// </summary>
-    public static async Task<OldInboxes?> MoveAsync(AppDbContext caller, string oldUri, RemoteActor actor, IActivityPubService activityPub, HttpRequest? configured, IReadOnlyCollection<string> relayInboxes, CancellationToken cancellationToken = default)
+    public static async Task<OldInboxes?> MoveAsync(AppDbContext caller, string oldUri, RemoteActor actor, IActivityPubService activityPub, HttpRequest? configured, IReadOnlyCollection<string> relayInboxes, bool addressSays = true, CancellationToken cancellationToken = default)
     {
         await using var db = NewContext(caller);
         await using var transaction = db.Database.IsNpgsql() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
@@ -47,6 +53,17 @@ public static class RemoteActorIds
         }
 
         var inboxes = new OldInboxes(await TheirsAsync(row.Inbox), await TheirsAsync(row.SharedInbox));
+
+        if (!addressSays && (row.PublicKeyPem is null || row.PublicKeyPem.Trim() != actor.PublicKeyPem?.Trim()))
+        {
+            // The same as for a new follow: see FederationInboxService.
+            var limited = (await DomainBlocks.RuleForAsync(db, newUri, cancellationToken))?.Severity == DomainBlockSeverity.Silence;
+            var approvals = await db.FollowRequests.IgnoreQueryFilters().Include(x => x.LocalUser)
+                .Where(x => x.FollowerUserId == null && x.RemoteActorId == oldUri && x.Approved && (limited || !x.LocalUser!.AutoApproveFollows))
+                .ToListAsync(cancellationToken);
+            approvals.ForEach(x => (x.Approved, x.ApprovedUtc) = (false, null));
+            inboxes = inboxes with { Except = [.. approvals.Select(x => x.LocalUser!.Username)] };
+        }
 
         // A server can also announce the new id with a Move, which isn't one to somewhere else.
         if (row.MovedToUri == newUri)
@@ -64,7 +81,6 @@ public static class RemoteActorIds
 
             row.MovedToUri = other.MovedToUri ?? row.MovedToUri;
             row.MoveHandledUtc = other.MoveHandledUtc ?? row.MoveHandledUtc;
-            row.OutboxFetchedUtc = other.OutboxFetchedUtc ?? row.OutboxFetchedUtc;
             await MergeRowsAsync(db, other, row, cancellationToken);
 
             // Removing a row takes what still points at it along, so the changes above have to be seen first. Its id is
@@ -77,6 +93,16 @@ public static class RemoteActorIds
         RemoteActors.Copy(actor, row);
         row.Uri = newUri;
         row.OldIdsDueUtc = actor.OldIdsDueUtc;
+
+        // Its posts can have new ids too. Reading its outbox again finds the latest ones: see RemotePosts.TakeNewIdAsync.
+        // Reading it can bring on another move, so a server that goes back and forth between ids isn't read each time.
+        var now = DateTimeOffset.UtcNow;
+        if (row.IdChangedUtc is not { } last || now - last > TimeSpan.FromHours(1))
+        {
+            row.OutboxFetchedUtc = null;
+        }
+
+        row.IdChangedUtc = now;
         if (row.MovedToUri == oldUri || row.MovedToUri == newUri)
         {
             row.MovedToUri = null;
@@ -87,7 +113,7 @@ public static class RemoteActorIds
 
         // Before the deliveries are read, as each Follow has to be read when it's locked. Suspended accounts ask when
         // they're back: see AskPendingAsync.
-        foreach (var follow in await db.RemoteFollows.Include(x => x.LocalUser).Where(x => x.RemoteActorId == row.Id && x.State == RemoteFollowState.Pending).ToListAsync(cancellationToken))
+        foreach (var follow in await db.RemoteFollows.Include(x => x.LocalUser).Where(x => x.RemoteActorId == row.Id).ToListAsync(cancellationToken))
         {
             await AskAgainAsync(db, follow, row, activityPub, configured, cancellationToken);
         }
@@ -139,13 +165,13 @@ public static class RemoteActorIds
     }
 
     /// <summary>
-    /// Asks again for the account's unanswered follows of actors that got a new id while it was suspended, when nothing
+    /// Asks again for the account's follows of actors that got a new id while it was suspended, when nothing
     /// could be sent for it. Saved with the caller's changes.
     /// </summary>
     public static async Task AskPendingAsync(AppDbContext db, LocalUser user, IActivityPubService activityPub, HttpRequest request, CancellationToken cancellationToken = default)
     {
         var follows = await db.RemoteFollows.IgnoreQueryFilters().Include(x => x.RemoteActor)
-            .Where(x => x.LocalUserId == user.Id && x.State == RemoteFollowState.Pending)
+            .Where(x => x.LocalUserId == user.Id && (x.State == RemoteFollowState.Pending || x.RemoteActor!.IdChangedUtc != null))
             .ToListAsync(cancellationToken);
         foreach (var follow in follows)
         {
@@ -273,8 +299,9 @@ public static class RemoteActorIds
                 return;
             }
 
+            var except = old.Except ?? [];
             var waiting = await db.FederatedActivities
-                .Where(x => x.Direction == ActivityDirection.Outbound && x.DestinationInbox == from
+                .Where(x => x.Direction == ActivityDirection.Outbound && x.DestinationInbox == from && !except.Contains(x.Username)
                     && (x.DeliveryStatus == "pending" || x.DeliveryStatus.StartsWith("failed:")))
                 .ToListAsync(cancellationToken);
             foreach (var activity in waiting)
@@ -292,10 +319,11 @@ public static class RemoteActorIds
             ? Accounts.RequestFor(uri.GetLeftPart(UriPartial.Authority))
             : otherwise;
 
-    // A follow they haven't answered is asked again of the new id. It keeps its own id, which an answer names.
+    // Every follow is asked again of the new id, also one that was accepted: a server that gave out new ids may not have
+    // kept its followers. It keeps its state, and its own id, which an answer names.
     private static async Task AskAgainAsync(AppDbContext db, RemoteFollow follow, RemoteActor current, IActivityPubService activityPub, HttpRequest? configured, CancellationToken cancellationToken)
     {
-        if (follow.State != RemoteFollowState.Pending || follow.LocalUser is not { SuspendedUtc: null, DeletedUtc: null } user
+        if (follow.LocalUser is not { SuspendedUtc: null, DeletedUtc: null } user
             || await IsAskedAsync(db, follow, current.Uri, cancellationToken)
             || AddressOf(follow, configured) is not { } address)
         {

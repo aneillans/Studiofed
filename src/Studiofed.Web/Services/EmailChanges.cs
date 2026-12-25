@@ -91,18 +91,18 @@ public sealed class EmailChanges(
             user.PendingEmail = address;
             user.EmailChangeTokenHash = Passwords.HashToken(token);
             user.EmailChangeExpiresUtc = DateTimeOffset.UtcNow + LinkLifetime;
+            await email.QueueEmailChangeAsync(address, user.Username, urls.Absolute(request, $"/confirm-new-email?token={Uri.EscapeDataString(token)}"), cancellationToken);
+            if (!string.IsNullOrWhiteSpace(user.Email))
+            {
+                await email.QueueEmailChangeNoticeAsync(user.Email, user.Username, address, cancellationToken);
+            }
+
             await db.SaveChangesAsync(cancellationToken);
             return null;
         }, cancellationToken);
         if (refused is not null || !sendsEmail)
         {
             return new(refused, EmailChangeOutcome.Changed);
-        }
-
-        await email.QueueEmailChangeAsync(address, user.Username, urls.Absolute(request, $"/confirm-new-email?token={Uri.EscapeDataString(token)}"), cancellationToken);
-        if (!string.IsNullOrWhiteSpace(user.Email))
-        {
-            await email.QueueEmailChangeNoticeAsync(user.Email, user.Username, address, cancellationToken);
         }
 
         logger.LogInformation("User {Username} asked to change their email address", user.Username);

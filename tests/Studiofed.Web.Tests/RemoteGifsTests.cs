@@ -57,7 +57,8 @@ public sealed class RemoteGifsTests
         Assert.True(await gifs.IsGifAsync("https://media.example/gif.mp4"));
         Assert.False(await gifs.IsGifAsync("https://media.example/talk.mp4"));
         Assert.False(await gifs.IsGifAsync("https://media.example/gone.mp4"));
-        Assert.False(await gifs.IsGifAsync("https://media.example/refused.mp4"));
+        // Not an answer: it may give the file in a while.
+        Assert.Null(await gifs.IsGifAsync("https://media.example/refused.mp4"));
         Assert.All(http.Ranges, range => Assert.Equal($"bytes=0-{RemoteGifs.PrefixBytes - 1}", range));
     }
 

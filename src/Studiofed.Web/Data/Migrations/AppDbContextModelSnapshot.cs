@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261225090426_OriginEditTimes";
+    public override string LastMigrationId => "20261225133855_ReliableDelivery";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1224,6 +1224,58 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("OAuthCodes");
             });
 
+        modelBuilder.Entity("Studiofed.Web.Models.OutgoingEmail", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<int>("Attempts")
+                    .HasColumnType("integer");
+
+                b.Property<string>("Body")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<bool>("Bulk")
+                    .HasColumnType("boolean");
+
+                b.Property<DateTimeOffset>("CreatedUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTimeOffset>("ExpiresUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("LastError")
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.Property<DateTimeOffset>("NextAttemptUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Recipient")
+                    .IsRequired()
+                    .HasMaxLength(320)
+                    .HasColumnType("character varying(320)");
+
+                b.Property<string>("Subject")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Topic")
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Topic")
+                    .HasFilter("\"Topic\" IS NOT NULL");
+
+                b.HasIndex("Bulk", "NextAttemptUtc");
+
+                b.ToTable("OutgoingEmails");
+            });
+
         modelBuilder.Entity("Studiofed.Web.Models.Passkey", b =>
             {
                 b.Property<Guid>("Id")
@@ -1519,6 +1571,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<string>("HeaderUrl")
                     .HasColumnType("text");
 
+                b.Property<DateTimeOffset?>("IdChangedUtc")
+                    .HasColumnType("timestamp with time zone");
+
                 b.Property<string>("Inbox")
                     .IsRequired()
                     .HasColumnType("text");
@@ -1681,6 +1736,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(32)
                     .HasColumnType("character varying(32)");
 
+                b.Property<DateTimeOffset?>("MediaCheckUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("MediaChecks")
+                    .HasColumnType("integer");
+
                 b.Property<string>("Mentions")
                     .IsRequired()
                     .ValueGeneratedOnAdd()
@@ -1689,6 +1750,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<DateTimeOffset?>("OriginUpdatedUtc")
                     .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("PendingMedia")
+                    .HasColumnType("jsonb");
 
                 b.Property<DateTimeOffset>("PublishedUtc")
                     .HasColumnType("timestamp with time zone");
@@ -1724,6 +1788,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("text");
 
                 b.HasKey("Id");
+
+                b.HasIndex("MediaCheckUtc")
+                    .HasFilter("\"MediaCheckUtc\" IS NOT NULL");
 
                 b.HasIndex("PublishedUtc");
 
@@ -1838,6 +1905,23 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("RemotePostId", "Position");
 
                 b.ToTable("RemotePostMedia");
+            });
+
+        modelBuilder.Entity("Studiofed.Web.Models.ServerFailure", b =>
+            {
+                b.Property<string>("Host")
+                    .HasMaxLength(300)
+                    .HasColumnType("character varying(300)");
+
+                b.Property<int>("Days")
+                    .HasColumnType("integer");
+
+                b.Property<DateOnly>("LastDay")
+                    .HasColumnType("date");
+
+                b.HasKey("Host");
+
+                b.ToTable("ServerFailures");
             });
 
         modelBuilder.Entity("Studiofed.Web.Models.ServerRule", b =>

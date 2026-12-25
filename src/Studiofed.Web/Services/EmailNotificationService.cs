@@ -6,7 +6,7 @@ using Microsoft.Extensions.Options;
 namespace Studiofed.Web.Services;
 
 public sealed class EmailNotificationService(
-    IEmailQueue emailQueue,
+    OutgoingEmails outgoing,
     IAdminRecipientResolver adminRecipientResolver,
     IOptions<EmailOptions> emailOptions,
     ILogger<EmailNotificationService> logger,
@@ -30,11 +30,7 @@ public sealed class EmailNotificationService(
             : string.Empty;
         var siteName = await SiteNameAsync(cancellationToken);
         var body = BuildPasswordResetBody(siteName, resetBase, user.Username, resetToken, expiresUtc);
-        var queued = emailQueue.TryQueue(new EmailMessage(user.Email, $"{siteName} password reset", body));
-        if (!queued)
-        {
-            logger.LogWarning("Email queue is full, dropping password reset email for user {Username}.", user.Username);
-        }
+        outgoing.Add(user.Email, $"{siteName} password reset", body, expiresUtc);
     }
 
     public async Task QueueRemoteModerationReportAsync(string remoteActorId, IReadOnlyList<ReportNotice> reports, CancellationToken cancellationToken = default)
@@ -56,43 +52,37 @@ public sealed class EmailNotificationService(
         var subject = $"{siteName} remote moderation report received";
         foreach (var recipient in recipients)
         {
-            var queued = emailQueue.TryQueue(new EmailMessage(recipient, subject, body));
-            if (!queued)
-            {
-                logger.LogWarning("Email queue is full, dropping remote report alert for report {ReportId} to {Recipient}.", reports[0].Report.Id, recipient);
-            }
+            outgoing.Add(recipient, subject, body);
         }
     }
 
     public Task QueueEmailConfirmationAsync(string email, string username, string confirmLink, CancellationToken cancellationToken = default)
     {
-        Queue(email, "Confirm your email address", $"""
+        return outgoing.AddLatestAsync($"sign-up:{username}", email, "Confirm your email address", $"""
             Hello {username},
 
             Follow this link to confirm your email address and finish signing up:
             {confirmLink}
 
             If you didn't sign up, ignore this email; the sign-up is deleted if it isn't confirmed.
-            """);
-        return Task.CompletedTask;
+            """, cancellationToken: cancellationToken);
     }
 
     public Task QueueEmailChangeAsync(string newEmail, string username, string confirmLink, CancellationToken cancellationToken = default)
     {
-        Queue(newEmail, "Confirm your new email address", $"""
+        return outgoing.AddLatestAsync($"email-change:{username}", newEmail, "Confirm your new email address", $"""
             Hello {username},
 
             Follow this link to use this address for your account:
             {confirmLink}
 
             The link works for {EmailChanges.LinkLifetime.TotalDays:0} days. Until then your account keeps its old address. If you didn't ask for this, ignore this email.
-            """);
-        return Task.CompletedTask;
+            """, DateTimeOffset.UtcNow + EmailChanges.LinkLifetime, cancellationToken);
     }
 
     public Task QueueEmailChangeNoticeAsync(string currentEmail, string username, string newEmail, CancellationToken cancellationToken = default)
     {
-        Queue(currentEmail, "Your email address is being changed", $"""
+        outgoing.Add(currentEmail, "Your email address is being changed", $"""
             Hello {username},
 
             The email address for your account is being changed to {newEmail}. It changes once the link sent there is opened.
@@ -120,13 +110,13 @@ public sealed class EmailNotificationService(
         body.AppendLine($"Review it: {reviewLink}");
         foreach (var recipient in recipients)
         {
-            Queue(recipient, answered ? $"{signUp.Username} answered your question" : $"New account to review: {signUp.Username}", body.ToString());
+            outgoing.Add(recipient, answered ? $"{signUp.Username} answered your question" : $"New account to review: {signUp.Username}", body.ToString());
         }
     }
 
     public Task QueueSignUpApprovedAsync(string email, string username, string signInLink, CancellationToken cancellationToken = default)
     {
-        Queue(email, "Your account is ready", $"""
+        outgoing.Add(email, "Your account is ready", $"""
             Hello {username},
 
             Your account has been approved. Sign in here:
@@ -147,13 +137,13 @@ public sealed class EmailNotificationService(
             body.AppendLine(message);
         }
 
-        Queue(email, "About your application", body.ToString());
+        outgoing.Add(email, "About your application", body.ToString());
         return Task.CompletedTask;
     }
 
     public Task QueueSignUpQuestionAsync(string email, string username, string message, string replyLink, CancellationToken cancellationToken = default)
     {
-        Queue(email, "A question about your application", $"""
+        outgoing.Add(email, "A question about your application", $"""
             Hello {username},
 
             Before your account is approved, we'd like to know:
@@ -165,7 +155,7 @@ public sealed class EmailNotificationService(
         return Task.CompletedTask;
     }
 
-    public Task<bool> QueuePolicyChangeAsync(string email, string username, string title, DateOnly? effectiveDate, string? changelog, string pageLink, CancellationToken cancellationToken = default)
+    public Task QueuePolicyChangeAsync(string email, string username, string title, DateOnly? effectiveDate, string? changelog, string pageLink, CancellationToken cancellationToken = default)
     {
         var body = new StringBuilder();
         body.AppendLine($"Hello {username},");
@@ -182,15 +172,8 @@ public sealed class EmailNotificationService(
 
         body.AppendLine();
         body.AppendLine($"Read it here: {pageLink}");
-        return Task.FromResult(emailQueue.TryQueue(new EmailMessage(email, $"Updates to our {title}", body.ToString()), bulk: true));
-    }
-
-    private void Queue(string to, string subject, string body)
-    {
-        if (!emailQueue.TryQueue(new EmailMessage(to, subject, body)))
-        {
-            logger.LogWarning("Email queue is full, dropping \"{Subject}\" email.", subject);
-        }
+        outgoing.Add(email, $"Updates to our {title}", body.ToString(), bulk: true);
+        return Task.CompletedTask;
     }
 
     private static string BuildPasswordResetBody(string siteName, string resetBaseUrl, string username, string resetToken, DateTimeOffset expiresUtc)

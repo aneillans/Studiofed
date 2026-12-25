@@ -41,6 +41,9 @@ public interface IRemoteActors
     /// </summary>
     Task<bool> IsGoneAsync(string uri, CancellationToken cancellationToken = default) => Task.FromResult(false);
 
+    /// <summary>As <see cref="IsGoneAsync"/>, but null when its server couldn't be asked: it can't be reached, or is busy or failing.</summary>
+    async Task<bool?> WhetherGoneAsync(string uri, CancellationToken cancellationToken = default) => await IsGoneAsync(uri, cancellationToken);
+
     /// <summary>
     /// Fetches an Atom feed's text (unsigned, as a feed reader would), or null if there isn't one. Used when an
     /// account's outbox lists no posts, as Pixelfed's never does. The default (for test doubles) finds none.
@@ -67,6 +70,9 @@ public sealed partial class RemoteActors(
 
     // Mention lookups have 10 seconds in all.
     private static readonly TimeSpan OldIdsBudget = TimeSpan.FromSeconds(5);
+
+    // How much of that WebFinger can take, so there's some left for asking the old ids themselves.
+    private static readonly TimeSpan WebFingerBudget = TimeSpan.FromSeconds(3);
 
     // How many rows with the same handle one look asks. More than a server should ever have left behind.
     private const int MaxOldIds = 20;
@@ -97,23 +103,46 @@ public sealed partial class RemoteActors(
             return known;
         }
 
-        // Plain http is only tried for servers on the local network (development between instances).
-        string? actorUri = null;
-        foreach (var scheme in options.Value.AllowLocalNetwork ? new[] { "https", "http" } : ["https"])
-        {
-            var webFinger = $"{scheme}://{domain}/.well-known/webfinger?resource={Uri.EscapeDataString($"acct:{username}@{domain}")}";
-            using var document = await FetchJsonAsync(webFinger, "application/jrd+json, application/json", signed: false, cancellationToken);
-            actorUri = document is null ? null : SelfLink(document.RootElement);
-            if (actorUri is not null)
-            {
-                break;
-            }
-        }
+        var actorUri = (await WebFingerAsync(username, domain, cancellationToken)).Uri;
 
         // A deleted account has no WebFinger either, so a stored one is asked for by its id.
         actorUri ??= known?.Uri;
         return actorUri is null ? null : await GetAsync(actorUri, refresh: true, cancellationToken);
     }
+
+    // The actor a server gives for a handle of its own. Alone is whether that's all it gives, under that very name: Lemmy
+    // gives a user and a community that have the same one. Answered is false when it may say something else in a while.
+    private async Task<(string? Uri, bool Alone, bool Answered)> WebFingerAsync(string username, string domain, CancellationToken cancellationToken)
+    {
+        var answered = false;
+        // Plain http is only tried for servers on the local network (development between instances).
+        foreach (var scheme in options.Value.AllowLocalNetwork ? new[] { "https", "http" } : ["https"])
+        {
+            var webFinger = $"{scheme}://{domain}/.well-known/webfinger?resource={Uri.EscapeDataString($"acct:{username}@{domain}")}";
+            var (fetched, status) = await FetchAsync(webFinger, "application/jrd+json, application/json", signed: false, cancellationToken);
+            using var document = fetched;
+            answered |= status is { } code && !MayChange(code);
+            if (document is not null && SelfLinks(document.RootElement) is [var first, .. var more])
+            {
+                // Its domain can be another, for a server whose handles aren't on the host its actors are on.
+                var subject = Text(document.RootElement, "subject") ?? string.Empty;
+                return (first, more.All(x => x == first) && subject.StartsWith($"acct:{username}@", StringComparison.OrdinalIgnoreCase), true);
+            }
+        }
+
+        return (null, false, answered);
+    }
+
+    // The id a server gives a stored actor's handle now, if that's the same kind of account for certain.
+    private async Task<(string? Uri, bool Answered)> CurrentIdAsync(RemoteActor actor, CancellationToken cancellationToken)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(WebFingerBudget);
+        var (uri, alone, answered) = await WebFingerAsync(actor.Username, actor.Domain, budget.Token);
+        return (alone ? uri : null, answered);
+    }
+
+    private static bool IsGroup(string type) => type == "Group";
 
     public async Task<RemoteActor?> GetAsync(string actorUri, bool refresh = false, CancellationToken cancellationToken = default)
     {
@@ -133,6 +162,13 @@ public sealed partial class RemoteActors(
         // As Mastodon does: only a 410 says the account was deleted. A 404 can be a server set up wrongly.
         if (known is not null && status == System.Net.HttpStatusCode.Gone)
         {
+            // Servers also say it of an id they've replaced, and the account is what matters.
+            var (replaced, settled) = await MoveToCurrentIdAsync(known, uri, cancellationToken);
+            if (replaced is not null || !settled)
+            {
+                return replaced ?? known;
+            }
+
             await RemoveAsync(db, known, cancellationToken);
             logger.LogInformation("Removed {Actor}: its server says it's gone", known.Uri);
             return null;
@@ -181,13 +217,12 @@ public sealed partial class RemoteActors(
             }
 
             // If it can't be done now, the old id is still stored and the next refresh tries again.
-            if (!await MoveAsync(known.Uri, parsed, cancellationToken))
+            if (!await MoveAsync(known.Uri, parsed, addressSays: true, cancellationToken))
             {
                 return known;
             }
 
-            await CustomEmojis.KeepAsync(db, parsed.Domain, parsed.EmojiTags, cancellationToken);
-            return await db.RemoteActors.FirstOrDefaultAsync(x => x.Uri == parsed.Uri, cancellationToken);
+            return await MovedAsync(parsed, cancellationToken);
         }
 
         var actor = known ?? await db.RemoteActors.FirstOrDefaultAsync(x => x.Uri == parsed.Uri, cancellationToken);
@@ -214,6 +249,51 @@ public sealed partial class RemoteActors(
         return others.Count == 0 ? actor : await MoveFromOldIdsAsync(actor, others, cancellationToken);
     }
 
+    private async Task<RemoteActor?> MovedAsync(RemoteActor parsed, CancellationToken cancellationToken)
+    {
+        await CustomEmojis.KeepAsync(db, parsed.Domain, parsed.EmojiTags, cancellationToken);
+        return await db.RemoteActors.FirstOrDefaultAsync(x => x.Uri == parsed.Uri, cancellationToken);
+    }
+
+    // For an actor whose id is gone: moves it to the id its server gives for its handle now. Settled is false when that
+    // isn't known yet, and null with true means the account is gone.
+    private async Task<(RemoteActor? Actor, bool Settled)> MoveToCurrentIdAsync(RemoteActor known, Uri uri, CancellationToken cancellationToken)
+    {
+        var (current, answered) = await CurrentIdAsync(known, cancellationToken);
+        if (current is null)
+        {
+            // Another row with its handle may be what it is now, so it's kept until the server says.
+            return (null, answered || (await OthersNamedAsync(known, cancellationToken)).Count == 0);
+        }
+
+        if (current == known.Uri || !InboundChecks.SameOrigin(current, known.Uri))
+        {
+            return (null, true);
+        }
+
+        if (!Uri.TryCreate(current, UriKind.Absolute, out var currentUri) || !AllowedScheme(currentUri))
+        {
+            return (null, false);
+        }
+
+        var (document, status) = await FetchAsync(current, ActivityJson, signed: options.Value.SignedFetch, cancellationToken);
+        using var fetched = document;
+        if (document is null)
+        {
+            return (null, status == System.Net.HttpStatusCode.Gone);
+        }
+
+        var parsed = Parse(document.RootElement, uri);
+        if (parsed is null || parsed.Uri != current || IsGroup(parsed.Type) != IsGroup(known.Type)
+            // Names that differ only in case can be two accounts, and WebFinger may not tell them apart.
+            || parsed.Username != known.Username)
+        {
+            return (null, true);
+        }
+
+        return await MoveAsync(known.Uri, parsed, addressSays: false, cancellationToken) ? (await MovedAsync(parsed, cancellationToken), true) : (null, false);
+    }
+
     private static DateTimeOffset NextOldIds(bool finished) => DateTimeOffset.UtcNow + (finished ? StaleAfter : OldIdsRetry);
 
     // For an actor that needn't be fetched yet: looks for its old ids again if that couldn't be finished before.
@@ -231,7 +311,9 @@ public sealed partial class RemoteActors(
         return others.Count == 0 ? actor : await MoveFromOldIdsAsync(actor, others, cancellationToken);
     }
 
-    private async Task<List<string>> OthersNamedAsync(RemoteActor actor, CancellationToken cancellationToken)
+    private sealed record OtherId(string Uri, string Username, string Type);
+
+    private async Task<List<OtherId>> OthersNamedAsync(RemoteActor actor, CancellationToken cancellationToken)
     {
         var (username, domain, uri) = (actor.Username.ToLower(), actor.Domain, actor.Uri);
         return await db.RemoteActors.AsNoTracking()
@@ -239,16 +321,19 @@ public sealed partial class RemoteActors(
             .OrderBy(x => x.OldIdAskedUtc != null)
             .ThenBy(x => x.OldIdAskedUtc)
             .ThenBy(x => x.FetchedUtc)
-            .Select(x => x.Uri)
+            .Select(x => new OtherId(x.Uri, x.Username, x.Type))
             .Take(MaxOldIds)
             .ToListAsync(cancellationToken);
     }
 
     // Where to ask about a stored id. One from when its server used http is asked over https, as every other fetch is; null
     // when that can't be done.
-    private string? AddressOf(string id)
+    private string? AddressOf(string id) => AddressOf(id, options.Value.AllowLocalNetwork);
+
+    /// <summary>Where to ask for something with this id, or null. One that starts with http is asked for over https.</summary>
+    internal static string? AddressOf(string id, bool allowHttp)
         => !Uri.TryCreate(id, UriKind.Absolute, out var uri) ? null
-            : AllowedScheme(uri) ? id
+            : AllowedScheme(uri, allowHttp) ? id
             : uri.Scheme == Uri.UriSchemeHttp && uri.IsDefaultPort ? $"https://{uri.Host}{uri.PathAndQuery}"
             : null;
 
@@ -263,15 +348,16 @@ public sealed partial class RemoteActors(
         }
     }
 
-    // Moves an old id's things to the actor, which its server gives in its place. False when that failed.
-    private async Task<bool> MoveAsync(string oldUri, RemoteActor actor, CancellationToken cancellationToken)
+    // Moves an old id's things to the actor, which its server gives in its place. False when that failed. addressSays is whether
+    // the old id's own address led to the new one, rather than only the handle.
+    private async Task<bool> MoveAsync(string oldUri, RemoteActor actor, bool addressSays, CancellationToken cancellationToken)
     {
         var activityPub = new ActivityPubService(options);
         var configured = urls.BaseUrl is { } baseUrl ? Accounts.RequestFor(baseUrl) : null;
         RemoteActorIds.OldInboxes? inboxes;
         try
         {
-            inboxes = await RemoteActorIds.MoveAsync(db, oldUri, actor, activityPub, configured, options.Value.RelayInboxes, cancellationToken);
+            inboxes = await RemoteActorIds.MoveAsync(db, oldUri, actor, activityPub, configured, options.Value.RelayInboxes, addressSays, cancellationToken);
         }
         catch (Exception ex) when (IsDatabaseError(ex))
         {
@@ -349,33 +435,40 @@ public sealed partial class RemoteActors(
     }
 
     // An actor with a new id usually turns up under it first, by signing something. Another row with the same handle
-    // may be the old id: its address is asked, and only if it answers with the new id is it the same account. Any other
-    // answer changes nothing, not even that it's gone, as a server may say of an id it has replaced. The actor itself
-    // has been stored by now, so no failure here is the caller's.
+    // may be the old id. It is if the old address answers with the new id, or if the server gives the new id for the handle,
+    // as Mastodon takes it too: some servers drop the old addresses. But the row's name may be out of date. If the old
+    // address answers with another name, that's someone who gave this one up, and the two are kept apart. Any other answer
+    // changes nothing, not even that it's gone, as a server may say of an id it has replaced. The actor itself has been
+    // stored by now, so no failure here is the caller's.
     // Gives the row that's kept, which after a move is the old id's.
-    private async Task<RemoteActor?> MoveFromOldIdsAsync(RemoteActor actor, List<string> others, CancellationToken cancellationToken)
+    private async Task<RemoteActor?> MoveFromOldIdsAsync(RemoteActor actor, List<OtherId> others, CancellationToken cancellationToken)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(OldIdsBudget);
         var left = others.Count;
         try
         {
-            foreach (var other in others)
+            var (current, answered) = await CurrentIdAsync(actor, budget.Token);
+            foreach (var (other, username, type) in others)
             {
                 await KeepAskedAsync(other, cancellationToken);
-                if (AddressOf(other) is not { } address)
-                {
-                    left--;
-                    continue;
-                }
-
-                var (fetched, status) = await FetchAsync(address, ActivityJson, signed: options.Value.SignedFetch, budget.Token);
+                var address = AddressOf(other);
+                var (fetched, status) = address is null ? (null, null) : await FetchAsync(address, ActivityJson, signed: options.Value.SignedFetch, budget.Token);
                 using var document = fetched;
-                var handled = document is null || Text(document.RootElement, "id") != actor.Uri || await MoveAsync(other, actor, cancellationToken);
-
-                // It's left if there was no answer, or one that may be another in a while.
-                if (handled && status is not null && !MayChange(status.Value))
+                var addressSays = document is not null && Text(document.RootElement, "id") == actor.Uri;
+                // Names that differ only in case can be two accounts, so then its address has to say.
+                var handleSays = current == actor.Uri && username == actor.Username && IsGroup(type) == IsGroup(actor.Type)
+                    && (document is null || Text(document.RootElement, "preferredUsername") == actor.Username);
+                if (addressSays || handleSays)
                 {
+                    if (await MoveAsync(other, actor, addressSays, cancellationToken))
+                    {
+                        left--;
+                    }
+                }
+                else if (address is null || (answered && status is not null && !MayChange(status.Value)))
+                {
+                    // It's left if there was no answer, or one that may be another in a while.
                     left--;
                 }
 
@@ -497,23 +590,26 @@ public sealed partial class RemoteActors(
     }
 
     /// <summary>The actor URL in a WebFinger document: the self link of an ActivityPub type.</summary>
-    public static string? SelfLink(JsonElement root)
+    public static string? SelfLink(JsonElement root) => SelfLinks(root).FirstOrDefault();
+
+    private static List<string> SelfLinks(JsonElement root)
     {
-        if (!root.TryGetProperty("links", out var links) || links.ValueKind != JsonValueKind.Array)
+        var found = new List<string>();
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("links", out var links) || links.ValueKind != JsonValueKind.Array)
         {
-            return null;
+            return found;
         }
 
         foreach (var link in links.EnumerateArray())
         {
             var type = InboundChecks.Text(link, "type") ?? string.Empty;
-            if (InboundChecks.Text(link, "rel") == "self" && (type.StartsWith("application/activity+json", StringComparison.Ordinal) || type.StartsWith("application/ld+json", StringComparison.Ordinal)))
+            if (InboundChecks.Text(link, "href") is { } href && InboundChecks.Text(link, "rel") == "self" && (type.StartsWith("application/activity+json", StringComparison.Ordinal) || type.StartsWith("application/ld+json", StringComparison.Ordinal)))
             {
-                return Text(link, "href");
+                found.Add(href);
             }
         }
 
-        return null;
+        return found;
     }
 
     public async Task<JsonDocument?> FetchObjectAsync(string uri, CancellationToken cancellationToken = default)
@@ -526,7 +622,9 @@ public sealed partial class RemoteActors(
         return await FetchJsonAsync(target.ToString(), ActivityJson, options.Value.SignedFetch, cancellationToken);
     }
 
-    public async Task<bool> IsGoneAsync(string uri, CancellationToken cancellationToken = default)
+    public async Task<bool> IsGoneAsync(string uri, CancellationToken cancellationToken = default) => await WhetherGoneAsync(uri, cancellationToken) == true;
+
+    public async Task<bool?> WhetherGoneAsync(string uri, CancellationToken cancellationToken = default)
     {
         if (!Uri.TryCreate(uri, UriKind.Absolute, out var target) || !AllowedScheme(target))
         {
@@ -556,7 +654,7 @@ public sealed partial class RemoteActors(
 
             if (!response.IsSuccessStatusCode)
             {
-                return false;
+                return (int)response.StatusCode is 408 or 429 or >= 500 ? null : false;
             }
 
             var body = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -568,7 +666,7 @@ public sealed partial class RemoteActors(
         catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException or UriFormatException or InvalidOperationException)
         {
             logger.LogInformation(ex, "Checking whether {Url} is gone failed", uri);
-            return false;
+            return ex is HttpRequestException or TaskCanceledException ? null : false;
         }
     }
 
@@ -599,7 +697,9 @@ public sealed partial class RemoteActors(
         }
     }
 
-    private bool AllowedScheme(Uri uri) => uri.Scheme == Uri.UriSchemeHttps || (options.Value.AllowLocalNetwork && uri.Scheme == Uri.UriSchemeHttp);
+    private bool AllowedScheme(Uri uri) => AllowedScheme(uri, options.Value.AllowLocalNetwork);
+
+    private static bool AllowedScheme(Uri uri, bool allowHttp) => uri.Scheme == Uri.UriSchemeHttps || (allowHttp && uri.Scheme == Uri.UriSchemeHttp);
 
     /// <summary>
     /// Removes a stored actor with everything of theirs: posts, boosts, follows in either direction, comments and

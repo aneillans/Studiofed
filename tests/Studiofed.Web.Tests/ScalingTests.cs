@@ -21,7 +21,7 @@ public sealed class ScalingTests
         var expiredClaim = Outbound("expired-claim", claimedUntil: now.AddMinutes(-1));
         var notYet = Outbound("not-yet", nextRetry: now.AddMinutes(5));
         var retryLater = Outbound("retry-later", status: "failed:500", attempts: 1, nextRetry: now.AddMinutes(5));
-        var givenUp = Outbound("given-up", status: "failed:500", attempts: 5, nextRetry: now.AddMinutes(-1));
+        var givenUp = Outbound("given-up", status: "failed:500", attempts: DeliveryRetries.MaxAttempts, nextRetry: now.AddMinutes(-1));
         var held = Outbound("held", claimedUntil: now.AddMinutes(5));
         var delivered = Outbound("delivered", status: "delivered");
         var outboxEntry = Outbound("outbox", inbox: null);
@@ -35,6 +35,28 @@ public sealed class ScalingTests
         Assert.Equal(["due-retry", "expired-claim", "fresh"], first.Select(x => x.ActivityId).Order());
         Assert.Empty(second);
         Assert.All(first, x => Assert.True(x.ClaimedUntilUtc > now.AddMinutes(19)));
+    }
+
+    [Fact]
+    public async Task Claim_LeavesRoomForOtherServers_WhenOneHasALotWaiting()
+    {
+        await using var db = TestInbox.NewDb();
+        for (var i = 0; i < 60; i++)
+        {
+            var row = Outbound($"dead-{i}", inbox: $"https://dead.example/users/{i}/inbox", nextRetry: DateTimeOffset.UtcNow.AddHours(-1));
+            db.FederatedActivities.Add(row);
+        }
+
+        db.FederatedActivities.Add(Outbound("other", inbox: "https://up.example/inbox"));
+        await db.SaveChangesAsync();
+        var repository = new PostgresActivityRepository(db);
+
+        var first = await repository.ClaimOutboundAsync(50, TimeSpan.FromMinutes(20));
+
+        Assert.Equal(11, first.Count);
+        Assert.Contains(first, x => x.ActivityId == "other");
+        // The rest isn't held back for long.
+        Assert.Equal(10, (await repository.ClaimOutboundAsync(50, TimeSpan.FromMinutes(20))).Count);
     }
 
     [Fact]

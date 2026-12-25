@@ -72,6 +72,12 @@ public sealed class RemoteActor : IEmojiText
     /// </summary>
     public DateTimeOffset? OldIdAskedUtc { get; set; }
 
+    /// <summary>
+    /// When its server gave it the id it has now, in place of another. Its posts may have new ids too, so one that looks new
+    /// can be one that's stored.
+    /// </summary>
+    public DateTimeOffset? IdChangedUtc { get; set; }
+
     public string Handle => $"@{Username}@{Domain}";
 
     // Custom emoji in the text: see Services.CustomEmojis.AttachAsync.

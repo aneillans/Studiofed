@@ -70,6 +70,16 @@ public sealed class RemoteReports(AppDbContext db, PublicUrls urls, IEmailNotifi
         });
         try
         {
+            // Saved with the report.
+            await email.QueueRemoteModerationReportAsync(sender, reports, cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogError(ex, "The staff couldn't be told of report {ReportId} by email", reports[0].Report.Id);
+        }
+
+        try
+        {
             await db.SaveChangesAsync(cancellationToken);
         }
         catch (DbUpdateException ex) when (ex.IsDuplicate())
@@ -77,16 +87,6 @@ public sealed class RemoteReports(AppDbContext db, PublicUrls urls, IEmailNotifi
             // It arrived twice at the same moment, and the other request stored it.
             db.ChangeTracker.Clear();
             return;
-        }
-
-        try
-        {
-            // The report won't be taken again, so this goes on even if its sender has gone.
-            await email.QueueRemoteModerationReportAsync(sender, reports, CancellationToken.None);
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Report {ReportId} is stored, but the staff couldn't be told by email", reports[0].Report.Id);
         }
     }
 

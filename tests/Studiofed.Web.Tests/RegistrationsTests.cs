@@ -422,6 +422,21 @@ public sealed class RegistrationsTests
     // ---- confirmation upkeep ----
 
     [Fact]
+    public async Task ANewerLink_ReplacesTheEmailStillWaitingWithTheOldOne()
+    {
+        var db = TestInbox.NewDb();
+        var options = Microsoft.Extensions.Options.Options.Create(new EmailOptions { Enabled = true });
+        var outgoing = new OutgoingEmails(db, null!, options, Microsoft.Extensions.Logging.Abstractions.NullLogger<OutgoingEmails>.Instance);
+        foreach (var topic in new[] { "sign-up:alice", "sign-up:bob", "email-change:alice", "sign-up:alice" })
+        {
+            await outgoing.AddLatestAsync(topic, "someone@example.com", "Confirm", $"{db.OutgoingEmails.Count()}");
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Equal([("email-change:alice", "2"), ("sign-up:alice", "3"), ("sign-up:bob", "1")], db.OutgoingEmails.AsEnumerable().OrderBy(x => x.Topic).Select(x => (x.Topic!, x.Body)));
+    }
+
+    [Fact]
     public async Task Resend_ReplacesTheLink_UpToTheLimit()
     {
         var kit = new Kit(new RegistrationOptions { Mode = RegistrationMode.Open, ConfirmationEmailLimit = 2 }, emailEnabled: true);
@@ -587,22 +602,9 @@ internal sealed class SignUpEmail : IEmailNotificationService
 
     public List<(string Email, string Title)> PolicyNotices { get; } = [];
 
-    /// <summary>How many notices are refused, as by a full queue, before one is taken.</summary>
-    public int PolicyRefusals { get; set; }
-
-    public Task<bool> QueuePolicyChangeAsync(string email, string username, string title, DateOnly? effectiveDate, string? changelog, string pageLink, CancellationToken cancellationToken = default)
+    public Task QueuePolicyChangeAsync(string email, string username, string title, DateOnly? effectiveDate, string? changelog, string pageLink, CancellationToken cancellationToken = default)
     {
-        if (PolicyRefusals > 0)
-        {
-            PolicyRefusals--;
-            return Task.FromResult(false);
-        }
-
-        lock (PolicyNotices)
-        {
-            PolicyNotices.Add((email, title));
-        }
-
-        return Task.FromResult(true);
+        PolicyNotices.Add((email, title));
+        return Task.CompletedTask;
     }
 }

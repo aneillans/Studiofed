@@ -125,6 +125,13 @@ public sealed class SignatureVerificationMiddleware(
             }
 
             context.Items[SignedActorKey] = signer!.Uri;
+            if (db is not null)
+            {
+                // Its server is up, so deliveries to it are worth trying again. An actor can name any inbox as its own, so
+                // only those on its server count.
+                await new Services.ServerFailures(db).WorksAsync(new[] { signer.Inbox, signer.SharedInbox }.Where(x => x is not null && Services.InboundChecks.SameOrigin(x, signer.Uri)), context.RequestAborted);
+            }
+
             logger.LogInformation("Inbox request signature verification passed ({Scheme})", signature.Scheme);
 
             await next(context);

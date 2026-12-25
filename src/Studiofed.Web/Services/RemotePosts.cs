@@ -54,6 +54,12 @@ public interface IRemotePosts
     /// photo posts, so following someone shows more than what they post next. Returns how many accounts it read.
     /// </summary>
     Task<int> BackfillAsync(int maxActors = 5, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Checks again the media an edit brought that couldn't be checked for being a GIF then, and shows it, or removes the
+    /// post if it's known now to have nothing to show. Returns how many posts were due.
+    /// </summary>
+    Task<int> CheckMediaAsync(int max = 10, CancellationToken cancellationToken = default);
 }
 
 public sealed class RemotePosts(
@@ -74,6 +80,14 @@ public sealed class RemotePosts(
 
     /// <summary>Outbox pages read at most when backfilling one account.</summary>
     public const int BackfillPages = 4;
+
+    /// <summary>How often media that couldn't be checked after an edit is tried again, over about a day and a half.</summary>
+    public const int MaxMediaChecks = 8;
+
+    // About as long as servers send something again for. An address that never answers can't tell anything after all.
+    private static readonly TimeSpan UndecidedFor = TimeSpan.FromDays(3);
+
+    private static readonly TimeSpan FirstMediaCheck = TimeSpan.FromMinutes(10);
 
     private const int MaxContentLength = 20_000;
     private const int MaxTags = 20;
@@ -184,6 +198,11 @@ public sealed class RemotePosts(
     // row being gone: it's stored under the new one.
     private async Task<bool> SaveNewAsync(RemotePost post, CancellationToken cancellationToken)
     {
+        if (await TakeNewIdAsync(post, cancellationToken))
+        {
+            return false;
+        }
+
         var authorUri = db.RemoteActors.Local.FirstOrDefault(x => x.Id == post.RemoteActorId)?.Uri;
         for (var again = false; ; again = true)
         {
@@ -220,12 +239,131 @@ public sealed class RemotePosts(
 
                 post.RemoteActor = null;
                 post.RemoteActorId = author.Id;
+                // Only now is it known that the author has a new id, and so that the post can be one that's stored.
+                if (await TakeNewIdAsync(post, cancellationToken))
+                {
+                    return false;
+                }
             }
         }
 
         await KeepEmojisAsync(post.Uri, post, cancellationToken);
         return true;
     }
+
+    // A server that gave the author a new id can have given their posts new ones, so a post that looks new can be one that's
+    // stored from before. It is if it was published at the same moment, and its old address leads to the new id, or has no post
+    // while the two have an image or their text in common: an author can post several at once, and not all may be stored.
+    // The stored one takes the new id and what's changed, and keeps its likes, comments and boosts. True if so. Throws while
+    // the old address can't be asked, so it isn't stored twice.
+    private async Task<bool> TakeNewIdAsync(RemotePost post, CancellationToken cancellationToken)
+    {
+        var author = await db.RemoteActors.FirstOrDefaultAsync(x => x.Id == post.RemoteActorId, cancellationToken);
+        if (author?.IdChangedUtc is not { } changed)
+        {
+            return false;
+        }
+
+        // Some servers send the first or last time there is for one they don't have, which says nothing.
+        if (post.PublishedUtc.Year is 1 or 9999)
+        {
+            return false;
+        }
+
+        // One of them may leave out the fraction of a second.
+        var (from, to) = (post.PublishedUtc.AddSeconds(-1), post.PublishedUtc.AddSeconds(1));
+        var same = await db.RemotePosts.Include(x => x.Media)
+            .Where(x => x.RemoteActorId == author.Id && x.ReceivedUtc < changed && x.PublishedUtc > from && x.PublishedUtc < to && x.Uri != post.Uri)
+            .OrderBy(x => x.Id)
+            .Take(5)
+            .ToListAsync(cancellationToken);
+        RemotePost? stored = null, unasked = null;
+        var alike = new List<RemotePost>();
+        foreach (var old in same)
+        {
+            var (leads, empty) = await AskAsync(old);
+            if (leads)
+            {
+                stored = old;
+                break;
+            }
+
+            if (empty is null)
+            {
+                unasked = old;
+            }
+            else if (empty == true && IsLike(old))
+            {
+                alike.Add(old);
+            }
+        }
+
+        if (stored is null && unasked is not null && DateTimeOffset.UtcNow - changed < UndecidedFor)
+        {
+            throw new UndecidedPostException($"{post.Uri} may be {unasked.Uri}, whose address doesn't answer now");
+        }
+
+        stored ??= alike.Count == 1 ? alike[0] : null;
+        if (stored is null)
+        {
+            return false;
+        }
+
+        logger.LogInformation("{Old} is now {Post}: its server gave it a new id", stored.Uri, post.Uri);
+        stored.Uri = post.Uri;
+        stored.RelayedUtc ??= post.RelayedUtc;
+        try
+        {
+            if (post.OriginUpdatedUtc < stored.OriginUpdatedUtc)
+            {
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            else
+            {
+                await SaveEditAsync(stored, post, post.OriginUpdatedUtc ?? stored.UpdatedUtc, cancellationToken);
+            }
+        }
+        catch (DbUpdateException ex) when (ex.IsDuplicate())
+        {
+            // It arrived another way at the same moment.
+            db.ChangeTracker.Clear();
+        }
+        catch (DbUpdateException ex) when (ex.IsUnstorable())
+        {
+            // As in SaveNewAsync: sending it again wouldn't help.
+            db.ChangeTracker.Clear();
+            logger.LogWarning(ex, "Couldn't store {Post}", post.Uri);
+        }
+
+        return true;
+
+        bool IsLike(RemotePost old)
+            => old.Media.Any(x => post.Media.Any(m => m.Url == x.Url)) || (!string.IsNullOrWhiteSpace(old.Content) && old.Content == post.Content);
+
+        // Whether the old address leads to the new id, and if not whether there's no post there: null if it couldn't be
+        // asked. Different software may well answer an address it doesn't know with a page.
+        async Task<(bool Leads, bool? Empty)> AskAsync(RemotePost old)
+        {
+            if (RemoteActors.AddressOf(old.Uri, AllowHttp) is not { } address)
+            {
+                return (false, false);
+            }
+
+            using var now = await remoteActors.FetchObjectAsync(address, cancellationToken);
+            if (now is null)
+            {
+                var answered = await remoteActors.WhetherGoneAsync(address, cancellationToken) is not null;
+                // A followers-only post can be there all the same: see RefreshAsync.
+                return (false, answered ? old.Visibility != RemotePostVisibility.FollowersOnly : null);
+            }
+
+            return (Text(now.RootElement, "id") == post.Uri && IdOf(now.RootElement, "attributedTo") == author.Uri, false);
+        }
+    }
+
+    // Whether a post is one that's stored already can't be told now. Its server sends it again, or, for one from the
+    // author's outbox, the copy that's stored stays as it is.
+    private sealed class UndecidedPostException(string message) : Exception(message);
 
     // An edit a relay passed on: the stored copy is replaced by what the post's own server now says.
     private async Task RefreshFromOriginAsync(string objectId, CancellationToken cancellationToken)
@@ -255,7 +393,7 @@ public sealed class RemotePosts(
             return;
         }
 
-        await ApplyEditAsync(stored, obj, null, cancellationToken);
+        await ApplyEditAsync(stored, obj, null, DateTimeOffset.UtcNow, cancellationToken);
     }
 
     public async Task<int> PruneRelayedAsync(int retentionDays, CancellationToken cancellationToken = default)
@@ -403,7 +541,7 @@ public sealed class RemotePosts(
                 return new FetchPostResult(FetchPostOutcome.Stored, null, post);
             }
         }
-        catch (DbUpdateException ex)
+        catch (Exception ex) when (ex is DbUpdateException or UndecidedPostException)
         {
             return new FetchPostResult(FetchPostOutcome.Failed, ex.GetBaseException().Message, post);
         }
@@ -459,34 +597,25 @@ public sealed class RemotePosts(
 
         // Not an edit: it keeps the time it was last edited on its server, so refreshing doesn't mark it edited now.
         var updated = Text(obj, "updated") is null ? stored.UpdatedUtc : InboundChecks.TimeOr(obj, "updated", DateTimeOffset.UtcNow);
-        var parsed = Parse(obj, null, stored.RemoteActor!, AllowHttp, await GifsAsync(obj, cancellationToken));
-        var reason = parsed is null ? WhyNotShown(obj, stored.RemoteActor!) : null;
-        if (parsed is null && reason is null)
-        {
-            // Nothing says it changed: a GIF check that failed, or addressing given only on its Create.
-            return new RefreshPostResult(RefreshPostOutcome.Failed, "couldn't be read as a photo post; left as it is");
-        }
-
-        await SaveEditAsync(stored, parsed, updated, cancellationToken);
-        return parsed is null
-            ? new RefreshPostResult(RefreshPostOutcome.Removed, reason)
-            : new RefreshPostResult(RefreshPostOutcome.Refreshed, null);
+        return await ApplyEditAsync(stored, obj, null, updated, cancellationToken);
     }
 
     // Why a post that no longer parses is clearly not one to keep: addressed to no audience it can be shown to, or with
-    // no photo or video left (a video may be a GIF). Null when it isn't clear.
-    private string? WhyNotShown(JsonElement obj, RemoteActor author)
+    // nothing left that's shown. Null when nothing says who it's for, as when that's only given on its Create, and it still
+    // has something.
+    private string? WhyNotShown(JsonElement obj, JsonElement? activity, RemoteActor author)
     {
-        var addressed = obj.TryGetProperty("to", out _) || obj.TryGetProperty("cc", out _);
-        if (addressed && VisibilityOf(obj, null, author) is null)
+        var addressed = IsAddressed(obj, activity);
+        if (addressed && VisibilityOf(obj, activity, author) is null)
         {
             return "now a direct message";
         }
 
-        return Attachments(obj, AllowHttp).Any(x => x.Kind is RemoteMediaKind.Image or RemoteMediaKind.Gif or RemoteMediaKind.Video)
-            ? null
-            : "no longer has photos";
+        return addressed || activity is not null || !Attachments(obj, AllowHttp).Any(x => x.Kind.IsShown() || x.Kind == RemoteMediaKind.Video) ? "no longer has photos" : null;
     }
+
+    private static bool IsAddressed(JsonElement obj, JsonElement? activity)
+        => new[] { obj, activity ?? obj }.Any(x => x.TryGetProperty("to", out _) || x.TryGetProperty("cc", out _));
 
     // A post fetched from its own server and parsed, unsaved, or why it can't be kept. What delivered the pointer
     // (a relay, a booster, an operator) isn't the author, so only what the author's server says counts.
@@ -517,7 +646,7 @@ public sealed class RemotePosts(
             return (null, $"author {authorUri} couldn't be fetched");
         }
 
-        var post = Parse(obj, null, author, AllowHttp, await GifsAsync(obj, cancellationToken));
+        var post = await ReadAsync(obj, null, author, null, cancellationToken);
         return post is null ? (null, "no photos or video, or a direct message") : (post, null);
     }
 
@@ -527,10 +656,18 @@ public sealed class RemotePosts(
             .Where(a => a.OutboxFetchedUtc == null && db.RemoteFollows.Any(f => f.RemoteActorId == a.Id && f.State == RemoteFollowState.Accepted))
             .OrderBy(a => a.Id)
             .Take(Math.Max(1, maxActors))
+            .Select(a => a.Id)
             .ToListAsync(cancellationToken);
 
-        foreach (var actor in due)
+        foreach (var id in due)
         {
+            // Read one at a time: a post that can't be stored makes the context forget what it holds.
+            var actor = await db.RemoteActors.FirstOrDefaultAsync(a => a.Id == id && a.OutboxFetchedUtc == null, cancellationToken);
+            if (actor is null)
+            {
+                continue;
+            }
+
             // Marked first, so a server that's down or answers nonsense isn't asked again on every pass.
             actor.OutboxFetchedUtc = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(cancellationToken);
@@ -708,7 +845,7 @@ public sealed class RemotePosts(
         {
             await store();
         }
-        catch (DbUpdateException ex)
+        catch (Exception ex) when (ex is DbUpdateException or UndecidedPostException)
         {
             logger.LogWarning(ex, "Couldn't store {Post}", postUri);
             db.ChangeTracker.Clear();
@@ -809,7 +946,7 @@ public sealed class RemotePosts(
             return;
         }
 
-        var post = Parse(obj, activity, author, AllowHttp, await GifsAsync(obj, cancellationToken));
+        var post = await ReadAsync(obj, activity, author, null, cancellationToken);
         if (post is null)
         {
             return;
@@ -838,54 +975,192 @@ public sealed class RemotePosts(
             return;
         }
 
-        await ApplyEditAsync(stored, obj, activity, cancellationToken);
+        await ApplyEditAsync(stored, obj, activity, DateTimeOffset.UtcNow, cancellationToken);
     }
 
-    private async Task ApplyEditAsync(RemotePost stored, JsonElement obj, JsonElement? activity, CancellationToken cancellationToken)
-        => await SaveEditAsync(stored, Parse(obj, activity, stored.RemoteActor!, AllowHttp, await GifsAsync(obj, cancellationToken)), DateTimeOffset.UtcNow, cancellationToken);
-
-    // Null removes it. updatedUtc is when it counts as edited: now for an Update, the Note's own time for a refresh.
-    private async Task SaveEditAsync(RemotePost stored, RemotePost? edited, DateTimeOffset? updatedUtc, CancellationToken cancellationToken)
+    // Makes the stored post what its server now says it is, or removes it if that's not one to keep. updatedUtc is when it
+    // counts as edited: now for an Update, the Note's own time for a refresh.
+    private async Task<RefreshPostResult> ApplyEditAsync(RemotePost stored, JsonElement obj, JsonElement? activity, DateTimeOffset? updatedUtc, CancellationToken cancellationToken)
     {
-        if (edited is null)
+        var edited = await ReadAsync(obj, activity, stored.RemoteActor!, stored, cancellationToken);
+        if (edited is not null)
         {
-            // Edited down to no images, or into something we don't keep.
-            db.RemotePosts.Remove(stored);
+            await SaveEditAsync(stored, edited, updatedUtc, cancellationToken);
+            return new RefreshPostResult(RefreshPostOutcome.Refreshed, null);
+        }
+
+        if (WhyNotShown(obj, activity, stored.RemoteActor!) is not { } reason)
+        {
+            return new RefreshPostResult(RefreshPostOutcome.Failed, "doesn't say who it's for; left as it is");
+        }
+
+        db.RemotePosts.Remove(stored);
+        await db.SaveChangesAsync(cancellationToken);
+        return new RefreshPostResult(RefreshPostOutcome.Removed, reason);
+    }
+
+    private async Task SaveEditAsync(RemotePost stored, RemotePost edited, DateTimeOffset? updatedUtc, CancellationToken cancellationToken)
+    {
+        stored.Url = edited.Url;
+        stored.Content = edited.Content;
+        stored.ContentWarning = edited.ContentWarning;
+        stored.Sensitive = edited.Sensitive;
+        stored.License = edited.License;
+        stored.Tags = edited.Tags;
+        stored.Mentions = edited.Mentions;
+        stored.UpdatedUtc = updatedUtc;
+        stored.OriginUpdatedUtc = edited.OriginUpdatedUtc ?? stored.OriginUpdatedUtc;
+        // Mastodon never changes it. An author who narrows a post elsewhere means it, so that's followed; nothing
+        // needs an edit to widen one.
+        if (edited.Visibility > stored.Visibility)
+        {
+            stored.Visibility = edited.Visibility;
+        }
+        else if (edited.Visibility < stored.Visibility)
+        {
+            logger.LogDebug("An edit of {Uri} would make it {Edited}; it stays {Stored}", stored.Uri, edited.Visibility, stored.Visibility);
+        }
+
+        (stored.PendingMedia, stored.MediaCheckUtc, stored.MediaChecks) = (edited.PendingMedia, edited.MediaCheckUtc, 0);
+
+        // What the author took out goes at once. If that leaves nothing that can be shown yet, the post isn't either: see
+        // ApiRemotePostsController.VisibleTo.
+        ReplaceMedia(stored, edited.Media);
+
+        await db.SaveChangesAsync(cancellationToken);
+        await KeepEmojisAsync(stored.Uri, edited, cancellationToken);
+    }
+
+    // An attachment that was there already stays the same one.
+    private void ReplaceMedia(RemotePost stored, IReadOnlyList<RemotePostMedia> media)
+    {
+        var before = stored.Media.ToList();
+        foreach (var item in media)
+        {
+            var same = before.FirstOrDefault(x => x.Url == item.Url);
+            if (same is null)
+            {
+                item.RemotePostId = stored.Id;
+                db.RemotePostMedia.Add(item);
+                continue;
+            }
+
+            before.Remove(same);
+            // Known to be a GIF, whatever this time's check could say.
+            var kind = same.Kind == RemoteMediaKind.Gif && item.Kind == RemoteMediaKind.Video ? same.Kind : item.Kind;
+            (same.Position, same.MediaType, same.Kind, same.Width, same.Height, same.BlurHash, same.AltText)
+                = (item.Position, item.MediaType, kind, item.Width, item.Height, item.BlurHash, item.AltText);
+        }
+
+        db.RemotePostMedia.RemoveRange(before);
+    }
+
+    public async Task<int> CheckMediaAsync(int max = 10, CancellationToken cancellationToken = default)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var due = await db.RemotePosts.Where(x => x.MediaCheckUtc <= now).OrderBy(x => x.MediaCheckUtc).Select(x => x.Id).Take(max).ToListAsync(cancellationToken);
+        foreach (var id in due)
+        {
+            try
+            {
+                await CheckMediaAsync(id, cancellationToken);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                // It's due again later, so it doesn't hold up the others.
+                logger.LogWarning(ex, "Checking the media of post {PostId} failed", id);
+                db.ChangeTracker.Clear();
+            }
+        }
+
+        return due.Count;
+    }
+
+    private async Task CheckMediaAsync(Guid id, CancellationToken cancellationToken)
+    {
+        var post = await db.RemotePosts.Include(x => x.Media).FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+        if (post is null)
+        {
+            return;
+        }
+
+        if (post.PendingMedia is not { } pending)
+        {
+            await SaveUnlessEditedAsync(post.MediaCheckUtc, () => post.MediaCheckUtc = null);
+            return;
+        }
+
+        // Counted first, so it is however this goes. In whole milliseconds, as the database doesn't keep every digit.
+        var next = DateTimeOffset.FromUnixTimeMilliseconds((DateTimeOffset.UtcNow + (FirstMediaCheck * Math.Pow(2, post.MediaChecks + 1))).ToUnixTimeMilliseconds());
+        if (!await SaveUnlessEditedAsync(post.MediaCheckUtc, () => (post.MediaChecks, post.MediaCheckUtc) = (post.MediaChecks + 1, next)))
+        {
+            return;
+        }
+
+        var media = pending.Select((x, i) => new RemotePostMedia
+        {
+            Position = i,
+            Url = x.Url,
+            MediaType = x.MediaType,
+            Kind = x.Kind,
+            Width = x.Width,
+            Height = x.Height,
+            BlurHash = x.BlurHash,
+            AltText = x.AltText
+        }).ToList();
+
+        // Each time starts further on, so a few that never answer don't keep the rest from their turn.
+        var open = media.Where((_, i) => !pending[i].Checked).ToList();
+        var start = open.Count == 0 ? 0 : post.MediaChecks * MaxGifChecks % open.Count;
+        var (gifs, uncheckedUrls) = await GifsAmongAsync([.. open[start..], .. open[..start]], post, cancellationToken);
+        MarkGifs(media, gifs);
+        await SaveUnlessEditedAsync(next, () => Settle(post, media, uncheckedUrls));
+
+        // Each edit sets the time of the next check, or that there's none. What it says is newer than what was read here.
+        // The row is locked, so an edit that comes just now waits.
+        async Task<bool> SaveUnlessEditedAsync(DateTimeOffset? seen, Action change)
+        {
+            await using var transaction = db.Database.IsNpgsql() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+            var due = transaction is null
+                ? await db.RemotePosts.AsNoTracking().Where(x => x.Id == id).Select(x => x.MediaCheckUtc).FirstOrDefaultAsync(cancellationToken)
+                : (await db.Database.SqlQuery<DateTimeOffset?>($"""SELECT "MediaCheckUtc" AS "Value" FROM "RemotePosts" WHERE "Id" = {id} FOR UPDATE""").ToListAsync(cancellationToken)).FirstOrDefault();
+            if (due != seen)
+            {
+                return false;
+            }
+
+            change();
+            await db.SaveChangesAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            return true;
+        }
+    }
+
+    private void Settle(RemotePost post, List<RemotePostMedia> media, IReadOnlySet<string> uncheckedUrls)
+    {
+        // What still can't be checked by the last time counts as a video, as it does for a file that can't be read.
+        var settled = uncheckedUrls.Count == 0 || post.MediaChecks >= MaxMediaChecks;
+        if (settled)
+        {
+            (post.PendingMedia, post.MediaCheckUtc, post.MediaChecks) = (null, null, 0);
         }
         else
         {
-            stored.Url = edited.Url;
-            stored.Content = edited.Content;
-            stored.ContentWarning = edited.ContentWarning;
-            stored.Sensitive = edited.Sensitive;
-            stored.License = edited.License;
-            stored.Tags = edited.Tags;
-            stored.Mentions = edited.Mentions;
-            stored.UpdatedUtc = updatedUtc;
-            stored.OriginUpdatedUtc = edited.OriginUpdatedUtc ?? stored.OriginUpdatedUtc;
-            // Mastodon never changes it. An author who narrows a post elsewhere means it, so that's followed; nothing
-            // needs an edit to widen one.
-            if (edited.Visibility > stored.Visibility)
-            {
-                stored.Visibility = edited.Visibility;
-            }
-            else if (edited.Visibility < stored.Visibility)
-            {
-                logger.LogDebug("An edit of {Uri} would make it {Edited}; it stays {Stored}", stored.Uri, edited.Visibility, stored.Visibility);
-            }
-
-            db.RemotePostMedia.RemoveRange(stored.Media);
-            foreach (var media in edited.Media)
-            {
-                media.RemotePostId = stored.Id;
-                db.RemotePostMedia.Add(media);
-            }
+            post.PendingMedia = Pending(media, uncheckedUrls);
         }
 
-        await db.SaveChangesAsync(cancellationToken);
-        if (edited is not null)
+        if (media.Any(x => x.Kind.IsShown()))
         {
-            await KeepEmojisAsync(stored.Uri, edited, cancellationToken);
+            ReplaceMedia(post, media);
+        }
+        else if (settled)
+        {
+            // It was edited down to no images.
+            db.RemotePosts.Remove(post);
         }
     }
 
@@ -956,51 +1231,86 @@ public sealed class RemotePosts(
 
     private bool AllowHttp => options.Value.AllowLocalNetwork;
 
-    /// <summary>The addresses of the post's MP4 attachments that turn out to be GIFs (see <see cref="IRemoteGifs"/>).</summary>
-    private async Task<IReadOnlySet<string>> GifsAsync(JsonElement obj, CancellationToken cancellationToken)
+    // Reads a remote object into an unsaved post, as Parse does, once its MP4s are checked for being GIFs. If some couldn't
+    // be, it's to be done again later. An edit of what's stored is read even if that leaves nothing to show for now.
+    private async Task<RemotePost?> ReadAsync(JsonElement obj, JsonElement? activity, RemoteActor author, RemotePost? stored, CancellationToken cancellationToken)
     {
-        var gifs = new HashSet<string>(StringComparer.Ordinal);
-        if (remoteGifs is null)
+        var (gifs, uncheckedUrls) = await GifsAmongAsync(Attachments(obj, AllowHttp).Take(MaxMedia), stored, cancellationToken);
+        // An edit that doesn't say who it's for is for the same people.
+        var audience = activity is null || IsAddressed(obj, activity) ? null : stored?.Visibility;
+        var post = Parse(obj, activity, author, AllowHttp, gifs, stored is null ? null : uncheckedUrls, audience);
+        if (post is not null && uncheckedUrls.Count > 0)
         {
-            return gifs;
+            post.PendingMedia = Pending(post.Media, uncheckedUrls);
+            post.MediaCheckUtc = DateTimeOffset.UtcNow + FirstMediaCheck;
         }
 
-        var videos = Attachments(obj, AllowHttp)
-            .Take(MaxMedia)
-            .Where(x => x.Kind == RemoteMediaKind.Video && x.MediaType is null or "video/mp4")
-            .Select(x => x.Url)
-            .Distinct(StringComparer.Ordinal)
-            .Take(MaxGifChecks);
-        foreach (var url in videos)
+        return post;
+    }
+
+    private static List<PendingAttachment> Pending(IEnumerable<RemotePostMedia> media, IReadOnlySet<string> uncheckedUrls)
+        => [.. media.Select(x => new PendingAttachment(x.Url, x.MediaType, x.Kind, x.Width, x.Height, x.BlurHash, x.AltText, !uncheckedUrls.Contains(x.Url)))];
+
+    // Which MP4s among the attachments turn out to be GIFs (see IRemoteGifs), and which couldn't be checked. One stored as a
+    // GIF is known to be. One stored as a video may only be that because it couldn't be checked.
+    private async Task<(IReadOnlySet<string> Gifs, IReadOnlySet<string> Unchecked)> GifsAmongAsync(IEnumerable<RemotePostMedia> media, RemotePost? stored, CancellationToken cancellationToken)
+    {
+        var (gifs, uncheckedUrls) = (new HashSet<string>(StringComparer.Ordinal), new HashSet<string>(StringComparer.Ordinal));
+        var known = (stored?.Media ?? []).Where(x => x.Kind == RemoteMediaKind.Gif).Select(x => x.Url).ToHashSet(StringComparer.Ordinal);
+        var checks = 0;
+        foreach (var url in media.Where(x => x.Kind == RemoteMediaKind.Video && x.MediaType is null or "video/mp4").Select(x => x.Url).Distinct(StringComparer.Ordinal))
         {
-            if (await remoteGifs.IsGifAsync(url, cancellationToken))
+            if (known.Contains(url))
             {
                 gifs.Add(url);
+                continue;
+            }
+
+            // The rest are for later, but one that's known already can still follow.
+            if (checks++ >= MaxGifChecks)
+            {
+                uncheckedUrls.Add(url);
+                continue;
+            }
+
+            switch (remoteGifs is null ? null : await remoteGifs.IsGifAsync(url, cancellationToken))
+            {
+                case true:
+                    gifs.Add(url);
+                    break;
+                case null:
+                    uncheckedUrls.Add(url);
+                    break;
             }
         }
 
-        return gifs;
+        return (gifs, uncheckedUrls);
+    }
+
+    private static void MarkGifs(IEnumerable<RemotePostMedia> media, IReadOnlySet<string>? gifs)
+    {
+        foreach (var video in media.Where(x => x.Kind == RemoteMediaKind.Video && gifs?.Contains(x.Url) == true))
+        {
+            video.Kind = RemoteMediaKind.Gif;
+        }
     }
 
     /// <summary>
     /// Reads a remote object into a post, or null when it isn't one to keep: a direct message, or nothing to show
-    /// as a photo post (no image attachment, and no video among <paramref name="gifs"/>, the MP4s found to be GIFs).
+    /// as a photo post (no image attachment, and no video among <paramref name="gifs"/>, the MP4s found to be GIFs). With
+    /// <paramref name="uncheckedUrls"/>, one that may turn out to have something to show is read too.
     /// </summary>
-    public static RemotePost? Parse(JsonElement obj, JsonElement? activity, RemoteActor author, bool allowHttp = false, IReadOnlySet<string>? gifs = null)
+    public static RemotePost? Parse(JsonElement obj, JsonElement? activity, RemoteActor author, bool allowHttp = false, IReadOnlySet<string>? gifs = null, IReadOnlySet<string>? uncheckedUrls = null, RemotePostVisibility? audience = null)
     {
-        var visibility = VisibilityOf(obj, activity, author);
+        var visibility = VisibilityOf(obj, activity, author) ?? audience;
         if (visibility is null)
         {
             return null;
         }
 
         var media = Attachments(obj, allowHttp).Take(MaxMedia).Select((m, i) => { m.Position = i; return m; }).ToList();
-        foreach (var video in media.Where(x => x.Kind == RemoteMediaKind.Video && gifs?.Contains(x.Url) == true))
-        {
-            video.Kind = RemoteMediaKind.Gif;
-        }
-
-        if (!media.Any(x => x.Kind.IsShown()))
+        MarkGifs(media, gifs);
+        if (!media.Any(x => x.Kind.IsShown() || uncheckedUrls?.Contains(x.Url) == true))
         {
             return null;
         }

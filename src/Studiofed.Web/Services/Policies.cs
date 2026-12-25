@@ -25,11 +25,8 @@ public sealed record PolicyPageEdit(string? Markdown, DateOnly? EffectiveDate = 
 /// Server rules, privacy policy and terms of service, following Mastodon: admins write them, everyone can read them,
 /// and people agree to them when they sign up. Changes to the terms can be emailed to every account.
 /// </summary>
-public sealed class Policies(AppDbContext db, IServiceScopeFactory scopes, ILogger<Policies> logger)
+public sealed class Policies(AppDbContext db, IEmailNotificationService email, ILogger<Policies> logger)
 {
-    /// <summary>How long a notice waits before it tries a full email queue again.</summary>
-    public TimeSpan QueueWait { get; init; } = TimeSpan.FromSeconds(1);
-
     public async Task<IReadOnlyList<RuleView>> ListRulesAsync(CancellationToken cancellationToken = default)
         => await db.ServerRules
             .AsNoTracking()
@@ -185,46 +182,27 @@ public sealed class Policies(AppDbContext db, IServiceScopeFactory scopes, ILogg
         if (edit.NotifyUsers)
         {
             page.NotifiedUtc = page.UpdatedUtc;
+            await NotifyAsync(Title(slug), page, pageUrl, cancellationToken);
         }
 
         await db.SaveChangesAsync(cancellationToken);
-        if (edit.NotifyUsers)
-        {
-            _ = NotifyInBackgroundAsync(Title(slug), page.EffectiveDate, page.Changelog, pageUrl);
-        }
-
         return (View(page), null);
     }
 
-    /// <summary>Queues the notice to every account, waiting while the email queue is full, after the request has returned.</summary>
-    private async Task NotifyInBackgroundAsync(string title, DateOnly? effective, string? changelog, string pageUrl)
+    // Queued with the page, so everyone with an address hears of it or, if the page isn't saved, nobody does.
+    private async Task NotifyAsync(string title, PolicyPage page, string pageUrl, CancellationToken cancellationToken)
     {
-        await Task.Yield();
-        try
+        var recipients = await db.LocalUsers
+            .AsNoTracking()
+            .Where(x => x.Email != null && x.Email != "" && x.MovedToUri == null)
+            .Select(x => new { x.Email, x.Username })
+            .ToListAsync(cancellationToken);
+        foreach (var recipient in recipients)
         {
-            using var scope = scopes.CreateScope();
-            var scopedDb = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var scopedEmail = scope.ServiceProvider.GetRequiredService<IEmailNotificationService>();
-            var recipients = await scopedDb.LocalUsers
-                .AsNoTracking()
-                .Where(x => x.Email != null && x.Email != "" && x.MovedToUri == null)
-                .Select(x => new { x.Email, x.Username })
-                .ToListAsync();
-            foreach (var recipient in recipients)
-            {
-                // However long it takes: the queue empties even when mail can't be sent, and nobody is to be left out.
-                while (!await scopedEmail.QueuePolicyChangeAsync(recipient.Email!, recipient.Username, title, effective, changelog, pageUrl))
-                {
-                    await Task.Delay(QueueWait);
-                }
-            }
+            await email.QueuePolicyChangeAsync(recipient.Email!, recipient.Username, title, page.EffectiveDate, page.Changelog, pageUrl, cancellationToken);
+        }
 
-            logger.LogInformation("Queued the {Title} notice to {Total} accounts.", title, recipients.Count);
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Sending the {Title} notice failed.", title);
-        }
+        logger.LogInformation("Queued the {Title} notice to {Total} accounts.", title, recipients.Count);
     }
 
     public static string Title(string slug) => slug switch
