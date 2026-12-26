@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Studiofed.Web.Models;
 using Studiofed.Web.Services;
 
@@ -13,6 +14,7 @@ public sealed class AccountsController(Accounts accounts, IAuthService authServi
 {
     /// <summary>Deletes the signed-in account. The body repeats the username and gives the password, as Mastodon asks.</summary>
     [HttpPost("/api/profile/delete")]
+    [EnableRateLimiting(ApiAuthController.SignInRateLimitPolicy)]
     public async Task<IActionResult> DeleteOwn([FromBody] DeleteAccountRequest body, CancellationToken cancellationToken)
     {
         var user = await authService.GetUserFromBearerTokenAsync(Request.Headers.Authorization.ToString(), cancellationToken);
@@ -22,7 +24,7 @@ public sealed class AccountsController(Accounts accounts, IAuthService authServi
         }
 
         var error = await accounts.DeleteOwnAsync(Request, user.Id, body.Username, body.Password, cancellationToken);
-        return error is null ? NoContent() : BadRequest(new { error });
+        return error is null ? NoContent() : this.Refused(error);
     }
 
     [HttpPost("/api/ops/users/{id:guid}/suspend")]

@@ -16,8 +16,8 @@ import {
 } from '../api/twoFactor';
 
 // Two-factor sign-in: an authenticator app, passkeys, and recovery codes for when both are lost.
-// Turning things off, new recovery codes and adding a passkey ask for the password again and, with two-factor on, a
-// code or passkey too, so a session left signed in somewhere can't change how the account signs in.
+// Setting up an app or passkey, turning things off and new recovery codes ask for the password again and, with
+// two-factor on, a code or passkey too, so a session left signed in somewhere can't change how the account signs in.
 // onCodesShown is told whether new recovery codes are on screen, for a page that would otherwise close this one.
 export function TwoFactorSettings({ onCodesShown }) {
   const { token, refreshUser } = useAuth();
@@ -44,7 +44,7 @@ export function TwoFactorSettings({ onCodesShown }) {
   }, [codes]);
 
   const [passkeyName, setPasskeyName] = useState('');
-  // An action waiting for confirmation: { kind: 'disable-totp' | 'recovery-codes' | 'remove-passkey' | 'add-passkey',
+  // An action waiting for confirmation: { kind: 'set-up-totp' | 'disable-totp' | 'recovery-codes' | 'remove-passkey' | 'add-passkey',
   // id?, name?, label, prompt }, where prompt is the step-up challenge (its methods are empty with two-factor off).
   const [confirming, setConfirming] = useState(null);
   const [password, setPassword] = useState('');
@@ -86,13 +86,13 @@ export function TwoFactorSettings({ onCodesShown }) {
     setBusy(false);
   }
 
-  const startApp = () => run(async () => {
-    const { secret, uri } = await beginTotp(token);
+  async function startApp(stepUp) {
     // Loaded here: only setting up an app needs it.
     const { default: QRCode } = await import('qrcode');
+    const { secret, uri } = await beginTotp(token, password, stepUp);
     setSetup({ secret, uri, qr: await QRCode.toDataURL(uri, { margin: 1, width: 200 }) });
     setCode('');
-  }, { changes: false });
+  }
 
   const confirmApp = e => {
     e.preventDefault();
@@ -126,6 +126,7 @@ export function TwoFactorSettings({ onCodesShown }) {
     run(async () => {
       try {
         const stepUp = await answerStepUp(prompt, { code: stepCode, usePasskey });
+        if (kind === 'set-up-totp') await startApp(stepUp);
         if (kind === 'disable-totp') await disableTotp(token, password, stepUp);
         if (kind === 'remove-passkey') await removePasskey(token, id, password, stepUp);
         if (kind === 'recovery-codes') setCodes((await newRecoveryCodes(token, password, stepUp)).recoveryCodes);
@@ -183,7 +184,9 @@ export function TwoFactorSettings({ onCodesShown }) {
         </button>
       )}
       {!status.totpEnabled && !setup && (
-        <button className="btn" type="button" disabled={busy} onClick={startApp}>Set up an authenticator app</button>
+        <button className="btn" type="button" disabled={busy} onClick={() => ask({ kind: 'set-up-totp', label: 'Set up an authenticator app' })}>
+          Set up an authenticator app
+        </button>
       )}
       {setup && (
         <form className="stack stack--md" onSubmit={confirmApp}>

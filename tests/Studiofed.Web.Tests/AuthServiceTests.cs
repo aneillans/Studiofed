@@ -200,6 +200,29 @@ public sealed class AuthServiceTests
         Assert.True((await h.Service.LoginAsync("andy", GoodPassword)).Success);
     }
 
+    [Theory]
+    [InlineData(100_000, true)]
+    [InlineData(Passwords.Pbkdf2Iterations + 1000, false)]
+    public async Task Login_ReplacesAHashWithFewerRounds_ButNeverOneWithMore(int rounds, bool replaced)
+    {
+        var h = new Harness();
+        var salt = new byte[16];
+        var stored = $"PBKDF2-SHA256${rounds}${Convert.ToBase64String(salt)}${Convert.ToBase64String(System.Security.Cryptography.Rfc2898DeriveBytes.Pbkdf2(GoodPassword, salt, rounds, System.Security.Cryptography.HashAlgorithmName.SHA256, 32))}";
+        h.Db.LocalUsers.Add(new LocalUser { Username = "andy", PasswordHash = stored });
+        await h.Db.SaveChangesAsync();
+
+        Assert.False((await h.Service.LoginAsync("andy", "not-the-password!!")).Success);
+        Assert.Equal(stored, h.Db.LocalUsers.Single().PasswordHash);
+
+        Assert.True((await h.Service.LoginAsync("andy", GoodPassword)).Success);
+        var after = h.Db.LocalUsers.Single().PasswordHash!;
+        Assert.Equal(replaced, after != stored);
+        Assert.StartsWith($"PBKDF2-SHA256${(replaced ? Passwords.Pbkdf2Iterations : rounds)}$", after);
+
+        Assert.True((await h.Service.LoginAsync("andy", GoodPassword)).Success);
+        Assert.Equal(after, h.Db.LocalUsers.Single().PasswordHash);
+    }
+
     [Fact]
     public async Task Login_RefusesAMalformedBcryptHash()
     {
@@ -374,6 +397,26 @@ public sealed class AuthServiceTests
 
         Assert.Null(await h.Service.GetUserFromBearerTokenAsync($"Bearer {first}"));
         Assert.NotNull(await h.Service.GetUserFromBearerTokenAsync($"Bearer {second}"));
+    }
+
+    [Fact]
+    public async Task EndSession_TakesTheTokensHash_WhichCantSignIn()
+    {
+        var h = new Harness();
+        await h.RegisterAsync("alice", "a@example.com", GoodPassword, null);
+        var token = (await h.Service.LoginAsync("alice", GoodPassword)).AccessToken!;
+        var other = (await h.Service.LoginAsync("alice", GoodPassword)).AccessToken!;
+        // As the web app works it out.
+        var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token)));
+
+        Assert.Null(await h.Service.GetUserFromBearerTokenAsync($"Bearer {hash}"));
+        await h.Service.EndSessionAsync(null);
+        await h.Service.EndSessionAsync(token);
+        Assert.NotNull(await h.Service.GetUserFromBearerTokenAsync($"Bearer {token}"));
+
+        await h.Service.EndSessionAsync(hash);
+        Assert.Null(await h.Service.GetUserFromBearerTokenAsync($"Bearer {token}"));
+        Assert.NotNull(await h.Service.GetUserFromBearerTokenAsync($"Bearer {other}"));
     }
 
     [Fact]

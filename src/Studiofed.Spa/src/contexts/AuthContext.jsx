@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { endLeftoverSessions, endSession } from '../utils/endSession';
 
 function getRuntimeApiBase() {
   if (typeof window === 'undefined') return undefined;
@@ -168,6 +169,19 @@ export function AuthProvider({ children }) {
     };
   }, [fetchLatestUser, token, authAttempt]);
 
+  // Sessions signed out of while the server couldn't be reached: tried again now, when the network is back, and every
+  // minute, as the server being down doesn't show as being offline.
+  useEffect(() => {
+    const retry = () => { endLeftoverSessions(authBase); };
+    retry();
+    window.addEventListener('online', retry);
+    const timer = setInterval(retry, 60_000);
+    return () => {
+      window.removeEventListener('online', retry);
+      clearInterval(timer);
+    };
+  }, [authBase]);
+
   // Tries to load the account now rather than at the next automatic attempt.
   const retryAuth = useCallback(() => setAuthAttempt(n => n + 1), []);
 
@@ -180,8 +194,9 @@ export function AuthProvider({ children }) {
   }
 
   function logout() {
-    // End the session on the server too, so a copied token stops working. Signing out here doesn't wait for it.
-    if (token) fetch(`${authBase}/auth/logout`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+    // End the session on the server too, so a copied token stops working. Signing out here doesn't wait for it, and
+    // it's tried again later if the server can't be reached.
+    if (token) endSession(authBase, token);
     localStorage.removeItem('studiofed_token');
     setToken('');
     setUser(null);

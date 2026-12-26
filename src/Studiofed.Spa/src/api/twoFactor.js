@@ -21,9 +21,9 @@ async function call(token, path, body) {
 }
 
 export const getTwoFactor = token => call(token, '/auth/two-factor');
-export const beginTotp = token => call(token, '/auth/two-factor/totp', {});
-export const confirmTotp = (token, code) => call(token, '/auth/two-factor/totp/confirm', { code });
 // Changing two-factor settings needs the password and, with two-factor on, a second factor again (stepUp below).
+export const beginTotp = (token, password, stepUp) => call(token, '/auth/two-factor/totp', { password, stepUp });
+export const confirmTotp = (token, code) => call(token, '/auth/two-factor/totp/confirm', { code });
 export const disableTotp = (token, password, stepUp) => call(token, '/auth/two-factor/totp/disable', { password, stepUp });
 export const newRecoveryCodes = (token, password, stepUp) => call(token, '/auth/two-factor/recovery-codes', { password, stepUp });
 export const removePasskey = (token, id, password, stepUp) => call(token, `/auth/two-factor/passkeys/${id}/delete`, { password, stepUp });

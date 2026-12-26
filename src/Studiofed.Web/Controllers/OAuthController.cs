@@ -36,7 +36,8 @@ public sealed class OAuthController(AppAuthorizations apps, IAuthService authSer
     {
         var (values, redirectUris) = await ReadParametersAsync(cancellationToken);
         var (app, secret, error) = await apps.RegisterAsync(
-            values.GetValueOrDefault("client_name"), redirectUris, values.GetValueOrDefault("scopes"), values.GetValueOrDefault("website"), mastodonClient, cancellationToken);
+            values.GetValueOrDefault("client_name"), redirectUris, values.GetValueOrDefault("scopes"), values.GetValueOrDefault("website"), mastodonClient,
+            values.GetValueOrDefault("token_endpoint_auth_method"), cancellationToken);
         if (error is not null)
         {
             return OAuthErrorResult(error);
@@ -52,7 +53,8 @@ public sealed class OAuthController(AppAuthorizations apps, IAuthService authSer
             redirect_uris = app.RedirectUris,
             client_id = app.ClientId,
             client_secret = secret,
-            client_secret_expires_at = 0
+            client_secret_expires_at = 0,
+            token_endpoint_auth_method = app.Confidential switch { true => "client_secret_post", false => "none", _ => null }
         });
     }
 
@@ -132,7 +134,11 @@ public sealed class OAuthController(AppAuthorizations apps, IAuthService authSer
             return Ok(new { redirectTo = outOfBand ? null : WithQuery(request.RedirectUri, ("error", "access_denied"), ("state", body.State)) });
         }
 
-        var code = await apps.IssueCodeAsync(request, user.Id, cancellationToken);
+        if (await apps.IssueCodeAsync(request, user.Id, Request.Headers.Authorization, cancellationToken) is not { } code)
+        {
+            return Unauthorized();
+        }
+
         return outOfBand
             ? Ok(new { code })
             : Ok(new { redirectTo = WithQuery(request.RedirectUri, ("code", code), ("state", body.State)) });
@@ -237,7 +243,11 @@ public sealed class OAuthController(AppAuthorizations apps, IAuthService authSer
             return BadRequest(new { error = "Choose at least one scope from those listed." });
         }
 
-        var (token, raw) = await apps.CreatePersonalAsync(user.Id, name, scopes, cancellationToken);
+        if (await apps.CreatePersonalAsync(user.Id, name, scopes, Request.Headers.Authorization, cancellationToken) is not var (token, raw))
+        {
+            return Unauthorized();
+        }
+
         return Ok(new { id = token.Id, name = token.Name, scopes, createdUtc = token.CreatedUtc, token = raw });
     }
 

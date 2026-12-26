@@ -111,7 +111,7 @@ public sealed class ApiAuthController(IAuthService authService, Registrations re
         var result = await authService.LoginAsync(requestBody.UsernameOrEmail, requestBody.Password, cancellationToken);
         if (result.Code == SignUpCodes.TwoFactorRequired)
         {
-            var prompt = await twoFactor.BeginSecondFactorAsync(Request, result.User!.Id, cancellationToken);
+            var prompt = await twoFactor.BeginSecondFactorAsync(Request, result.User!.Id, result.PasswordDigest, cancellationToken);
             return StatusCode(StatusCodes.Status403Forbidden, new { error = result.Error, code = result.Code, prompt.Challenge, prompt.Methods, prompt.PasskeyOptions });
         }
 
@@ -162,8 +162,20 @@ public sealed class ApiAuthController(IAuthService authService, Registrations re
         return NoContent();
     }
 
+    /// <summary>
+    /// Ends the session whose token has this SHA-256 (in hex). A browser that signed out while the server couldn't be
+    /// reached keeps only that, which can end the session later but not use it. Always 204.
+    /// </summary>
+    [HttpPost("end-session")]
+    public async Task<IActionResult> EndSession([FromBody] EndSessionRequest requestBody, CancellationToken cancellationToken)
+    {
+        await authService.EndSessionAsync(requestBody.Session, cancellationToken);
+        return NoContent();
+    }
+
     /// <summary>Changes the signed-in user's password and signs out their other sessions.</summary>
     [HttpPost("change-password")]
+    [EnableRateLimiting(SignInRateLimitPolicy)]
     public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest requestBody, CancellationToken cancellationToken)
     {
         if (await authService.GetUserFromBearerTokenAsync(Request.Headers.Authorization.ToString(), cancellationToken) is not { } user)
@@ -173,7 +185,7 @@ public sealed class ApiAuthController(IAuthService authService, Registrations re
 
         var header = Request.Headers.Authorization.ToString();
         return await authService.ChangePasswordAsync(user.Id, requestBody.CurrentPassword ?? string.Empty, requestBody.NewPassword ?? string.Empty, header, cancellationToken) is { } error
-            ? BadRequest(new { error })
+            ? this.Refused(error)
             : NoContent();
     }
 
@@ -230,6 +242,7 @@ public sealed class ApiAuthController(IAuthService authService, Registrations re
 /// <summary><c>Agreement</c>: the person ticked "I agree to the server rules and policies"; sign-up needs it, as on Mastodon.</summary>
 public sealed record RegisterRequest(string Username, string Email, string Password, string? InviteCode, string? Reason = null, bool Agreement = false);
 public sealed record TokenRequest(string? Token);
+public sealed record EndSessionRequest(string? Session);
 public sealed record ChangePasswordRequest(string? CurrentPassword, string? NewPassword);
 public sealed record ResendConfirmationRequest(string? Email);
 public sealed record ApplicationReplyRequest(string? Token, string? Text);

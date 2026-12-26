@@ -58,9 +58,13 @@ WORKDIR /app
 # plugin libheif decodes HEIC (HEVC) with; it's loaded at run time, so nothing links to it.
 COPY --from=libvips /usr/local/lib/ /usr/local/lib/
 COPY --from=libvips /usr/local/share/vips-runtime-deps /tmp/vips-runtime-deps
-RUN apk add --no-cache fontconfig font-dejavu libheif-libde265 $(cat /tmp/vips-runtime-deps) && rm /tmp/vips-runtime-deps
+RUN apk add --no-cache fontconfig font-dejavu libheif-libde265 $(cat /tmp/vips-runtime-deps) && rm /tmp/vips-runtime-deps \
+    && fc-cache -f
 COPY --from=build /app/publish .
 
 ENV ASPNETCORE_URLS=http://+:8080
 EXPOSE 8080
+# The .NET images' own user (1654). It decodes images from strangers with native libraries, so not as root. Nothing
+# but temporary files is written to disk.
+USER $APP_UID
 ENTRYPOINT ["dotnet", "Studiofed.Web.dll"]

@@ -20,7 +20,7 @@ services:
       Auth__MinPasswordLength: ${AUTH_MIN_PASSWORD_LENGTH:-12}
       Auth__ExposePasswordResetTokenInResponse: "false"
       Federation__DefaultAdminUsername: admin
-      Federation__PublicBaseUrl: ${STUDIOFED_PUBLIC_URL:-}
+      Federation__PublicBaseUrl: ${STUDIOFED_PUBLIC_URL:?Set STUDIOFED_PUBLIC_URL to this server's public address, such as https://photos.example (see .env.example)}
       # Rate limits key on the client address in X-Forwarded-For, believing only proxies on private addresses
       # (Network__TrustedProxies__0, __1 … to change). Set STUDIOFED_TRUST_CLOUDFLARE=true behind Cloudflare.
       Network__TrustCloudflare: ${STUDIOFED_TRUST_CLOUDFLARE:-false}
@@ -58,49 +58,54 @@ services:
       retries: 6
       start_period: 20s
     restart: unless-stopped
-    ports:
-      - "8080:8080"
+    # No ports: the web app passes requests on to it. "data" has no way out, so the API needs the other to federate.
+    networks: [default, data]
 
   spa:
     image: ghcr.io/aneillans/studiofed-frontend:${STUDIOFED_VERSION:?Set STUDIOFED_VERSION to a release tag, such as v1.5.0 (release.env in the release zip sets it)}
     environment:
       API_BASE_URL: ${API_BASE_URL:-/api}
+      # true: browsers only report what the content security policy would block (see docs/DEPLOYMENT.md).
+      CSP_REPORT_ONLY: ${CSP_REPORT_ONLY:-false}
     depends_on:
       - web
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/healthz || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 6
+    # For a TLS proxy on this machine. For one elsewhere, set STUDIOFED_BIND to the address it reaches this machine at.
     ports:
-      - "3000:80"
+      - "${STUDIOFED_BIND:-127.0.0.1}:3000:8080"
 
   postgres:
-    image: docker.io/pgautoupgrade/pgautoupgrade:latest
+    # Upgrades the database when the major version here is raised, which can't be undone: back it up first.
+    image: docker.io/pgautoupgrade/pgautoupgrade:19-alpine
     environment:
       POSTGRES_DB: studiofed
       POSTGRES_USER: studiofed
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD (see .env.example)}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # The folder above "data": since Postgres 18 the image keeps the database in a folder per version here, so a
+      # volume on "data" stays empty and the database is lost with the container (see docs/DEPLOYMENT.md).
+      - postgres_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U studiofed -d studiofed"]
       interval: 5s
       timeout: 5s
       retries: 20
+    networks: [data]
 
   rustfs:
-    image: docker.io/rustfs/rustfs:latest
+    image: docker.io/rustfs/rustfs:1.1.0
     command: server /data
     environment:
       RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?Set RUSTFS_ACCESS_KEY (see .env.example)}
       RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?Set RUSTFS_SECRET_KEY (see .env.example)}
-      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ENABLE: "false"
     volumes:
       - rustfs_data:/data
-    ports:
-      - "9000:9000"
-      - "9001:9001"
+    networks: [data]
 
   valkey:
     image: docker.io/valkey/valkey:8-alpine
@@ -112,6 +117,12 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+    networks: [data]
+
+networks:
+  # Postgres, RustFS and Valkey: reachable from the API only.
+  data:
+    internal: true
 
 volumes:
   postgres_data:

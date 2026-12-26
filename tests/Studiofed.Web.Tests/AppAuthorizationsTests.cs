@@ -252,23 +252,326 @@ public sealed class AppAuthorizationsTests
     }
 
     [Fact]
-    public async Task Refresh_ChangesBothTokens_AndOnlyNarrows()
+    public async Task Refresh_KeepsTheOldTokensUntilTheNewOnesAreUsed_AndOnlyNarrows()
     {
         var h = new Harness();
         var (app, _) = await h.RegisterAsync("read write:posts");
         var first = await h.GrantAsync(app, "read write:posts");
 
+        // The first answer never arrived, so the app asks again.
+        Assert.NotNull((await h.Apps.RefreshAsync(app.ClientId, null, first.RefreshToken, null)).Grant);
+        Assert.NotNull(await h.Apps.FindActiveAsync(first.AccessToken));
         var (second, error) = await h.Apps.RefreshAsync(app.ClientId, null, first.RefreshToken, null);
         Assert.Null(error);
         Assert.NotEqual(first.AccessToken, second!.AccessToken);
+
+        await h.UseAsync(second);
         Assert.Null(await h.Apps.FindActiveAsync(first.AccessToken));
         Assert.NotNull(await h.Apps.FindActiveAsync(second.AccessToken));
-        Assert.Equal("invalid_grant", (await h.Apps.RefreshAsync(app.ClientId, null, first.RefreshToken, null)).Error!.Error);
 
         Assert.Equal("invalid_scope", (await h.Apps.RefreshAsync(app.ClientId, null, second.RefreshToken, "write:albums")).Error!.Error);
         var (narrowed, _) = await h.Apps.RefreshAsync(app.ClientId, null, second.RefreshToken, "read");
         Assert.Equal("read", narrowed!.Scopes);
     }
+
+    [Fact]
+    public async Task Refresh_TwiceAtOnce_LeavesBothRequestsWithTokensThatWork()
+    {
+        var h = new Harness();
+        var (app, _) = await h.RegisterAsync("read");
+        var first = await h.GrantAsync(app, "read");
+
+        var one = (await h.Apps.RefreshAsync(app.ClientId, null, first.RefreshToken, null)).Grant!;
+        await h.UseAsync(one);
+        var two = (await h.Apps.RefreshAsync(app.ClientId, null, first.RefreshToken, null)).Grant!;
+        await h.UseAsync(two);
+
+        Assert.NotNull(await h.Apps.FindActiveAsync(one.AccessToken));
+        Assert.NotNull(await h.Apps.FindActiveAsync(two.AccessToken));
+    }
+
+    [Fact]
+    public async Task Refresh_WithATokenReplacedAWhileAgo_EndsTheWholeGrant_ButNotOthers()
+    {
+        var h = new Harness();
+        var (app, _) = await h.RegisterAsync("read");
+        var first = await h.GrantAsync(app, "read");
+        var otherDevice = await h.GrantAsync(app, "read");
+        var second = (await h.Apps.RefreshAsync(app.ClientId, null, first.RefreshToken, null)).Grant!;
+        await h.UseAsync(second);
+        await h.AgeReplacedAsync();
+
+        Assert.Equal("invalid_grant", (await h.Apps.RefreshAsync(app.ClientId, null, first.RefreshToken, null)).Error!.Error);
+
+        Assert.Null(await h.Apps.FindActiveAsync(second.AccessToken));
+        Assert.Equal("invalid_grant", (await h.Apps.RefreshAsync(app.ClientId, null, second.RefreshToken, null)).Error!.Error);
+        Assert.NotNull(await h.Apps.FindActiveAsync(otherDevice.AccessToken));
+    }
+
+    [Fact]
+    public async Task Refresh_WithAReplacedToken_DoesNotOutliveAPasswordReset()
+    {
+        var h = new Harness();
+        var (app, _) = await h.RegisterAsync("read");
+        var first = await h.GrantAsync(app, "read");
+        await h.UseAsync((await h.Apps.RefreshAsync(app.ClientId, null, first.RefreshToken, null)).Grant!);
+
+        Assert.True(await h.Auth.SetPasswordAsync(h.User.Id, "another long password"));
+
+        Assert.Equal("invalid_grant", (await h.Apps.RefreshAsync(app.ClientId, null, first.RefreshToken, null)).Error!.Error);
+    }
+
+    [Fact]
+    public async Task Refresh_WorksForTokensFromBeforeGrantsWereRecorded()
+    {
+        var h = new Harness();
+        var (app, _) = await h.RegisterAsync("read");
+        var first = await h.GrantAsync(app, "read");
+        (await h.Db.AppTokens.SingleAsync()).GrantId = null;
+        await h.Db.SaveChangesAsync();
+
+        var second = (await h.Apps.RefreshAsync(app.ClientId, null, first.RefreshToken, null)).Grant!;
+        await h.UseAsync(second);
+
+        Assert.Null(await h.Apps.RevokeAsync(app.ClientId, null, second.AccessToken));
+        Assert.DoesNotContain(await h.Db.AppTokens.ToListAsync(), x => x.RevokedUtc is null);
+    }
+
+    [Fact]
+    public async Task Refresh_KeepsWhenTheAppWasApproved_AndForgetsTokensNobodyCanUse()
+    {
+        var h = new Harness();
+        var (app, _) = await h.RegisterAsync("read");
+        var grant = await h.GrantAsync(app, "read");
+        var approved = DateTimeOffset.UtcNow.AddDays(-100);
+        (await h.Db.AppTokens.SingleAsync()).CreatedUtc = approved;
+        await h.Db.SaveChangesAsync();
+        grant = (await h.Apps.RefreshAsync(app.ClientId, null, grant.RefreshToken, null)).Grant!;
+        await h.UseAsync(grant);
+        var oldest = await h.Db.AppTokens.SingleAsync(x => x.ReplacedUtc != null);
+        oldest.RefreshExpiresUtc = DateTimeOffset.UtcNow.AddDays(-1);
+        await h.Db.SaveChangesAsync();
+
+        Assert.NotNull((await h.Apps.RefreshAsync(app.ClientId, null, grant.RefreshToken, null)).Grant);
+
+        Assert.DoesNotContain(await h.Db.AppTokens.ToListAsync(), x => x.Id == oldest.Id);
+        Assert.Equal(approved, Assert.Single(await h.Apps.ListAuthorisedAsync(h.User.Id)).AuthorisedUtc);
+    }
+
+    [Fact]
+    public async Task Code_SentAgain_EndsTheTokensItGave_AndTheirRenewals()
+    {
+        var h = new Harness();
+        var (app, _) = await h.RegisterAsync("read");
+        var code = await h.CodeAsync(app, "read", Challenge(Verifier));
+        var first = (await h.Apps.ExchangeCodeAsync(app.ClientId, null, code, Callback, Verifier)).Grant!;
+        var second = (await h.Apps.RefreshAsync(app.ClientId, null, first.RefreshToken, null)).Grant!;
+        var otherDevice = await h.GrantAsync(app, "read");
+
+        Assert.Equal("invalid_grant", (await h.Apps.ExchangeCodeAsync(app.ClientId, null, code, Callback, Verifier)).Error!.Error);
+
+        Assert.Null(await h.Apps.FindActiveAsync(first.AccessToken));
+        Assert.Null(await h.Apps.FindActiveAsync(second.AccessToken));
+        Assert.NotNull(await h.Apps.FindActiveAsync(otherDevice.AccessToken));
+    }
+
+    [Theory]
+    [InlineData("no verifier")]
+    [InlineData("another redirect")]
+    [InlineData("expired")]
+    public async Task Code_FoundLater_CantSignTheAppOut(string how)
+    {
+        var h = new Harness();
+        var (app, _) = await h.RegisterAsync("read");
+        var code = await h.CodeAsync(app, "read", Challenge(Verifier));
+        var grant = (await h.Apps.ExchangeCodeAsync(app.ClientId, null, code, Callback, Verifier)).Grant!;
+        if (how == "expired")
+        {
+            (await h.Db.OAuthCodes.SingleAsync()).ExpiresUtc = DateTimeOffset.UtcNow.AddSeconds(-1);
+            await h.Db.SaveChangesAsync();
+        }
+
+        var (again, error) = await h.Apps.ExchangeCodeAsync(app.ClientId, null, code, how == "another redirect" ? "https://other.example/cb" : Callback, how == "no verifier" ? null : Verifier);
+
+        Assert.Null(again);
+        Assert.Equal("invalid_grant", error!.Error);
+        Assert.NotNull(await h.Apps.FindActiveAsync(grant.AccessToken));
+    }
+
+    [Fact]
+    public async Task Revoke_ByAccessToken_EndsARenewalSomeoneElseMadeEarlier()
+    {
+        var h = new Harness();
+        var (app, _) = await h.RegisterAsync("read");
+        var owner = await h.GrantAsync(app, "read");
+        var thief = (await h.Apps.RefreshAsync(app.ClientId, null, owner.RefreshToken, null)).Grant!;
+        (await h.Db.AppTokens.SingleAsync(x => x.ReplacesId != null)).IssuedUtc -= AppAuthorizations.RefreshOverlap * 2;
+        await h.Db.SaveChangesAsync();
+
+        Assert.Null(await h.Apps.RevokeAsync(app.ClientId, null, owner.AccessToken));
+
+        Assert.Null(await h.Apps.FindActiveAsync(thief.AccessToken));
+        Assert.Equal("invalid_grant", (await h.Apps.RefreshAsync(app.ClientId, null, thief.RefreshToken, null)).Error!.Error);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Revoke_OfATokenReplacedAWhileAgo_EndsTheRenewalToo(bool accessToken)
+    {
+        var h = new Harness();
+        var (app, _) = await h.RegisterAsync("read");
+        var owner = await h.GrantAsync(app, "read");
+        var thief = (await h.Apps.RefreshAsync(app.ClientId, null, owner.RefreshToken, null)).Grant!;
+        await h.UseAsync(thief);
+        await h.AgeReplacedAsync();
+
+        Assert.Null(await h.Apps.RevokeAsync(app.ClientId, null, accessToken ? owner.AccessToken : owner.RefreshToken));
+
+        Assert.Null(await h.Apps.FindActiveAsync(thief.AccessToken));
+    }
+
+    [Fact]
+    public async Task Revoke_OfBothOldTokensRightAfterRenewing_LeavesTheNewOnes()
+    {
+        var h = new Harness();
+        var (app, _) = await h.RegisterAsync("read");
+        var first = await h.GrantAsync(app, "read");
+        var second = (await h.Apps.RefreshAsync(app.ClientId, null, first.RefreshToken, null)).Grant!;
+
+        Assert.Null(await h.Apps.RevokeAsync(app.ClientId, null, first.AccessToken));
+        Assert.Null(await h.Apps.RevokeAsync(app.ClientId, null, first.RefreshToken));
+        await h.AgeReplacedAsync();
+        Assert.Null(await h.Apps.RevokeAsync(app.ClientId, null, first.AccessToken));
+
+        Assert.NotNull(await h.Apps.FindActiveAsync(second.AccessToken));
+    }
+
+    [Fact]
+    public async Task AccessGivenFromASessionAResetHasEnded_IsRefused()
+    {
+        var h = new Harness();
+        var (app, _) = await h.RegisterAsync("read");
+        var header = $"Bearer {await h.SessionAsync()}";
+        var (request, _) = await h.Apps.CheckAsync(app.ClientId, Callback, "read", "code", Challenge(Verifier), "S256");
+        Assert.NotNull(await h.Apps.CreatePersonalAsync(h.User.Id, "before", ["read"], header));
+        Assert.NotNull(await h.Apps.IssueCodeAsync(request!, h.User.Id, header));
+
+        Assert.True(await h.Auth.SetPasswordAsync(h.User.Id, "another long password"));
+
+        Assert.Null(await h.Apps.CreatePersonalAsync(h.User.Id, "after", ["read"], header));
+        Assert.Null(await h.Apps.IssueCodeAsync(request!, h.User.Id, header));
+        Assert.DoesNotContain(await h.Db.AppTokens.ToListAsync(), x => x.RevokedUtc is null);
+        Assert.DoesNotContain(await h.Db.OAuthCodes.ToListAsync(), x => x.UsedUtc is null);
+    }
+
+    [Fact]
+    public async Task Refresh_WhenTwoHoldersKeepRenewing_EndsTheGrant()
+    {
+        var h = new Harness();
+        var (app, _) = await h.RegisterAsync("read");
+        var first = await h.GrantAsync(app, "read");
+        // A thief renews a copied token and uses it; the app's own access token stops, so it renews at once too.
+        var thief = (await h.Apps.RefreshAsync(app.ClientId, null, first.RefreshToken, null)).Grant!;
+        await h.UseAsync(thief);
+        var owner = (await h.Apps.RefreshAsync(app.ClientId, null, first.RefreshToken, null)).Grant!;
+        await h.UseAsync(owner);
+
+        var next = (await h.Apps.RefreshAsync(app.ClientId, null, thief.RefreshToken, null)).Grant!;
+        await h.UseAsync(next);
+        Assert.Equal("invalid_grant", (await h.Apps.RefreshAsync(app.ClientId, null, owner.RefreshToken, null)).Error!.Error);
+
+        Assert.Null(await h.Apps.FindActiveAsync(next.AccessToken));
+        Assert.Null(await h.Apps.FindActiveAsync(owner.AccessToken));
+    }
+
+    [Fact]
+    public async Task Refresh_AfterAnAnswerThatWasLost_KeepsRenewing()
+    {
+        var h = new Harness();
+        var (app, _) = await h.RegisterAsync("read");
+        var grant = await h.GrantAsync(app, "read");
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.NotNull((await h.Apps.RefreshAsync(app.ClientId, null, grant.RefreshToken, null)).Grant);
+            grant = (await h.Apps.RefreshAsync(app.ClientId, null, grant.RefreshToken, null)).Grant!;
+            await h.UseAsync(grant);
+        }
+
+        Assert.NotNull(await h.Apps.FindActiveAsync(grant.AccessToken));
+    }
+
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(false, false, false)]
+    public async Task Revoke_OfARenewedToken_LeavesTheNewOnes(bool used, bool accessToken, bool kept)
+    {
+        var h = new Harness();
+        var (app, _) = await h.RegisterAsync("read");
+        var first = await h.GrantAsync(app, "read");
+        var second = (await h.Apps.RefreshAsync(app.ClientId, null, first.RefreshToken, null)).Grant!;
+        if (used)
+        {
+            await h.UseAsync(second);
+        }
+
+        Assert.Null(await h.Apps.RevokeAsync(app.ClientId, null, accessToken ? first.AccessToken : first.RefreshToken));
+
+        Assert.Null(await h.Apps.FindActiveAsync(first.AccessToken));
+        Assert.Equal(kept, await h.Apps.FindActiveAsync(second.AccessToken) is not null);
+        if (kept)
+        {
+            Assert.NotNull((await h.Apps.RefreshAsync(app.ClientId, null, second.RefreshToken, null)).Grant);
+            // The revoked one can't be renewed, even right after, and trying doesn't hurt the app.
+            Assert.Equal("invalid_grant", (await h.Apps.RefreshAsync(app.ClientId, null, first.RefreshToken, null)).Error!.Error);
+            Assert.NotNull(await h.Apps.FindActiveAsync(second.AccessToken));
+        }
+    }
+
+    [Theory]
+    [InlineData("client_secret_post", true, true)]
+    [InlineData("none", true, false)]
+    [InlineData(null, false, true)]
+    [InlineData(null, true, false)]
+    public async Task AnAppThatCanKeepItsSecret_NeedsItToRenewAndRevoke(string? declared, bool pkce, bool needed)
+    {
+        var h = new Harness();
+        var (registered, secret, _) = await h.Apps.RegisterAsync("App", [Callback], "read", null, authMethod: declared);
+        var app = registered!;
+        var code = await h.CodeAsync(app, "read", pkce ? Challenge(Verifier) : null);
+        if (declared == "client_secret_post")
+        {
+            Assert.Equal("invalid_client", (await h.Apps.ExchangeCodeAsync(app.ClientId, null, code, Callback, Verifier)).Error!.Error);
+        }
+
+        var grant = (await h.Apps.ExchangeCodeAsync(app.ClientId, secret, code, Callback, pkce ? Verifier : null)).Grant!;
+
+        Assert.Equal(needed ? "invalid_client" : null, (await h.Apps.RefreshAsync(app.ClientId, null, grant.RefreshToken, null)).Error?.Error);
+        Assert.Equal("invalid_client", (await h.Apps.RefreshAsync(app.ClientId, "wrong", grant.RefreshToken, null)).Error!.Error);
+        var renewed = (await h.Apps.RefreshAsync(app.ClientId, secret, grant.RefreshToken, null)).Grant!;
+        await h.UseAsync(renewed);
+        Assert.Equal(needed ? "invalid_client" : null, (await h.Apps.RefreshAsync(app.ClientId, null, renewed.RefreshToken, null)).Error?.Error);
+        Assert.Equal(needed ? "invalid_client" : null, (await h.Apps.RevokeAsync(app.ClientId, null, renewed.AccessToken))?.Error);
+    }
+
+    [Fact]
+    public async Task OneSignInWithTheSecret_ChangesNothingForTheAppsOtherUsers()
+    {
+        var h = new Harness();
+        var (app, secret) = await h.RegisterAsync("read");
+        var other = await h.GrantAsync(app, "read");
+
+        var code = await h.CodeAsync(app, "read", challenge: null);
+        Assert.NotNull((await h.Apps.ExchangeCodeAsync(app.ClientId, secret, code, Callback, null)).Grant);
+
+        Assert.NotNull((await h.Apps.RefreshAsync(app.ClientId, null, other.RefreshToken, null)).Grant);
+    }
+
+    [Fact]
+    public async Task Register_RefusesAnUnknownAuthMethod()
+        => Assert.Equal("invalid_client_metadata", (await new Harness().Apps.RegisterAsync("App", [Callback], "read", null, authMethod: "private_key_jwt")).Error!.Error);
 
     [Fact]
     public async Task Refresh_RefusedForAnotherAppOrOnceExpired()
@@ -317,7 +620,7 @@ public sealed class AppAuthorizationsTests
     public async Task PersonalToken_DoesNotExpire_AndCanBeRevoked()
     {
         var h = new Harness();
-        var (token, raw) = await h.Apps.CreatePersonalAsync(h.User.Id, "Backup script", ["read"]);
+        var (token, raw) = (await h.Apps.CreatePersonalAsync(h.User.Id, "Backup script", ["read"]))!.Value;
 
         Assert.Null(token.AccessExpiresUtc);
         Assert.Equal(h.User.Id, (await h.Auth.GetUserFromBearerTokenAsync($"Bearer {raw}"))!.Id);
@@ -339,7 +642,14 @@ public sealed class AppAuthorizationsTests
         var listed = Assert.Single(await h.Apps.ListAuthorisedAsync(h.User.Id));
         Assert.Equal(["read", "write:albums", "write:posts"], listed.Scopes);
 
+        var (otherApp, _) = await h.RegisterAsync("read");
+        var pending = await h.CodeAsync(app, "read", Challenge(Verifier));
+        var otherPending = await h.CodeAsync(otherApp, "read", Challenge(Verifier));
+
         Assert.True(await h.Apps.RevokeAppAsync(h.User.Id, app.Id));
+        Assert.Equal("invalid_grant", (await h.Apps.ExchangeCodeAsync(app.ClientId, null, pending, Callback, Verifier)).Error!.Error);
+        Assert.NotNull((await h.Apps.ExchangeCodeAsync(otherApp.ClientId, null, otherPending, Callback, Verifier)).Grant);
+        Assert.True(await h.Apps.RevokeAppAsync(h.User.Id, otherApp.Id));
         Assert.Null(await h.Apps.FindActiveAsync(first.AccessToken));
         Assert.Null(await h.Apps.FindActiveAsync(second.AccessToken));
         Assert.Empty(await h.Apps.ListAuthorisedAsync(h.User.Id));
@@ -352,7 +662,7 @@ public sealed class AppAuthorizationsTests
         var h = new Harness();
         var (app, _) = await h.RegisterAsync("read");
         var grant = await h.GrantAsync(app, "read");
-        var (_, personal) = await h.Apps.CreatePersonalAsync(h.User.Id, "script", ["read"]);
+        var (_, personal) = (await h.Apps.CreatePersonalAsync(h.User.Id, "script", ["read"]))!.Value;
 
         Assert.Null(await h.Auth.ChangePasswordAsync(h.User.Id, "old password!", "new password!"));
         Assert.NotNull(await h.Apps.FindActiveAsync(grant.AccessToken));
@@ -412,8 +722,8 @@ public sealed class AppAuthorizationsTests
     public async Task Filter_LetsATokenThroughOnlyWithTheScope()
     {
         var h = new Harness();
-        var (_, readOnly) = await h.Apps.CreatePersonalAsync(h.User.Id, "reader", ["read"]);
-        var (_, poster) = await h.Apps.CreatePersonalAsync(h.User.Id, "poster", ["write"]);
+        var (_, readOnly) = (await h.Apps.CreatePersonalAsync(h.User.Id, "reader", ["read"]))!.Value;
+        var (_, poster) = (await h.Apps.CreatePersonalAsync(h.User.Id, "poster", ["write"]))!.Value;
         var filter = new AppScopeFilter(h.Apps);
 
         var denied = await RunFilterAsync(filter, typeof(ApiImagesController), nameof(ApiImagesController.Upload), "POST", readOnly);
@@ -426,7 +736,7 @@ public sealed class AppAuthorizationsTests
         // The post limits take either scope: a token that may post reads them without read, and a reader still can.
         Assert.True((await RunFilterAsync(filter, typeof(ApiImagesController), nameof(ApiImagesController.Limits), "GET", poster)).Ran);
         Assert.True((await RunFilterAsync(filter, typeof(ApiImagesController), nameof(ApiImagesController.Limits), "GET", readOnly)).Ran);
-        var (_, liker) = await h.Apps.CreatePersonalAsync(h.User.Id, "liker", ["write:likes"]);
+        var (_, liker) = (await h.Apps.CreatePersonalAsync(h.User.Id, "liker", ["write:likes"]))!.Value;
         var neither = await RunFilterAsync(filter, typeof(ApiImagesController), nameof(ApiImagesController.Limits), "GET", liker);
         Assert.False(neither.Ran);
         Assert.Contains("scope=\"read\"", neither.Headers.WWWAuthenticate.ToString());
@@ -442,8 +752,8 @@ public sealed class AppAuthorizationsTests
         var bob = InteractionKit.AddUser(h.Db, "bob");
         var own = InteractionKit.AddPost(h.Db, h.User);
         var others = InteractionKit.AddPost(h.Db, bob);
-        var (_, poster) = await h.Apps.CreatePersonalAsync(h.User.Id, "poster", ["write:posts"]);
-        var (_, reader) = await h.Apps.CreatePersonalAsync(h.User.Id, "reader", ["read"]);
+        var (_, poster) = (await h.Apps.CreatePersonalAsync(h.User.Id, "poster", ["write:posts"]))!.Value;
+        var (_, reader) = (await h.Apps.CreatePersonalAsync(h.User.Id, "reader", ["read"]))!.Value;
 
         Assert.IsType<OkObjectResult>(await GetByIdAsync(h, poster, own.Id));
         var refused = Assert.IsType<ObjectResult>(await GetByIdAsync(h, poster, others.Id));
@@ -680,13 +990,27 @@ public sealed class AppAuthorizationsTests
         public async Task<string> CodeAsync(OAuthApp app, string scopes, string? challenge)
         {
             var (request, _) = await Apps.CheckAsync(app.ClientId, Callback, scopes, "code", challenge, challenge is null ? null : "S256");
-            return await Apps.IssueCodeAsync(request!, User.Id);
+            return (await Apps.IssueCodeAsync(request!, User.Id))!;
         }
 
         public async Task<TokenGrant> GrantAsync(OAuthApp app, string scopes)
         {
             var code = await CodeAsync(app, scopes, Challenge(Verifier));
             return (await Apps.ExchangeCodeAsync(app.ClientId, null, code, Callback, Verifier)).Grant!;
+        }
+
+        /// <summary>A request with the access token, as <see cref="AppScopeFilter"/> records it.</summary>
+        public async Task UseAsync(TokenGrant grant) => await Apps.TouchAsync((await Apps.FindActiveAsync(grant.AccessToken))!);
+
+        /// <summary>Makes every replaced token one that was replaced before the overlap.</summary>
+        public async Task AgeReplacedAsync()
+        {
+            foreach (var token in await Db.AppTokens.Where(x => x.ReplacedUtc != null).ToListAsync())
+            {
+                token.ReplacedUtc -= AppAuthorizations.RefreshOverlap * 2;
+            }
+
+            await Db.SaveChangesAsync();
         }
 
         public Task<string> SessionAsync() => Passwords.CreateSessionAsync(Db, User.Id, 7, CancellationToken.None);

@@ -46,9 +46,10 @@ public sealed class Accounts(
             return "Type your username to confirm.";
         }
 
-        if (!string.IsNullOrEmpty(user.PasswordHash) && !Passwords.Verify(password ?? string.Empty, user.PasswordHash))
+        if (!string.IsNullOrEmpty(user.PasswordHash)
+            && await PasswordChecks.RunAsync(db, user, request.Headers.Authorization, password, "Current password is incorrect.", cancellationToken) is { } wrong)
         {
-            return "Current password is incorrect.";
+            return wrong;
         }
 
         if (user.Role == UserRole.Admin && !await OtherAdminExistsAsync(user.Id, cancellationToken))

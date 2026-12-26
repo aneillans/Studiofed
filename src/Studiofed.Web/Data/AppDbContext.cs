@@ -245,6 +245,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.HasIndex(x => x.AccessTokenHash).IsUnique();
             entity.HasIndex(x => x.RefreshTokenHash).IsUnique();
             entity.HasIndex(x => new { x.LocalUserId, x.AppId });
+            entity.HasIndex(x => x.GrantId);
             entity.Property(x => x.AccessTokenHash).HasMaxLength(64);
             entity.Property(x => x.RefreshTokenHash).HasMaxLength(64);
             entity.Property(x => x.Name).HasMaxLength(100);
@@ -276,6 +277,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.HasIndex(x => x.TokenHash).IsUnique();
             entity.HasIndex(x => x.ExpiresUtc);
             entity.HasIndex(x => new { x.LocalUserId, x.CreatedUtc });
+            entity.Property(x => x.BoundTo).HasMaxLength(64);
         });
 
         modelBuilder.Entity<UserSession>(entity =>

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Studiofed.Web.Services;
 
 namespace Studiofed.Web.Controllers;
@@ -18,18 +19,26 @@ public sealed class ApiTwoFactorController(IAuthService authService, TwoFactor t
     public async Task<IActionResult> Get(CancellationToken cancellationToken)
         => await ViewerAsync(cancellationToken) is { } viewer ? Ok(Status(await twoFactor.StatusAsync(viewer.Id, cancellationToken))) : Unauthorized();
 
-    /// <summary>Starts setting up an authenticator app: its <c>secret</c> and an otpauth:// <c>uri</c> for a QR code.</summary>
+    /// <summary>
+    /// Starts setting up an authenticator app: its <c>secret</c> and an otpauth:// <c>uri</c> for a QR code. Takes the
+    /// password, as it leads to a new way of signing in.
+    /// </summary>
     [HttpPost("totp")]
-    public async Task<IActionResult> BeginTotp(CancellationToken cancellationToken)
+    [EnableRateLimiting(ApiAuthController.SignInRateLimitPolicy)]
+    public async Task<IActionResult> BeginTotp([FromBody] ConfirmRequest body, CancellationToken cancellationToken)
     {
         if (await ViewerAsync(cancellationToken) is not { } viewer)
         {
             return Unauthorized();
         }
 
-        return await twoFactor.BeginTotpAsync(Request, viewer.Id, cancellationToken) is { } setup
-            ? Ok(new { setup.Secret, setup.Uri })
-            : Conflict(new { error = "An authenticator app is already set up. Turn it off first." });
+        var (secret, uri, error) = await twoFactor.BeginTotpAsync(Request, viewer.Id, body.Password, body.StepUp, cancellationToken);
+        return error switch
+        {
+            null => Ok(new { secret, uri }),
+            TwoFactor.AlreadySetUp => Conflict(new { error }),
+            _ => this.Refused(error)
+        };
     }
 
     /// <summary>
@@ -53,6 +62,7 @@ public sealed class ApiTwoFactorController(IAuthService authService, TwoFactor t
     /// has some). Turning two-factor on signs out the account's other sessions.
     /// </summary>
     [HttpPost("totp/confirm")]
+    [EnableRateLimiting(ApiAuthController.SignInRateLimitPolicy)]
     public async Task<IActionResult> ConfirmTotp([FromBody] TotpCodeRequest body, CancellationToken cancellationToken)
     {
         if (await ViewerAsync(cancellationToken) is not { } viewer)
@@ -62,10 +72,11 @@ public sealed class ApiTwoFactorController(IAuthService authService, TwoFactor t
 
         return await twoFactor.ConfirmTotpAsync(viewer.Id, body.Code, Request.Headers.Authorization.ToString(), cancellationToken) is { } codes
             ? Ok(new { recoveryCodes = codes })
-            : BadRequest(new { error = "That code didn't match. Check the time on your device and try again." });
+            : BadRequest(new { error = "That code didn't match. Check the time on your device and try again, or start setting it up again." });
     }
 
     [HttpPost("totp/disable")]
+    [EnableRateLimiting(ApiAuthController.SignInRateLimitPolicy)]
     public async Task<IActionResult> DisableTotp([FromBody] ConfirmRequest body, CancellationToken cancellationToken)
     {
         if (await ViewerAsync(cancellationToken) is not { } viewer)
@@ -73,11 +84,12 @@ public sealed class ApiTwoFactorController(IAuthService authService, TwoFactor t
             return Unauthorized();
         }
 
-        return await twoFactor.DisableTotpAsync(Request, viewer.Id, body.Password, body.StepUp, cancellationToken) is { } error ? BadRequest(new { error }) : NoContent();
+        return await twoFactor.DisableTotpAsync(Request, viewer.Id, body.Password, body.StepUp, cancellationToken) is { } error ? this.Refused(error) : NoContent();
     }
 
     /// <summary>Replaces the recovery codes; the old ones stop working.</summary>
     [HttpPost("recovery-codes")]
+    [EnableRateLimiting(ApiAuthController.SignInRateLimitPolicy)]
     public async Task<IActionResult> NewRecoveryCodes([FromBody] ConfirmRequest body, CancellationToken cancellationToken)
     {
         if (await ViewerAsync(cancellationToken) is not { } viewer)
@@ -86,7 +98,7 @@ public sealed class ApiTwoFactorController(IAuthService authService, TwoFactor t
         }
 
         var (codes, error) = await twoFactor.NewRecoveryCodesAsync(Request, viewer.Id, body.Password, body.StepUp, cancellationToken);
-        return codes is not null ? Ok(new { recoveryCodes = codes }) : BadRequest(new { error });
+        return codes is not null ? Ok(new { recoveryCodes = codes }) : this.Refused(error);
     }
 
     /// <summary>Starts registering a passkey: a <c>challenge</c> and <c>options</c> for navigator.credentials.create.</summary>
@@ -107,6 +119,7 @@ public sealed class ApiTwoFactorController(IAuthService authService, TwoFactor t
     /// A passkey signs in by itself, so this needs <c>password</c>, and <c>stepUp</c> when two-factor is already on.
     /// </summary>
     [HttpPost("passkeys")]
+    [EnableRateLimiting(ApiAuthController.SignInRateLimitPolicy)]
     public async Task<IActionResult> AddPasskey([FromBody] AddPasskeyRequest body, CancellationToken cancellationToken)
     {
         if (await ViewerAsync(cancellationToken) is not { } viewer)
@@ -122,11 +135,12 @@ public sealed class ApiTwoFactorController(IAuthService authService, TwoFactor t
         var (passkey, codes, error) = await twoFactor.FinishPasskeyRegistrationAsync(
             Request, viewer.Id, body.Challenge, body.Name, credential, body.Password, body.StepUp, Request.Headers.Authorization.ToString(), cancellationToken);
         return passkey is null
-            ? BadRequest(new { error })
+            ? this.Refused(error)
             : Ok(new { passkey = new { passkey.Id, passkey.Name, passkey.CreatedUtc, passkey.LastUsedUtc }, recoveryCodes = codes });
     }
 
     [HttpPost("passkeys/{id:guid}/delete")]
+    [EnableRateLimiting(ApiAuthController.SignInRateLimitPolicy)]
     public async Task<IActionResult> RemovePasskey(Guid id, [FromBody] ConfirmRequest body, CancellationToken cancellationToken)
     {
         if (await ViewerAsync(cancellationToken) is not { } viewer)
@@ -134,7 +148,7 @@ public sealed class ApiTwoFactorController(IAuthService authService, TwoFactor t
             return Unauthorized();
         }
 
-        return await twoFactor.RemovePasskeyAsync(Request, viewer.Id, id, body.Password, body.StepUp, cancellationToken) is { } error ? BadRequest(new { error }) : NoContent();
+        return await twoFactor.RemovePasskeyAsync(Request, viewer.Id, id, body.Password, body.StepUp, cancellationToken) is { } error ? this.Refused(error) : NoContent();
     }
 
     private Task<AuthUser?> ViewerAsync(CancellationToken cancellationToken)

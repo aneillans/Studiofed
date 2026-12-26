@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.EntityFrameworkCore;
 using Studiofed.Web.Data;
 using Studiofed.Web.Models;
 
@@ -8,7 +9,8 @@ namespace Studiofed.Web.Services;
 /// <summary>Password hashing (PBKDF2-SHA256, plus checking Pixelfed's bcrypt) and opaque token hashing.</summary>
 public static class Passwords
 {
-    private const int Pbkdf2Iterations = 100_000;
+    /// <summary>Rounds for new hashes (OWASP, PBKDF2-SHA256). Each hash carries its own count, so raising this is safe.</summary>
+    public const int Pbkdf2Iterations = 600_000;
     private const int SaltSizeBytes = 16;
     private const int HashSizeBytes = 32;
 
@@ -58,6 +60,30 @@ public static class Passwords
         return CryptographicOperations.FixedTimeEquals(actual, expected);
     }
 
+    /// <summary>
+    /// Whether a hash is weaker than new ones: Pixelfed's bcrypt, or fewer rounds. Never for more rounds, so lowering
+    /// the count doesn't weaken what's stored.
+    /// </summary>
+    public static bool NeedsRehash(string storedHash) => IsBcrypt(storedHash) || (Rounds(storedHash) is { } rounds && rounds < Pbkdf2Iterations);
+
+    /// <summary>
+    /// Does the rounds an older hash lacks, after a wrong password: otherwise a quicker answer would say the username
+    /// exists, as unknown ones are checked against a new hash.
+    /// </summary>
+    public static void SpendMissingRounds(string password, string storedHash)
+    {
+        if (Rounds(storedHash) is { } rounds && rounds < Pbkdf2Iterations)
+        {
+            Rfc2898DeriveBytes.Pbkdf2(password, new byte[SaltSizeBytes], Pbkdf2Iterations - rounds, HashAlgorithmName.SHA256, HashSizeBytes);
+        }
+    }
+
+    private static int? Rounds(string storedHash)
+        => storedHash.Split('$') is ["PBKDF2-SHA256", var count, _, _] && int.TryParse(count, out var rounds) && rounds > 0 ? rounds : null;
+
+    /// <summary>What a sign-in in progress keeps of the password it was started with, to tell if that changes.</summary>
+    public static string Digest(string? passwordHash) => HashToken(passwordHash ?? string.Empty);
+
     // Laravel (Pixelfed) writes $2y$; other bcrypt implementations write $2a$ or $2b$.
     public static bool IsBcrypt(string storedHash)
         => storedHash.StartsWith("$2y$", StringComparison.Ordinal)
@@ -70,6 +96,20 @@ public static class Passwords
 
     /// <summary>What's stored for a token: its SHA-256 in hex.</summary>
     public static string HashToken(string rawToken) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawToken)));
+
+    /// <summary>The stored hash of the session in an Authorization header, or null without one.</summary>
+    public static string? SessionHash(string? authorizationHeader)
+        => authorizationHeader is { } header && header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+            ? HashToken(header["Bearer ".Length..].Trim())
+            : null;
+
+    /// <summary>
+    /// Whether a session hasn't been ended, checked again under the account's lock: a password reset may have come
+    /// after the request was let in. True without a header, for callers that aren't a request.
+    /// </summary>
+    public static async Task<bool> SessionLivesAsync(AppDbContext db, string? authorizationHeader, CancellationToken cancellationToken)
+        => SessionHash(authorizationHeader) is not { } hash
+            || await db.UserSessions.AnyAsync(x => x.TokenHash == hash && x.RevokedUtc == null, cancellationToken);
 
     /// <summary>Starts a session for <paramref name="userId"/> and returns its bearer token.</summary>
     public static async Task<string> CreateSessionAsync(AppDbContext db, Guid userId, int sessionDays, CancellationToken cancellationToken)

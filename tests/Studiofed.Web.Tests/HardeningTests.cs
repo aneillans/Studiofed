@@ -46,6 +46,27 @@ public sealed class HardeningTests
         Assert.Equal(client, ClientNetwork.Address(context));
     }
 
+    [Theory]
+    [InlineData("10.42.3.116", "https")]
+    [InlineData("37.27.142.228", "http")]
+    public async Task ForwardedScheme_IsBelievedFromTrustedProxiesOnly(string from, string scheme)
+    {
+        var context = new DefaultHttpContext();
+        context.Connection.RemoteIpAddress = IPAddress.Parse(from);
+        context.Request.Scheme = "http";
+        // Two proxies added themselves to one header, and only the first knows the scheme.
+        context.Request.Headers["X-Forwarded-For"] = "203.0.113.9, 10.0.0.7";
+        context.Request.Headers["X-Forwarded-Proto"] = "https";
+        var middleware = new ForwardedHeadersMiddleware(
+            _ => Task.CompletedTask,
+            NullLoggerFactory.Instance,
+            Microsoft.Extensions.Options.Options.Create(ClientNetwork.ForwardedHeaders(new NetworkOptions())));
+
+        await middleware.Invoke(context);
+
+        Assert.Equal(scheme, context.Request.Scheme);
+    }
+
     [Fact]
     public void RateLimitAddress_GroupsAnIPv6Client_ByItsSlash64()
     {

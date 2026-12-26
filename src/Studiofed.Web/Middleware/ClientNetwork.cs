@@ -14,7 +14,7 @@ public static class ClientNetwork
     {
         var options = new ForwardedHeadersOptions
         {
-            ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor,
+            ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor | Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto,
             // Every trusted hop is walked (ingress, then the SPA's nginx), not just the nearest.
             ForwardLimit = null
         };
