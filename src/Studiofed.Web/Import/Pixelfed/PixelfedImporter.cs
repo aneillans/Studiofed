@@ -163,7 +163,7 @@ public sealed partial class PixelfedImporter(
     private async Task ImportDomainBlocksAsync(CancellationToken cancellationToken)
     {
         _blockedDomains = (await db.BlockedDomains.Select(x => x.Domain.ToLower()).ToListAsync(cancellationToken)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        _blockedActors = (await db.BlockedUsers.Select(x => x.RemoteActorId).ToListAsync(cancellationToken)).ToHashSet(StringComparer.Ordinal);
+        _blockedActors = (await db.BlockedUsers.Where(x => !x.ShadowSilence).Select(x => x.RemoteActorId).ToListAsync(cancellationToken)).ToHashSet(StringComparer.Ordinal);
         foreach (var instance in _data.Instances.Where(x => x.Banned))
         {
             var domain = instance.Domain.Trim().ToLowerInvariant();

@@ -1,11 +1,19 @@
 namespace Studiofed.Web.Models;
 
+/// <summary>
+/// An account on another server that staff blocked, or limited (<see cref="ShadowSilence"/>). Everything from a blocked
+/// one is refused and hidden. A limited one is treated as if its whole server were
+/// (<see cref="DomainBlockSeverity.Silence"/>).
+/// </summary>
 public sealed class BlockedUser
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public string RemoteActorId { get; set; } = string.Empty;
     public string Reason { get; set; } = string.Empty;
+
+    /// <summary>Limited, not blocked: out of public timelines, and its follows need approval.</summary>
     public bool ShadowSilence { get; set; }
+
     public DateTimeOffset CreatedUtc { get; set; } = DateTimeOffset.UtcNow;
 }
 

@@ -46,26 +46,93 @@ public sealed class AdminControllerTests
         Assert.True(blockedUserRepo.Items[0].ShadowSilence);
     }
 
-    [Fact]
-    public async Task FederationQueue_ReturnsQueueStatusAndFanoutJobs()
+    // The newest activities are all received ones, as on a busy server.
+    private static async Task<Data.AppDbContext> BusyQueueAsync()
     {
-        var activityRepo = new FakeActivityRepository
-        {
-            Recent =
-            [
-                new FederatedActivity { Direction = ActivityDirection.Outbound, Type = "ProfileUpdateFanout", DeliveryStatus = "pending", ActivityId = "fanout-1", Username = "alice" },
-                new FederatedActivity { Direction = ActivityDirection.Outbound, Type = "Create", DeliveryStatus = "dead_letter:http_500", ActivityId = "x", Username = "alice" }
-            ]
-        };
-        var controller = BuildController(activityRepository: activityRepo);
+        var db = TestInbox.NewDb();
+        var now = DateTimeOffset.UtcNow;
+        FederatedActivity Outbound(string id, string type, string status, string? inbox) => new() { ActivityId = id, Type = type, DeliveryStatus = status, DestinationInbox = inbox, Direction = ActivityDirection.Outbound, Username = "alice", CreatedUtc = now.AddDays(-1) };
+        db.FederatedActivities.AddRange(
+            Outbound("fanout-1", "ProfileUpdateFanout", "pending", null),
+            Outbound("dead-1", "Create", "dead_letter:http_500", "https://remote.example/inbox"),
+            Outbound("failed-1", "Create", "failed:http_500", "https://remote.example/inbox"),
+            Outbound("cancelled-1", "Create", "cancelled", "https://remote.example/inbox"),
+            // An outbox entry, never delivered.
+            Outbound("outbox-1", "Create", "pending", null));
+        db.FederatedActivities.AddRange(Enumerable.Range(0, 20).Select(i => new FederatedActivity { ActivityId = $"in-{i}", Type = "Like", Direction = ActivityDirection.Inbound, Username = "alice", CreatedUtc = now }));
+        await db.SaveChangesAsync();
+        return db;
+    }
 
-        var result = await controller.FederationQueue(100, CancellationToken.None);
+    [Fact]
+    public async Task DeadLetters_AreFound_BehindAnyNumberOfNewerActivities()
+    {
+        var controller = BuildController(monitor: new PostgresFederationMonitor(await BusyQueueAsync()));
 
-        var ok = Assert.IsType<OkObjectResult>(result);
-        var payload = System.Text.Json.JsonSerializer.Serialize(ok.Value);
-        Assert.Contains("profileUpdateFanout", payload);
-        Assert.Contains("fanout-1", payload);
-        Assert.Contains("deadLetter", payload);
+        var ok = Assert.IsType<OkObjectResult>(await controller.DeadLetterActivities(limit: 5));
+
+        Assert.Equal("dead-1", Assert.Single(Json(ok).EnumerateArray()).GetProperty("ActivityId").GetString());
+    }
+
+    [Fact]
+    public async Task FederationQueue_CountsEveryDelivery_AndListsTheFanoutJobs()
+    {
+        var controller = BuildController(monitor: new PostgresFederationMonitor(await BusyQueueAsync()));
+
+        var queue = Json(Assert.IsType<OkObjectResult>(await controller.FederationQueue(limit: 5)));
+
+        int Count(string name) => queue.GetProperty(name).GetInt32();
+        Assert.Equal((4, 1, 1, 1, 0), (Count("total"), Count("Pending"), Count("Failed"), Count("DeadLetter"), Count("Delivered")));
+        var fanout = queue.GetProperty("profileUpdateFanout");
+        Assert.Equal((1, 0), (fanout.GetProperty("Pending").GetInt32(), fanout.GetProperty("DeadLetter").GetInt32()));
+        Assert.Equal("fanout-1", Assert.Single(fanout.GetProperty("jobs").EnumerateArray()).GetProperty("ActivityId").GetString());
+    }
+
+    private static System.Text.Json.JsonElement Json(OkObjectResult result)
+        => System.Text.Json.JsonSerializer.SerializeToElement(result.Value);
+
+    private static CreateUserRequest NewUser(string? password, string? email = null)
+        => new("bob", "Bob", string.Empty, IsAdmin: false, Email: email, Password: password);
+
+    [Fact]
+    public async Task CreateUser_WithAPasswordThatsTooShort_LeavesNoAccount_SoItCanBeTriedAgain()
+    {
+        var db = TestInbox.NewDb();
+        var controller = BuildController(users: new PostgresUserRepository(db));
+
+        var refused = Assert.IsAssignableFrom<ObjectResult>(await controller.CreateUser(NewUser("short"), default));
+
+        Assert.Contains("at least 12 characters", Assert.IsAssignableFrom<ProblemDetails>(refused.Value).Detail);
+        Assert.Empty(db.LocalUsers);
+        Assert.IsType<CreatedResult>(await controller.CreateUser(NewUser("correct horse battery"), default));
+        Assert.True(Passwords.Verify("correct horse battery", Assert.Single(db.LocalUsers).PasswordHash!));
+    }
+
+    [Fact]
+    public async Task CreateUser_WithoutAPassword_StillMakesTheAccount_AndANameOrAddressInUseIsRefused()
+    {
+        var db = TestInbox.NewDb();
+        var controller = BuildController(users: new PostgresUserRepository(db));
+
+        Assert.IsType<CreatedResult>(await controller.CreateUser(NewUser(password: null, email: "Bob@example.com"), default));
+
+        Assert.True(string.IsNullOrEmpty(Assert.Single(db.LocalUsers).PasswordHash));
+        Assert.IsType<ConflictObjectResult>(await controller.CreateUser(NewUser(password: null) with { Username = " BOB " }, default));
+        Assert.IsType<ConflictObjectResult>(await controller.CreateUser(NewUser(password: null, email: "bob@example.com") with { Username = "robert" }, default));
+        Assert.Single(db.LocalUsers);
+    }
+
+    [Fact]
+    public async Task BlockingAgain_ChangesTheReason_AndWhetherItsOnlyALimit()
+    {
+        var db = TestInbox.NewDb();
+        var blocks = TestAccountBlocks.For(db);
+        var first = await blocks.AddAsync(InteractionKit.Request(), "https://remote.example/users/bob", "spam", shadowSilence: true);
+
+        var again = await blocks.AddAsync(InteractionKit.Request(), " https://remote.example/users/bob ", "abuse", shadowSilence: false);
+
+        Assert.Equal((first.Id, "abuse", false), (again.Id, again.Reason, again.ShadowSilence));
+        Assert.Single(db.BlockedUsers);
     }
 
     [Fact]
@@ -126,7 +193,7 @@ public sealed class AdminControllerTests
     public async Task CreateUser_GivesTheRole_PreferringRoleOverIsAdmin(bool isAdmin, UserRole? role, UserRole expected)
     {
         var users = new FakeUserRepository();
-        var controller = BuildController(userRepository: users);
+        var controller = BuildController(users: users);
 
         Assert.IsType<CreatedResult>(await controller.CreateUser(new CreateUserRequest("carol", "Carol", "", isAdmin, Role: role), CancellationToken.None));
 
@@ -144,20 +211,6 @@ public sealed class AdminControllerTests
         Assert.Equal(UserRole.Moderator, request!.Role);
         Assert.Equal(UserRole.Admin, role!.Role);
         Assert.Contains("\"role\":\"Moderator\"", System.Text.Json.JsonSerializer.Serialize(new { Role = UserRole.Moderator }, web));
-    }
-
-    [Fact]
-    public async Task ListUsers_GivesEachRole_AndIsAdmin()
-    {
-        var users = new FakeUserRepository();
-        users.Created.Add(new LocalUser { Username = "mod", Role = UserRole.Moderator });
-        users.Created.Add(new LocalUser { Username = "admin", Role = UserRole.Admin });
-
-        var ok = Assert.IsType<OkObjectResult>(await BuildController(userRepository: users).ListUsers(cancellationToken: CancellationToken.None));
-        var rows = System.Text.Json.JsonSerializer.SerializeToElement(ok.Value).EnumerateArray().ToList();
-
-        Assert.Equal(("Moderator", false), (rows[0].GetProperty("Role").GetString(), rows[0].GetProperty("IsAdmin").GetBoolean()));
-        Assert.Equal(("Admin", true), (rows[1].GetProperty("Role").GetString(), rows[1].GetProperty("IsAdmin").GetBoolean()));
     }
 
     [Fact]
@@ -203,11 +256,12 @@ public sealed class AdminControllerTests
         IActivityRepository? activityRepository = null,
         IBlockedUserRepository? blockedUserRepository = null,
         IRelayFollows? relayFollows = null,
-        FakeUserRepository? userRepository = null)
+        IUserRepository? users = null,
+        IFederationMonitor? monitor = null)
     {
         var controller = new OpsController(
             new AllowAllOpsAuthService(),
-            userRepository ?? new FakeUserRepository(),
+            users ?? new FakeUserRepository(),
             followRequestRepository ?? new FakeFollowRequestRepository(),
             blockedUserRepository ?? new FakeBlockedUserRepository(),
             new FakeModerationRepository(),
@@ -216,7 +270,8 @@ public sealed class AdminControllerTests
             new ActivityPubService(),
             activityRepository ?? new FakeActivityRepository(),
             new FakeDeliveryRepository(),
-            new FakeAuthService(),
+            monitor ?? new PostgresFederationMonitor(TestInbox.NewDb()),
+            Microsoft.Extensions.Options.Options.Create(new Studiofed.Web.Options.AuthOptions()),
             relayFollows);
 
         controller.ControllerContext = new ControllerContext
@@ -255,9 +310,6 @@ public sealed class AdminControllerTests
 
         public Task<LocalUser> UpdateAsync(LocalUser user, CancellationToken cancellationToken = default)
             => Task.FromResult(user);
-
-        public Task<IReadOnlyList<LocalUser>> ListAsync(int limit, CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<LocalUser>>(Created);
     }
 
     private sealed class FakeFollowRequestRepository : IFollowRequestRepository
@@ -307,15 +359,12 @@ public sealed class AdminControllerTests
     {
         public List<BlockedUser> Items { get; } = [];
 
-        public Task<BlockedUser> AddAsync(string remoteActorId, string reason, bool shadowSilence, CancellationToken cancellationToken = default)
+        public Task<BlockedUser> AddAsync(HttpRequest request, string remoteActorId, string reason, bool shadowSilence, CancellationToken cancellationToken = default)
         {
             var row = new BlockedUser { RemoteActorId = remoteActorId, Reason = reason, ShadowSilence = shadowSilence };
             Items.Add(row);
             return Task.FromResult(row);
         }
-
-        public Task<bool> IsBlockedAsync(string remoteActorId, CancellationToken cancellationToken = default)
-            => Task.FromResult(false);
 
         public Task<BlockedUser?> FindAsync(string remoteActorId, CancellationToken cancellationToken = default)
             => Task.FromResult<BlockedUser?>(Items.FirstOrDefault(x => x.RemoteActorId == remoteActorId));
@@ -445,6 +494,5 @@ public sealed class AdminControllerTests
             => Task.FromResult(true);
     }
 }
-
 
 

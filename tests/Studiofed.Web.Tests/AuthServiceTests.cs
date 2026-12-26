@@ -495,7 +495,6 @@ public sealed class AuthServiceTests
         public Task<LocalUser?> FindByEmailAsync(string email, CancellationToken cancellationToken = default) => Task.FromResult<LocalUser?>(null);
         public Task<LocalUser> CreateAsync(LocalUser user, CancellationToken cancellationToken = default) => throw new DbUpdateException("duplicate key value violates unique constraint \"IX_LocalUsers_Username_Lower\"");
         public Task<LocalUser> UpdateAsync(LocalUser user, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<IReadOnlyList<LocalUser>> ListAsync(int limit, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
     private sealed class Harness

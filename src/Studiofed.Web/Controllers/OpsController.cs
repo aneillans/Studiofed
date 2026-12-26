@@ -1,6 +1,10 @@
+using Studiofed.Web.Data;
 using Studiofed.Web.Models;
+using Studiofed.Web.Options;
 using Studiofed.Web.Services;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Studiofed.Web.Controllers;
 
@@ -17,7 +21,8 @@ public sealed class OpsController(
     IActivityPubService activityPubService,
     IActivityRepository activityRepository,
     IDeliveryRepository deliveryRepository,
-    IAuthService authService,
+    IFederationMonitor federationMonitor,
+    IOptions<AuthOptions> authOptions,
     IRelayFollows? relayFollows = null) : ControllerBase
 {
     [HttpPost("users")]
@@ -38,56 +43,44 @@ public sealed class OpsController(
             return ValidationProblem(usernameError);
         }
 
-        var existing = await userRepository.FindIncludingInactiveAsync(requestBody.Username, cancellationToken);
-        if (existing is not null)
+        // Checked before anything is saved, so a refused password doesn't leave an account behind.
+        var password = string.IsNullOrWhiteSpace(requestBody.Password) ? null : requestBody.Password;
+        if (password is not null && authOptions.Value.RefusePassword(password) is { } passwordError)
+        {
+            return ValidationProblem(passwordError);
+        }
+
+        var username = requestBody.Username.Trim();
+        if (await userRepository.FindIncludingInactiveAsync(username, cancellationToken) is not null)
         {
             return Conflict(new { message = "Username already exists." });
         }
 
-        var user = await userRepository.CreateAsync(new LocalUser
+        var email = string.IsNullOrWhiteSpace(requestBody.Email) ? null : requestBody.Email.Trim().ToLowerInvariant();
+        if (email is not null && await userRepository.FindByEmailAsync(email, cancellationToken) is not null)
         {
-            Username = requestBody.Username.Trim(),
-            DisplayName = requestBody.DisplayName.Trim(),
-            Summary = requestBody.Summary.Trim(),
-            Email = string.IsNullOrWhiteSpace(requestBody.Email) ? null : requestBody.Email.Trim().ToLowerInvariant(),
-            AutoApproveFollows = requestBody.AutoApproveFollows,
-            Role = requestBody.Role ?? (requestBody.IsAdmin ? UserRole.Admin : UserRole.User)
-        }, cancellationToken);
+            return Conflict(new { message = "Email is already registered." });
+        }
 
-        if (!string.IsNullOrWhiteSpace(requestBody.Password))
+        try
         {
-            var passwordSet = await authService.SetPasswordAsync(user.Id, requestBody.Password, cancellationToken);
-            if (!passwordSet)
+            var user = await userRepository.CreateAsync(new LocalUser
             {
-                return ValidationProblem("Password does not meet the minimum length requirement.");
-            }
+                Username = username,
+                DisplayName = requestBody.DisplayName.Trim(),
+                Summary = requestBody.Summary.Trim(),
+                Email = email,
+                PasswordHash = password is null ? null : Passwords.Hash(password),
+                AutoApproveFollows = requestBody.AutoApproveFollows,
+                Role = requestBody.Role ?? (requestBody.IsAdmin ? UserRole.Admin : UserRole.User)
+            }, cancellationToken);
+            return Created($"/users/{user.Username}", new { user.Id, user.Username });
         }
-
-        return Created($"/users/{user.Username}", new { user.Id, user.Username });
-    }
-
-    [HttpGet("users")]
-    public async Task<IActionResult> ListUsers([FromQuery] int limit = 100, CancellationToken cancellationToken = default)
-    {
-        if (!await adminAuthService.IsStaffAsync(Request, cancellationToken))
+        catch (DbUpdateException ex) when (ex.IsDuplicate())
         {
-            return Unauthorized();
+            // Someone took the name or address between the checks above and now.
+            return Conflict(new { message = "Username or email is already taken." });
         }
-
-        var rows = await userRepository.ListAsync(Math.Clamp(limit, 1, 500), cancellationToken);
-        return Ok(rows.Select(x => new
-        {
-            x.Id,
-            x.Username,
-            x.DisplayName,
-            x.AutoApproveFollows,
-            IsAdmin = x.Role == UserRole.Admin,
-            x.Role,
-            x.CreatedUtc,
-            x.SuspendedUtc,
-            x.DeletedUtc,
-            State = x.DeletedUtc is not null ? "deleted" : x.SuspendedUtc is not null ? "suspended" : "active"
-        }));
     }
 
     [HttpGet("follows/pending")]
@@ -176,7 +169,7 @@ public sealed class OpsController(
             return ValidationProblem("remoteActorId is required.");
         }
 
-        var row = await blockedUserRepository.AddAsync(requestBody.RemoteActorId, requestBody.Reason, requestBody.ShadowSilence, cancellationToken);
+        var row = await blockedUserRepository.AddAsync(Request, requestBody.RemoteActorId, requestBody.Reason, requestBody.ShadowSilence, cancellationToken);
         return Ok(new { row.Id, row.RemoteActorId, row.Reason, row.ShadowSilence, row.CreatedUtc });
     }
 
@@ -292,22 +285,18 @@ public sealed class OpsController(
             return Unauthorized();
         }
 
-        var rows = await activityRepository.ListRecentAsync(Math.Clamp(limit, 1, 500), cancellationToken);
-        var deadLetters = rows
-            .Where(x => x.Direction == ActivityDirection.Outbound && x.DeliveryStatus.StartsWith("dead_letter:", StringComparison.OrdinalIgnoreCase))
-            .Select(x => new
-            {
-                x.Id,
-                x.ActivityId,
-                x.Username,
-                x.Type,
-                x.DestinationInbox,
-                x.DeliveryStatus,
-                x.DeliveryAttempts,
-                x.CreatedUtc
-            });
-
-        return Ok(deadLetters);
+        var rows = await federationMonitor.ListOutboundAsync(DeliveryState.DeadLetter, type: null, Math.Clamp(limit, 1, 500), cancellationToken);
+        return Ok(rows.Select(x => new
+        {
+            x.Id,
+            x.ActivityId,
+            x.Username,
+            x.Type,
+            x.DestinationInbox,
+            x.DeliveryStatus,
+            x.DeliveryAttempts,
+            x.CreatedUtc
+        }));
     }
 
     [HttpGet("federation/delivery-metrics")]
@@ -354,49 +343,41 @@ public sealed class OpsController(
         }));
     }
 
+    /// <summary>Every delivery counted by state, and the newest <paramref name="limit"/> profile update fanout jobs.</summary>
     [HttpGet("federation/queue")]
-    public async Task<IActionResult> FederationQueue([FromQuery] int limit = 500, CancellationToken cancellationToken = default)
+    public async Task<IActionResult> FederationQueue([FromQuery] int limit = 200, CancellationToken cancellationToken = default)
     {
         if (!await adminAuthService.IsAuthorizedAsync(Request, cancellationToken))
         {
             return Unauthorized();
         }
 
-        var rows = await activityRepository.ListRecentAsync(Math.Clamp(limit, 1, 2_000), cancellationToken);
-        // Outbox entries (outbound, no destination) are never delivered, so they aren't part of the queue.
-        var outbound = rows
-            .Where(x => x.Direction == ActivityDirection.Outbound && (x.DestinationInbox != null || x.Type == "ProfileUpdateFanout"))
-            .ToList();
-        var fanoutJobs = outbound
-            .Where(x => x.Type == "ProfileUpdateFanout")
-            .Select(x => new
-            {
-                x.Id,
-                x.ActivityId,
-                x.Username,
-                x.DeliveryStatus,
-                x.DeliveryAttempts,
-                x.CreatedUtc,
-                x.NextRetryUtc,
-                x.DeliveredUtc
-            })
-            .Take(200)
-            .ToList();
-
+        var (all, fanout) = await federationMonitor.CountQueueAsync(cancellationToken);
+        var jobs = await federationMonitor.ListOutboundAsync(state: null, PostgresFederationMonitor.FanoutType, Math.Clamp(limit, 1, 200), cancellationToken);
         return Ok(new
         {
-            sampleSize = outbound.Count,
-            pending = outbound.Count(x => x.DeliveryStatus == "pending"),
-            failed = outbound.Count(x => x.DeliveryStatus.StartsWith("failed:")),
-            deadLetter = outbound.Count(x => x.DeliveryStatus.StartsWith("dead_letter:")),
-            delivered = outbound.Count(x => x.DeliveryStatus == "delivered"),
+            total = all.Total,
+            all.Pending,
+            all.Failed,
+            all.DeadLetter,
+            all.Delivered,
             profileUpdateFanout = new
             {
-                pending = fanoutJobs.Count(x => x.DeliveryStatus == "pending"),
-                failed = fanoutJobs.Count(x => x.DeliveryStatus.StartsWith("failed:")),
-                deadLetter = fanoutJobs.Count(x => x.DeliveryStatus.StartsWith("dead_letter:")),
-                delivered = fanoutJobs.Count(x => x.DeliveryStatus == "delivered"),
-                jobs = fanoutJobs
+                fanout.Pending,
+                fanout.Failed,
+                fanout.DeadLetter,
+                fanout.Delivered,
+                jobs = jobs.Select(x => new
+                {
+                    x.Id,
+                    x.ActivityId,
+                    x.Username,
+                    x.DeliveryStatus,
+                    x.DeliveryAttempts,
+                    x.CreatedUtc,
+                    x.NextRetryUtc,
+                    x.DeliveredUtc
+                })
             }
         });
     }

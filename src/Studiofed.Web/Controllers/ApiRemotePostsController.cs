@@ -173,6 +173,6 @@ public sealed class ApiRemotePostsController(AppDbContext db, IAuthService authS
                 || (!followedOnly && x.Visibility != RemotePostVisibility.FollowersOnly))
             .Where(x => undoing || x.MediaCheckUtc == null || x.Media.Any(m => m.Kind == RemoteMediaKind.Image || m.Kind == RemoteMediaKind.Gif))
             .Where(x => !db.BlockedDomains.Any(b => b.Severity == DomainBlockSeverity.Suspend && (x.RemoteActor!.Domain.ToLower() == b.Domain.ToLower() || x.RemoteActor!.Domain.ToLower().EndsWith("." + b.Domain.ToLower()))))
-            .Where(x => !db.BlockedUsers.Any(b => b.RemoteActorId == x.RemoteActor!.Uri));
+            .Where(x => !db.BlockedUsers.Any(b => b.RemoteActorId == x.RemoteActor!.Uri && !b.ShadowSilence));
     }
 }

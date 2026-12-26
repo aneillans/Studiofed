@@ -4,10 +4,20 @@ namespace Studiofed.Web.Services;
 
 public interface IBlockedUserRepository
 {
-    Task<BlockedUser> AddAsync(string remoteActorId, string reason, bool shadowSilence, CancellationToken cancellationToken = default);
-    Task<bool> IsBlockedAsync(string remoteActorId, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Blocks an account, or limits it. One already on the list gets the new reason and kind. Blocking also ends its follows
+    /// of people here (see <see cref="FollowAnswers.EndAllAsync"/>), which lifting the block doesn't bring back.
+    /// </summary>
+    Task<BlockedUser> AddAsync(HttpRequest request, string remoteActorId, string reason, bool shadowSilence, CancellationToken cancellationToken = default);
     Task<BlockedUser?> FindAsync(string remoteActorId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<BlockedUser>> ListAsync(int limit, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Ends the follows blocked accounts still have: from before blocking did that, or that were being stored at the time.
+    /// Returns how many accounts had any. Does nothing without Federation:PublicBaseUrl, as nothing then says which address
+    /// was followed. The default is for test doubles.
+    /// </summary>
+    Task<int> EndLeftFollowsAsync(CancellationToken cancellationToken = default) => Task.FromResult(0);
 }
 
 public interface IModerationRepository

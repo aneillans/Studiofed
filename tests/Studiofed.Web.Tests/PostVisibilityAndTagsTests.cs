@@ -987,7 +987,6 @@ public sealed class PostVisibilityAndTagsTests
         public Task<LocalUser?> FindByEmailAsync(string email, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<LocalUser> CreateAsync(LocalUser user, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<LocalUser> UpdateAsync(LocalUser user, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<IReadOnlyList<LocalUser>> ListAsync(int limit, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
     private sealed class FakeFollows : IFollowRequestRepository

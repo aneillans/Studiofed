@@ -45,23 +45,21 @@ public sealed class FederationInboxService(
         var actor = InboundChecks.IdOf(root, "actor") ?? string.Empty;
 
         var actorDomain = TryGetDomain(actor);
-        if (!string.IsNullOrWhiteSpace(actor) && await blockedUserRepository.IsBlockedAsync(actor, cancellationToken))
+        var block = string.IsNullOrWhiteSpace(actor) ? null : await blockedUserRepository.FindAsync(actor, cancellationToken);
+        if (block is { ShadowSilence: false })
         {
-            var blockedUser = await blockedUserRepository.FindAsync(actor, cancellationToken);
-            if (blockedUser?.ShadowSilence == true)
-            {
-                return;
-            }
-
             return;
         }
 
-        // A suspended server is refused outright; a limited (silenced) one's follows wait for approval, below.
+        // A suspended server is refused outright; follows from a limited (silenced) account or server wait for approval,
+        // below. InboundChecks has the same checks for those that read the database themselves.
         var domainBlock = string.IsNullOrWhiteSpace(actorDomain) ? null : await blockedDomainRepository.RuleForAsync(actorDomain, cancellationToken);
         if (domainBlock?.Severity == DomainBlockSeverity.Suspend)
         {
             return;
         }
+
+        var limited = block is not null || domainBlock?.Severity == DomainBlockSeverity.Silence;
 
         // Only an id on the actor's own server is theirs to use.
         var givenId = InboundChecks.Text(root, "id") is { Length: <= 2048 } id && !id.Contains('\0') && InboundChecks.SameOrigin(id, actor) ? id : null;
@@ -81,7 +79,7 @@ public sealed class FederationInboxService(
 
         if (follow is not null && !isUndo)
         {
-            await FollowAsync(user, actor, root, domainBlock, Record, cancellationToken);
+            await FollowAsync(user, actor, root, limited, Record, cancellationToken);
             return;
         }
 
@@ -122,7 +120,7 @@ public sealed class FederationInboxService(
         }
     }
 
-    private async Task FollowAsync(LocalUser user, string actor, JsonElement root, BlockedDomain? domainBlock, Action record, CancellationToken cancellationToken)
+    private async Task FollowAsync(LocalUser user, string actor, JsonElement root, bool limited, Action record, CancellationToken cancellationToken)
     {
         // Accepts and posts go to the inbox their actor document names (fetched and stored when their
         // signature was checked). Someone whose actor can't be fetched can't be answered, so isn't stored.
@@ -140,8 +138,8 @@ public sealed class FederationInboxService(
             RemoteActorId = actor,
             RemoteInbox = follower.Inbox,
             ActivityId = InboundChecks.Text(root, "id") ?? $"follow:{Guid.NewGuid():N}",
-            // As on Mastodon, a follow from a limited server needs approval even where follows are approved automatically.
-            Approved = user.AutoApproveFollows && domainBlock?.Severity != DomainBlockSeverity.Silence
+            // As on Mastodon, a limited account's follow needs approval even where follows are approved automatically.
+            Approved = user.AutoApproveFollows && !limited
         }, (stored, changed) =>
             // Approved now, or already a follower: answer this Follow (again, if they followed again). Otherwise it waits
             // for an answer, and an earlier one that hasn't gone out would be taken for it.

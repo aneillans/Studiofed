@@ -59,7 +59,21 @@ public sealed class OpsModerationController(IOpsAuthService opsAuth, AppDbContex
         return error!.Contains("already blocked", StringComparison.Ordinal) ? Conflict(new { message = error }) : BadRequest(new { message = error });
     }
 
-    /// <summary>Imports a block list in Mastodon's CSV format, or a plain list of domains.</summary>
+    /// <summary>What importing a block list would do, saving nothing: the admin page shows this before importing.</summary>
+    [HttpPost("blocked-domains/import/preview")]
+    [RequestSizeLimit(10 * 1024 * 1024)]
+    public async Task<IActionResult> PreviewImport([FromBody] ImportDomainBlocksRequest body, CancellationToken cancellationToken)
+    {
+        if (!await opsAuth.IsAuthorizedAsync(Request, cancellationToken))
+        {
+            return Unauthorized();
+        }
+
+        var (preview, error) = await domainBlocks.PreviewImportAsync(body.Csv ?? string.Empty, cancellationToken);
+        return preview is null ? BadRequest(new { message = error }) : Ok(preview);
+    }
+
+    /// <summary>Imports a block list in Mastodon's CSV format, or a plain list of domains: all of it, or the <c>domains</c> given.</summary>
     [HttpPost("blocked-domains/import")]
     [RequestSizeLimit(10 * 1024 * 1024)]
     public async Task<IActionResult> ImportBlockedDomains([FromBody] ImportDomainBlocksRequest body, CancellationToken cancellationToken)
@@ -69,7 +83,7 @@ public sealed class OpsModerationController(IOpsAuthService opsAuth, AppDbContex
             return Unauthorized();
         }
 
-        var (result, error) = await domainBlocks.ImportAsync(body.Csv ?? string.Empty, body.FileName, urls.Base(Request), cancellationToken);
+        var (result, error) = await domainBlocks.ImportAsync(body.Csv ?? string.Empty, body.FileName, urls.Base(Request), body.Domains, cancellationToken);
         return result is null ? BadRequest(new { message = error }) : Ok(result);
     }
 
@@ -132,7 +146,7 @@ public sealed record BlockDomainRequest(
     bool RejectReports = false,
     bool Obfuscate = false);
 
-public sealed record ImportDomainBlocksRequest(string? Csv, string? FileName);
+public sealed record ImportDomainBlocksRequest(string? Csv, string? FileName, IReadOnlyList<string>? Domains = null);
 
 /// <summary>The servers blocked here, for the about page, as far as the admin has chosen to show them.</summary>
 [ApiController]

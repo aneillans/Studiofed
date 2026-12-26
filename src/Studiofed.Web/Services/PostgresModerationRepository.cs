@@ -1,34 +1,96 @@
 using Studiofed.Web.Data;
 using Studiofed.Web.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Studiofed.Web.Services;
 
-public sealed class PostgresBlockedUserRepository(AppDbContext dbContext) : IBlockedUserRepository
+public sealed class PostgresBlockedUserRepository(AppDbContext dbContext, IActivityPubService activityPub, PublicUrls urls, ILogger<PostgresBlockedUserRepository> logger) : IBlockedUserRepository
 {
-    public async Task<BlockedUser> AddAsync(string remoteActorId, string reason, bool shadowSilence, CancellationToken cancellationToken = default)
+    public async Task<BlockedUser> AddAsync(HttpRequest request, string remoteActorId, string reason, bool shadowSilence, CancellationToken cancellationToken = default)
     {
-        var normalized = remoteActorId.Trim();
-        var existing = await dbContext.BlockedUsers.FirstOrDefaultAsync(x => x.RemoteActorId == normalized, cancellationToken);
-        if (existing is not null)
+        try
         {
-            return existing;
+            return await SaveAsync(request, remoteActorId.Trim(), reason.Trim(), shadowSilence, cancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex.IsDuplicate())
+        {
+            // Someone else added it at the same moment.
+            dbContext.ChangeTracker.Clear();
+            return await SaveAsync(request, remoteActorId.Trim(), reason.Trim(), shadowSilence, cancellationToken);
+        }
+    }
+
+    private async Task<BlockedUser> SaveAsync(HttpRequest request, string actor, string reason, bool shadowSilence, CancellationToken cancellationToken)
+    {
+        await using var transaction = await BeginAsync(cancellationToken);
+
+        // Locked, so a block being lifted at the same moment is either gone by now, and made again, or lifted after this.
+        var row = transaction is null
+            ? await dbContext.BlockedUsers.FirstOrDefaultAsync(x => x.RemoteActorId == actor, cancellationToken)
+            : (await dbContext.BlockedUsers.FromSql($"""SELECT * FROM "BlockedUsers" WHERE "RemoteActorId" = {actor} FOR UPDATE""").ToListAsync(cancellationToken)).FirstOrDefault();
+        if (row is null)
+        {
+            row = new BlockedUser { RemoteActorId = actor };
+            dbContext.BlockedUsers.Add(row);
         }
 
-        var row = new BlockedUser
+        row.Reason = reason;
+        row.ShadowSilence = shadowSilence;
+        if (!shadowSilence)
         {
-            RemoteActorId = normalized,
-            Reason = reason.Trim(),
-            ShadowSilence = shadowSilence
-        };
+            await FollowAnswers.EndAllAsync(dbContext, activityPub, request, [actor], cancellationToken);
+        }
 
-        dbContext.BlockedUsers.Add(row);
         await dbContext.SaveChangesAsync(cancellationToken);
+        await (transaction?.CommitAsync(cancellationToken) ?? Task.CompletedTask);
         return row;
     }
 
-    public Task<bool> IsBlockedAsync(string remoteActorId, CancellationToken cancellationToken = default)
-        => dbContext.BlockedUsers.AnyAsync(x => x.RemoteActorId == remoteActorId.Trim(), cancellationToken);
+    public async Task<int> EndLeftFollowsAsync(CancellationToken cancellationToken = default)
+    {
+        if (urls.BaseUrl is null)
+        {
+            return 0;
+        }
+
+        var request = Accounts.RequestFor(urls.BaseUrl);
+        var actors = await dbContext.FollowRequests.IgnoreQueryFilters()
+            .Where(x => x.FollowerUserId == null && dbContext.BlockedUsers.Any(b => b.RemoteActorId == x.RemoteActorId && !b.ShadowSilence))
+            .Select(x => x.RemoteActorId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        var done = 0;
+        foreach (var actor in actors)
+        {
+            try
+            {
+                await using var transaction = await BeginAsync(cancellationToken);
+                var ended = await FollowAnswers.EndAllAsync(dbContext, activityPub, request, [actor], cancellationToken);
+
+                // Asked after the follows are read: if the block has been lifted since the list was made, they can be new.
+                if (await dbContext.BlockedUsers.AnyAsync(x => x.RemoteActorId == actor && !x.ShadowSilence, cancellationToken))
+                {
+                    await dbContext.SaveChangesAsync(cancellationToken);
+                    await (transaction?.CommitAsync(cancellationToken) ?? Task.CompletedTask);
+                    logger.LogInformation("Ended {Follows} follows that blocked account {Actor} still had", ended, actor);
+                    done++;
+                }
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(ex, "Ending the follows of blocked account {Actor} failed; it's tried again on the next run", actor);
+            }
+
+            // What one left unsaved isn't the next one's to save.
+            dbContext.ChangeTracker.Clear();
+        }
+
+        return done;
+    }
+
+    private async Task<IDbContextTransaction?> BeginAsync(CancellationToken cancellationToken)
+        => dbContext.Database.IsNpgsql() ? await dbContext.Database.BeginTransactionAsync(cancellationToken) : null;
 
     public Task<BlockedUser?> FindAsync(string remoteActorId, CancellationToken cancellationToken = default)
         => dbContext.BlockedUsers.AsNoTracking().FirstOrDefaultAsync(x => x.RemoteActorId == remoteActorId.Trim(), cancellationToken);

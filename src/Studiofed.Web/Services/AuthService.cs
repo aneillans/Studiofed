@@ -196,9 +196,9 @@ public sealed class AuthService(
             return error;
         }
 
-        if (newPassword.Length < authOptions.Value.MinPasswordLength)
+        if (authOptions.Value.RefusePassword(newPassword) is { } refused)
         {
-            return $"Password must be at least {authOptions.Value.MinPasswordLength} characters.";
+            return refused;
         }
 
         // Every other session ends; the one that made the change stays signed in.
@@ -287,7 +287,7 @@ public sealed class AuthService(
 
     public async Task<bool> SetPasswordAsync(Guid userId, string newPassword, CancellationToken cancellationToken = default)
     {
-        if (newPassword.Length < authOptions.Value.MinPasswordLength)
+        if (authOptions.Value.RefusePassword(newPassword) is not null)
         {
             return false;
         }
@@ -316,7 +316,7 @@ public sealed class AuthService(
 
     public async Task<bool> ResetPasswordAsync(string resetToken, string newPassword, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(resetToken) || newPassword.Length < authOptions.Value.MinPasswordLength)
+        if (string.IsNullOrWhiteSpace(resetToken) || authOptions.Value.RefusePassword(newPassword) is not null)
         {
             return false;
         }

@@ -20,6 +20,12 @@ public sealed record DomainBlockEdit(
 /// <summary>What an import did: how many blocks it added, the domains already covered by a block, and the rows it couldn't read.</summary>
 public sealed record DomainBlockImportResult(int Imported, IReadOnlyList<string> Existing, IReadOnlyList<string> Invalid);
 
+/// <summary>A block an import would add, with how many follows to and from people here a suspension would end.</summary>
+public sealed record DomainBlockPreviewRow(string Domain, string Severity, string PublicComment, bool RejectMedia, bool RejectReports, bool Obfuscate, int Followers, int Following);
+
+/// <summary>What an import would do: the blocks it would add, the domains already covered by a block, and the rows it can't read.</summary>
+public sealed record DomainBlockPreview(IReadOnlyList<DomainBlockPreviewRow> Blocks, IReadOnlyList<string> Existing, IReadOnlyList<string> Invalid);
+
 /// <summary>One entry of the public list of blocked servers, as Mastodon's <c>/api/v1/instance/domain_blocks</c> gives it.</summary>
 public sealed record PublicDomainBlock(string Domain, string Severity, string? Comment);
 
@@ -219,13 +225,14 @@ public sealed class DomainBlocks(AppDbContext db, IActivityPubService activityPu
         return (block, null);
     }
 
-    /// <summary>
-    /// Imports a list in Mastodon's format: the CSV its admins export (<c>#domain,#severity,#reject_media,
-    /// #reject_reports,#public_comment,#obfuscate</c>), or a plain list of domains, one per line. As on Mastodon, a row
-    /// without a severity suspends, a domain already covered by a block is skipped, and each block's private note says
-    /// where it came from.
-    /// </summary>
-    public async Task<(DomainBlockImportResult? Result, string? Error)> ImportAsync(string csv, string? source, string? baseUrl, CancellationToken cancellationToken = default)
+    // A list read but not saved: the blocks it would add, the domains a block already covers and the rows it couldn't read.
+    private sealed record ReadList(List<BlockedDomain> Blocks, List<string> Existing, List<string> Invalid);
+
+    // In Mastodon's format: the CSV its admins export (#domain,#severity,#reject_media,#reject_reports,#public_comment,
+    // #obfuscate), or a plain list of domains, one per line. As on Mastodon, a row without a severity suspends, a domain
+    // already covered by a block is skipped, and each block's private note says where it came from. Importing, an earlier
+    // row's block counts too. A preview compares only with the blocks there are, as nobody has chosen the rows yet.
+    private async Task<(ReadList? List, string? Error)> ReadAsync(string csv, string? source, string? baseUrl, IReadOnlySet<string>? only, bool preview, CancellationToken cancellationToken)
     {
         var rows = ParseCsv(csv);
         if (rows.Count == 0)
@@ -242,9 +249,8 @@ public sealed class DomainBlocks(AppDbContext db, IActivityPubService activityPu
         }
 
         var note = $"Imported from {(string.IsNullOrWhiteSpace(source) ? "a list" : source.Trim())} on {DateTimeOffset.UtcNow:yyyy-MM-dd}";
-        var imported = 0;
-        List<string> existing = [];
-        List<string> invalid = [];
+        var list = new ReadList([], [], []);
+        var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var blocked = (await db.BlockedDomains.Select(x => x.Domain).ToListAsync(cancellationToken)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var row in data)
         {
@@ -264,32 +270,101 @@ public sealed class DomainBlocks(AppDbContext db, IActivityPubService activityPu
             var domain = NormalizeDomain(raw);
             if (domain is null || severity is null)
             {
-                invalid.Add(raw.Length == 0 ? "(empty domain)" : raw);
+                list.Invalid.Add(raw.Length == 0 ? "(empty domain)" : raw);
+                continue;
+            }
+
+            if (only?.Contains(domain) == false)
+            {
                 continue;
             }
 
             if (Variants(domain).Any(blocked.Contains))
             {
-                existing.Add(domain);
+                list.Existing.Add(domain);
+                continue;
+            }
+
+            if (!listed.Add(domain))
+            {
                 continue;
             }
 
             var comment = Cell("#public_comment")?.Trim();
-            db.BlockedDomains.Add(New(domain, new DomainBlockEdit(
+            list.Blocks.Add(New(domain, new DomainBlockEdit(
                 domain,
                 severity.Value,
                 PublicComment: comment?.Length > MaxCommentLength ? comment[..MaxCommentLength] : comment,
                 RejectMedia: ParseBool(Cell("#reject_media")),
                 RejectReports: ParseBool(Cell("#reject_reports")),
                 Obfuscate: ParseBool(Cell("#obfuscate"))), note, baseUrl));
-            blocked.Add(domain);
-            imported++;
+            if (!preview)
+            {
+                blocked.Add(domain);
+            }
         }
 
+        return (list, null);
+    }
+
+    /// <summary>
+    /// What importing a list would do, saving nothing. The servers people here follow, or are followed from, come first:
+    /// suspending those ends the follows.
+    /// </summary>
+    public async Task<(DomainBlockPreview? Preview, string? Error)> PreviewImportAsync(string csv, CancellationToken cancellationToken = default)
+    {
+        var (list, error) = await ReadAsync(csv, source: null, baseUrl: null, only: null, preview: true, cancellationToken);
+        if (list is null)
+        {
+            return (null, error);
+        }
+
+        var followers = await CountByDomainAsync(db.FollowRequests
+            .Where(x => x.FollowerUserId == null && x.Approved && !x.Rejected)
+            .Join(db.RemoteActors, x => x.RemoteActorId, x => x.Uri, (_, actor) => actor.Domain.ToLower()));
+        var following = await CountByDomainAsync(db.RemoteFollows
+            .Where(x => x.State == RemoteFollowState.Accepted)
+            .Select(x => x.RemoteActor!.Domain.ToLower()));
+        return (new DomainBlockPreview(
+            [.. list.Blocks
+                .Select(x => new DomainBlockPreviewRow(x.Domain, x.Severity.ToString().ToLowerInvariant(), x.PublicComment, x.RejectMedia, x.RejectReports, x.Obfuscate, followers.GetValueOrDefault(x.Domain), following.GetValueOrDefault(x.Domain)))
+                .OrderByDescending(x => x.Followers + x.Following > 0)],
+            list.Existing,
+            list.Invalid), null);
+
+        // Counted for each domain above a server too, as a block covers its subdomains.
+        async Task<Dictionary<string, int>> CountByDomainAsync(IQueryable<string> domains)
+        {
+            Dictionary<string, int> counts = [];
+            foreach (var host in await domains.GroupBy(x => x).Select(x => new { x.Key, Count = x.Count() }).ToListAsync(cancellationToken))
+            {
+                foreach (var domain in Variants(host.Key))
+                {
+                    counts[domain] = counts.GetValueOrDefault(domain) + host.Count;
+                }
+            }
+
+            return counts;
+        }
+    }
+
+    /// <summary>
+    /// Imports a list in Mastodon's CSV format, or a plain list of domains: all of it, or only the
+    /// <paramref name="domains"/> chosen from <see cref="PreviewImportAsync"/>.
+    /// </summary>
+    public async Task<(DomainBlockImportResult? Result, string? Error)> ImportAsync(string csv, string? source, string? baseUrl, IReadOnlyCollection<string>? domains = null, CancellationToken cancellationToken = default)
+    {
+        var (list, error) = await ReadAsync(csv, source, baseUrl, domains?.ToHashSet(StringComparer.OrdinalIgnoreCase), preview: false, cancellationToken);
+        if (list is null)
+        {
+            return (null, error);
+        }
+
+        db.BlockedDomains.AddRange(list.Blocks);
         await db.SaveChangesAsync(cancellationToken);
 
-        logger.LogInformation("Imported {Imported} domain blocks from {Source} ({Existing} already blocked, {Invalid} invalid)", imported, source, existing.Count, invalid.Count);
-        return (new DomainBlockImportResult(imported, existing, invalid), null);
+        logger.LogInformation("Imported {Imported} domain blocks from {Source} ({Existing} already blocked, {Invalid} invalid)", list.Blocks.Count, source, list.Existing.Count, list.Invalid.Count);
+        return (new DomainBlockImportResult(list.Blocks.Count, list.Existing, list.Invalid), null);
     }
 
     public async Task<bool> RemoveAsync(Guid id, CancellationToken cancellationToken = default)
@@ -434,17 +509,8 @@ public sealed class DomainBlocks(AppDbContext db, IActivityPubService activityPu
         var actorUris = actors.Select(x => x.Uri).ToList();
         var request = Accounts.RequestFor(block.BaseUrl ?? urls.BaseUrl);
 
-        // Their follows of people here: rejected, as Mastodon does for an accepted follow, then removed.
-        var followers = await db.FollowRequests.Include(x => x.LocalUser)
-            .Where(x => x.FollowerUserId == null && actorUris.Contains(x.RemoteActorId))
-            .ToListAsync(cancellationToken);
-        foreach (var follow in followers.Where(x => x.Approved && !x.Rejected && x.LocalUser is not null && !string.IsNullOrWhiteSpace(x.RemoteInbox)))
-        {
-            Queue(follow.LocalUser!.Username, "Reject", follow.ResponseActivityId("reject-suspended"),
-                activityPub.BuildRejectFollowActivity(request, follow.LocalUser, follow.RemoteActorId, follow.ActivityId), follow.RemoteInbox);
-        }
-
-        db.FollowRequests.RemoveRange(followers);
+        await using var transaction = db.Database.IsNpgsql() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        var followers = await FollowAnswers.EndAllAsync(db, activityPub, request, actorUris, cancellationToken);
 
         // People here's follows of them: undone, then removed.
         var byId = actors.ToDictionary(x => x.Id);
@@ -465,6 +531,7 @@ public sealed class DomainBlocks(AppDbContext db, IActivityPubService activityPu
 
         db.RemoteFollows.RemoveRange(following);
         await db.SaveChangesAsync(cancellationToken);
+        await (transaction?.CommitAsync(cancellationToken) ?? Task.CompletedTask);
 
         // Boosts of their posts by people here: undone for the booster's followers, as an unboost would be.
         var localBoosts = await db.RemotePostBoosts.AsNoTracking()
@@ -508,7 +575,7 @@ public sealed class DomainBlocks(AppDbContext db, IActivityPubService activityPu
 
         block.PurgedUtc = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
-        logger.LogInformation("Purged suspended {Domain}: {Followers} followers rejected, {Following} follows undone, {Actors} accounts", domain, followers.Count, following.Count, actors.Count);
+        logger.LogInformation("Purged suspended {Domain}: {Followers} followers rejected, {Following} follows undone, {Actors} accounts", domain, followers, following.Count, actors.Count);
     }
 
     /// <summary>Splits CSV text into rows of fields (RFC 4180: quoted fields may hold commas, quotes and line breaks).</summary>
@@ -617,7 +684,10 @@ public sealed class DomainBlocks(AppDbContext db, IActivityPubService activityPu
         });
 }
 
-/// <summary>Runs the purges of newly suspended servers (see <see cref="DomainBlocks.RunDueAsync"/>), on one replica at a time.</summary>
+/// <summary>
+/// Runs the purges of newly suspended servers (see <see cref="DomainBlocks.RunDueAsync"/>), and ends any follows blocked
+/// accounts still have (<see cref="IBlockedUserRepository.EndLeftFollowsAsync"/>), on one replica at a time.
+/// </summary>
 public sealed class DomainBlockPurgeService(IServiceScopeFactory scopeFactory, IClusterLock clusterLock, ILogger<DomainBlockPurgeService> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -634,12 +704,12 @@ public sealed class DomainBlockPurgeService(IServiceScopeFactory scopeFactory, I
                 }
 
                 using var scope = scopeFactory.CreateScope();
-                var blocks = scope.ServiceProvider.GetRequiredService<DomainBlocks>();
-                await blocks.RunDueAsync(stoppingToken);
+                await scope.ServiceProvider.GetRequiredService<IBlockedUserRepository>().EndLeftFollowsAsync(stoppingToken);
+                await scope.ServiceProvider.GetRequiredService<DomainBlocks>().RunDueAsync(stoppingToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                logger.LogError(ex, "Purging suspended domains failed");
+                logger.LogError(ex, "Purging suspended domains, or ending the follows of blocked accounts, failed");
             }
         }
         while (await timer.WaitForNextTickAsync(stoppingToken));

@@ -1221,7 +1221,7 @@ public sealed class RemotePosts(
         var actor = await db.RemoteActors.FirstOrDefaultAsync(x => x.Uri == actorUri, cancellationToken);
         if (actor is null
             || !await db.RemoteFollows.AnyAsync(x => x.RemoteActorId == actor.Id && x.State == RemoteFollowState.Accepted, cancellationToken)
-            || await db.BlockedUsers.AnyAsync(x => x.RemoteActorId == actorUri, cancellationToken))
+            || await db.BlockedUsers.AnyAsync(x => x.RemoteActorId == actorUri && !x.ShadowSilence, cancellationToken))
         {
             return null;
         }

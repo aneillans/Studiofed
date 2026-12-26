@@ -160,6 +160,8 @@ public sealed class PostgresFollowRequestRepository(AppDbContext dbContext) : IF
             from follow in dbContext.FollowRequests.AsNoTracking()
             where localUserIds.Contains(follow.LocalUserId) && follow.Approved && !follow.Rejected
                 && follow.FollowerUserId == null && follow.RemoteInbox != ""
+                // Blocking ends these; one that was being stored at the time goes shortly after.
+                && !dbContext.BlockedUsers.Any(x => x.RemoteActorId == follow.RemoteActorId && !x.ShadowSilence)
             join actor in dbContext.RemoteActors on follow.RemoteActorId equals actor.Uri into actors
             from actor in actors.DefaultIfEmpty()
             select new { follow.RemoteInbox, SharedInbox = actor == null ? null : actor.SharedInbox })

@@ -3,6 +3,7 @@ using Studiofed.Web.Models;
 using Studiofed.Web.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Studiofed.Web.Tests;
@@ -76,6 +77,47 @@ public sealed class ApiProfileControllerTests
         Assert.Contains("a.example/users/one", payload);
         Assert.Contains("b.example/users/two", payload);
         Assert.Contains("pending", payload);
+    }
+
+    [Fact]
+    public async Task Followers_ListsRequestsFirst_HoweverManyWereApprovedSince()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice" };
+        var now = DateTimeOffset.UtcNow;
+        var old = new FollowRequest { Id = Guid.NewGuid(), LocalUserId = user.Id, RemoteActorId = "https://a.example/users/old", CreatedUtc = now.AddDays(-9) };
+        var followRepo = new FakeFollowRequestRepository
+        {
+            PendingForUser = [old],
+            ApprovedForUser = [.. Enumerable.Range(0, 5).Select(i => new FollowRequest { Id = Guid.NewGuid(), LocalUserId = user.Id, RemoteActorId = $"https://b.example/users/{i}", Approved = true, ApprovedUtc = now, CreatedUtc = now })]
+        };
+        var controller = BuildController(userRepo: new FakeUserRepository(user), followRepo: followRepo, authUser: AuthFor(user));
+
+        var rows = System.Text.Json.JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await controller.Followers(5, CancellationToken.None)).Value);
+
+        Assert.Equal((6, old.Id), (rows.GetArrayLength(), rows[0].GetProperty("Id").GetGuid()));
+    }
+
+    [Fact]
+    public async Task Update_TurningOffManualApproval_GetsPastManyLimitedAccounts()
+    {
+        var db = TestInbox.NewDb();
+        var user = new LocalUser { Username = "alice", AutoApproveFollows = false };
+        var now = DateTimeOffset.UtcNow;
+        db.Add(user);
+        db.AddRange(Enumerable.Range(0, 1001).Select(i => new FollowRequest { LocalUserId = user.Id, RemoteActorId = $"https://quiet.example/users/{i}", RemoteInbox = "https://quiet.example/inbox", ActivityId = $"q{i}", CreatedUtc = now.AddDays(-1) }));
+        db.Add(new FollowRequest { LocalUserId = user.Id, RemoteActorId = "https://a.example/users/cat", RemoteInbox = "https://a.example/inbox", ActivityId = "cat", CreatedUtc = now });
+        db.BlockedDomains.Add(new BlockedDomain { Domain = "quiet.example", Severity = DomainBlockSeverity.Silence });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var controller = new ApiProfileController(new FakeAuthService(AuthFor(user)), new FakeUserRepository(user), new PostgresFollowRequestRepository(db), new FakeMediaStorage(), new ActivityPubService(), new FakeActivityRepository(), NullLogger<ApiProfileController>.Instance, db: db)
+        {
+            ControllerContext = InteractionKit.Context()
+        };
+
+        Assert.IsType<OkObjectResult>(await controller.Update(new UpdateProfileRequest(ManuallyApprovesFollowers: false), CancellationToken.None));
+
+        db.ChangeTracker.Clear();
+        Assert.Equal("https://a.example/users/cat", (await db.FollowRequests.SingleAsync(x => x.Approved)).RemoteActorId);
     }
 
     [Fact]
@@ -422,6 +464,25 @@ public sealed class ApiProfileControllerTests
     }
 
     [Fact]
+    public async Task Update_TurningOffManualApproval_LeavesLimitedAndBlockedAccountsWaiting()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", AutoApproveFollows = false };
+        FollowRequest From(string actor) => new() { Id = Guid.NewGuid(), LocalUserId = user.Id, RemoteActorId = actor, RemoteInbox = $"{actor}/inbox", ActivityId = $"{actor}#follow" };
+        var waiting = new[] { From("https://a.example/users/bob"), From("https://a.example/users/cat"), From("https://quiet.example/users/dave"), From("https://a.example/users/mallory") };
+        var followRepo = new FakeFollowRequestRepository { PendingForUser = waiting };
+        var db = TestInbox.NewDb();
+        db.BlockedUsers.Add(new BlockedUser { RemoteActorId = "https://a.example/users/bob", ShadowSilence = true });
+        db.BlockedUsers.Add(new BlockedUser { RemoteActorId = "https://a.example/users/mallory" });
+        db.BlockedDomains.Add(new BlockedDomain { Domain = "quiet.example", Severity = DomainBlockSeverity.Silence });
+        await db.SaveChangesAsync();
+        var controller = BuildController(userRepo: new FakeUserRepository(user), followRepo: followRepo, authUser: AuthFor(user), db: db);
+
+        _ = await controller.Update(new UpdateProfileRequest(ManuallyApprovesFollowers: false), CancellationToken.None);
+
+        Assert.Equal([waiting[1].Id], followRepo.ApprovedIds);
+    }
+
+    [Fact]
     public async Task Update_TurningOnManualApproval_LeavesExistingFollowersAlone()
     {
         var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice", AutoApproveFollows = true };
@@ -757,9 +818,6 @@ public sealed class ApiProfileControllerTests
             User.IconUrl = user.IconUrl;
             return Task.FromResult(User);
         }
-
-        public Task<IReadOnlyList<LocalUser>> ListAsync(int limit, CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<LocalUser>>(new List<LocalUser> { User });
     }
 
     private sealed class FakeFollowRequestRepository : IFollowRequestRepository

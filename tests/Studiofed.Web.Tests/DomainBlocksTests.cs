@@ -103,6 +103,67 @@ public sealed class DomainBlocksTests
     }
 
     [Fact]
+    public async Task PreviewingAnImport_SavesNothing_AndPutsServersWithFollowsFirst()
+    {
+        var db = TestInbox.NewDb();
+        var alice = AddUser(db, "alice");
+        AddCarol(db);
+        AddRemoteFollower(db, alice, Carol);
+        db.RemoteFollows.Add(new RemoteFollow { LocalUserId = alice.Id, RemoteActorId = db.RemoteActors.Local.Single().Id, FollowActivityId = "f", State = RemoteFollowState.Accepted });
+        db.BlockedDomains.Add(new BlockedDomain { Domain = "already.example" });
+        await db.SaveChangesAsync();
+
+        // Carol is on remote.example, which a block of "example" covers.
+        var (preview, error) = await TestDomainBlocks.For(db).PreviewImportAsync("""
+            #domain,#severity,#reject_media,#reject_reports,#public_comment,#obfuscate
+            quiet.test,silence,true,false,Spam,false
+            example,,,,,
+            sub.already.example,suspend,,,,
+            bad domain,suspend,,,,
+            """);
+
+        Assert.Null(error);
+        Assert.Equal(
+            [new DomainBlockPreviewRow("example", "suspend", "", false, false, false, 1, 1), new DomainBlockPreviewRow("quiet.test", "silence", "Spam", true, false, false, 0, 0)],
+            preview!.Blocks);
+        Assert.Equal(["sub.already.example"], preview.Existing);
+        Assert.Equal(["bad domain"], preview.Invalid);
+        Assert.Single(db.BlockedDomains);
+        Assert.False(db.ChangeTracker.HasChanges());
+    }
+
+    [Fact]
+    public async Task Previewing_ListsASubdomain_EvenWhenTheFileHasItsParentToo()
+    {
+        var db = TestInbox.NewDb();
+        const string csv = "example.com\nspam.example.com\nSPAM.example.com";
+
+        var (preview, _) = await TestDomainBlocks.For(db).PreviewImportAsync(csv);
+
+        Assert.Equal(["example.com", "spam.example.com"], preview!.Blocks.Select(x => x.Domain));
+        Assert.Empty(preview.Existing);
+
+        // Without its parent it's blocked itself; with it, the parent's block covers it.
+        Assert.Equal(1, (await TestDomainBlocks.For(db).ImportAsync(csv, null, Base, ["spam.example.com"])).Result!.Imported);
+        Assert.Equal("spam.example.com", Assert.Single(db.BlockedDomains).Domain);
+        var other = TestInbox.NewDb();
+        await TestDomainBlocks.For(other).ImportAsync(csv, null, Base, ["example.com", "spam.example.com"]);
+        Assert.Equal("example.com", Assert.Single(other.BlockedDomains).Domain);
+    }
+
+    [Fact]
+    public async Task Import_OfChosenDomains_LeavesTheRestAlone()
+    {
+        var db = TestInbox.NewDb();
+
+        var (result, _) = await TestDomainBlocks.For(db).ImportAsync("one.example\nTwo.example\nthree.example", null, Base, ["two.example", "never-listed.example"]);
+
+        Assert.Equal(1, result!.Imported);
+        Assert.Equal("two.example", Assert.Single(db.BlockedDomains).Domain);
+        Assert.Equal(0, (await TestDomainBlocks.For(db).ImportAsync("one.example", null, Base, [])).Result!.Imported);
+    }
+
+    [Fact]
     public async Task Import_TakesAPlainListOfDomains_AsSuspensions()
     {
         var db = TestInbox.NewDb();
@@ -301,6 +362,24 @@ public sealed class DomainBlocksTests
         // ...but still there for direct links and their followers' feed.
         Assert.IsType<OkObjectResult>(await RemotePosts(db, null).Get(post.Id, default));
         Assert.Single(JsonArray(await new ApiFeedController(db, new Viewers(alice), TestLikes.For(db), TestBoosts.For(db)) { ControllerContext = Context() }.Get(cancellationToken: default)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALimitedAccount_IsLeftOutOnlyWhereALimitedServerWouldBe_AndABlockedOneEverywhere(bool onlyLimited)
+    {
+        var db = TestInbox.NewDb();
+        var alice = AddUser(db, "alice");
+        var post = AddRemotePost(db);
+        var author = db.RemoteActors.Local.Single(x => x.Id == post.RemoteActorId);
+        db.RemoteFollows.Add(new RemoteFollow { LocalUserId = alice.Id, RemoteActorId = author.Id, FollowActivityId = "f", State = RemoteFollowState.Accepted });
+        db.BlockedUsers.Add(new BlockedUser { RemoteActorId = author.Uri, ShadowSilence = onlyLimited });
+        await db.SaveChangesAsync();
+
+        Assert.Empty(JsonArray(await Timelines(db, alice).Federated(cancellationToken: default)));
+        Assert.Equal(onlyLimited, await RemotePosts(db, null).Get(post.Id, default) is OkObjectResult);
+        Assert.Equal(onlyLimited ? 1 : 0, JsonArray(await new ApiFeedController(db, new Viewers(alice), TestLikes.For(db), TestBoosts.For(db)) { ControllerContext = Context() }.Get(cancellationToken: default)).Count());
     }
 
     [Fact]

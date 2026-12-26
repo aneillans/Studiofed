@@ -129,9 +129,9 @@ public sealed class Registrations(
             return RegisterResult.Fail("Enter a valid email address.");
         }
 
-        if (form.Password.Length < authOptions.Value.MinPasswordLength)
+        if (authOptions.Value.RefusePassword(form.Password) is { } passwordError)
         {
-            return RegisterResult.Fail($"Password must be at least {authOptions.Value.MinPasswordLength} characters.");
+            return RegisterResult.Fail(passwordError);
         }
 
         var needsApproval = NeedsApproval(invite);

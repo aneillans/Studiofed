@@ -63,9 +63,11 @@ public sealed class MastodonStatusesController(
             });
         }
 
-        var replies = await lookup.Comments()
+        var visible = await lookup.Comments()
             .Where(x => x.PostId == id || x.RemotePostId == id)
             .ReadableBy(db, viewer?.Id)
+            .WithoutHiddenAuthorsAsync(db, viewer?.Id, cancellationToken);
+        var replies = await visible
             .OrderBy(x => x.CreatedUtc)
             .Take(Comments.MaxListed)
             .ToListAsync(cancellationToken);

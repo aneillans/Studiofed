@@ -100,10 +100,10 @@ public sealed class Comments(
     }
 
     public Task<IReadOnlyList<CommentView>> ListAsync(HttpRequest request, Guid postId, Guid? viewerId = null, CancellationToken cancellationToken = default)
-        => ViewsAsync(request, db.Comments.Where(x => x.PostId == postId).ReadableBy(db, viewerId), cancellationToken);
+        => ViewsAsync(request, db.Comments.Where(x => x.PostId == postId).ReadableBy(db, viewerId), viewerId, cancellationToken);
 
     public Task<IReadOnlyList<CommentView>> ListForRemoteAsync(HttpRequest request, Guid remotePostId, Guid? viewerId = null, CancellationToken cancellationToken = default)
-        => ViewsAsync(request, db.Comments.Where(x => x.RemotePostId == remotePostId).ReadableBy(db, viewerId), cancellationToken);
+        => ViewsAsync(request, db.Comments.Where(x => x.RemotePostId == remotePostId).ReadableBy(db, viewerId), viewerId, cancellationToken);
 
     public async Task<Comment?> FindAsync(Guid id, CancellationToken cancellationToken = default)
     {
@@ -140,10 +140,10 @@ public sealed class Comments(
     }
 
     public async Task<int> CountAsync(Guid postId, CancellationToken cancellationToken = default)
-        => (await LoadVisibleAsync(db.Comments.Where(x => x.PostId == postId).ReadableBy(db, null), cancellationToken)).Count;
+        => (await LoadVisibleAsync(db.Comments.Where(x => x.PostId == postId).ReadableBy(db, null), null, cancellationToken)).Count;
 
     public async Task<IReadOnlyList<string>> ListUrisAsync(Guid postId, int limit, CancellationToken cancellationToken = default)
-        => (await LoadVisibleAsync(db.Comments.Where(x => x.PostId == postId).ReadableBy(db, null), cancellationToken)).Take(limit).Select(x => x.Uri).ToList();
+        => (await LoadVisibleAsync(db.Comments.Where(x => x.PostId == postId).ReadableBy(db, null), null, cancellationToken)).Take(limit).Select(x => x.Uri).ToList();
 
     public async Task HandleAsync(HttpRequest request, JsonElement activity, CancellationToken cancellationToken = default)
     {
@@ -492,42 +492,21 @@ public sealed class Comments(
             ? uri.ToString()
             : null;
 
-    // Oldest first, without comments from accounts or servers blocked since they arrived.
-    private async Task<List<Comment>> LoadVisibleAsync(IQueryable<Comment> query, CancellationToken cancellationToken)
+    // Oldest first, without those blocks and limits made since they arrived hide.
+    private async Task<List<Comment>> LoadVisibleAsync(IQueryable<Comment> query, Guid? viewerId, CancellationToken cancellationToken)
     {
-        var comments = await query.AsNoTracking()
+        var visible = await query.WithoutHiddenAuthorsAsync(db, viewerId, cancellationToken);
+        var comments = await visible.AsNoTracking()
             .Include(x => x.LocalUser)
             .OrderBy(x => x.CreatedUtc)
             .Take(MaxListed)
             .ToListAsync(cancellationToken);
-
-        var remote = comments.Where(x => x.RemoteActorId is not null).Select(x => x.RemoteActorId!).Distinct().ToList();
-        if (remote.Count == 0)
-        {
-            return comments;
-        }
-
-        var blockedUsers = await db.BlockedUsers.Where(x => remote.Contains(x.RemoteActorId)).Select(x => x.RemoteActorId).ToListAsync(cancellationToken);
-        var domains = remote.Select(InboundChecks.DomainOf).OfType<string>().Distinct().ToList();
-        List<string> blockedDomains = [];
-        foreach (var domain in domains)
-        {
-            if (await DomainBlocks.IsSuspendedAsync(db, domain, cancellationToken))
-            {
-                blockedDomains.Add(domain);
-            }
-        }
-
-        return comments
-            .Where(x => x.RemoteActorId is null
-                || (!blockedUsers.Contains(x.RemoteActorId) && !blockedDomains.Contains(InboundChecks.DomainOf(x.RemoteActorId) ?? string.Empty)))
-            .Where(x => x.LocalUser is not null || x.RemoteActorId is not null)
-            .ToList();
+        return [.. comments.Where(x => x.LocalUser is not null || x.RemoteActorId is not null)];
     }
 
-    private async Task<IReadOnlyList<CommentView>> ViewsAsync(HttpRequest request, IQueryable<Comment> query, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<CommentView>> ViewsAsync(HttpRequest request, IQueryable<Comment> query, Guid? viewerId, CancellationToken cancellationToken)
     {
-        var comments = await LoadVisibleAsync(query, cancellationToken);
+        var comments = await LoadVisibleAsync(query, viewerId, cancellationToken);
         var remoteIds = comments.Where(x => x.LocalUser is null).Select(x => x.RemoteActorId!).Distinct().ToList();
         var actors = await db.RemoteActors.AsNoTracking()
             .Where(x => remoteIds.Contains(x.Uri))

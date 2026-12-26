@@ -999,7 +999,7 @@ public sealed class FollowsTests
             new PostgresUserRepository(db),
             new PostgresFollowRequestRepository(db),
             new PostgresBlockedDomainRepository(db),
-            new PostgresBlockedUserRepository(db),
+            TestAccountBlocks.For(db),
             new PostgresActivityRepository(db),
             new ActivityPubService(options),
             accessor,

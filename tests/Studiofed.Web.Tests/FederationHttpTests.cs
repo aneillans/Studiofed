@@ -286,15 +286,20 @@ public sealed class FederationHttpTests
     // The same key shows that it's the same person. An alias doesn't, as the new one gives it.
     [InlineData("KEY", true, false, true)]
     [InlineData("OLD", true, true, false)]
-    // A limited server's follows are approved by hand by everyone.
-    [InlineData("OLD", false, false, false, true)]
-    [InlineData("KEY", false, false, true, true)]
-    public async Task AnApprovedFollower_WithANewId_IsApprovedAgain_UnlessItsCertainlyThem(string oldKey, bool byHand, bool alias, bool stays, bool limited = false)
+    // The follows of a limited server, or account, are approved by hand by everyone.
+    [InlineData("OLD", false, false, false, "server")]
+    [InlineData("OLD", false, false, false, "account")]
+    [InlineData("KEY", false, false, true, "server")]
+    public async Task AnApprovedFollower_WithANewId_IsApprovedAgain_UnlessItsCertainlyThem(string oldKey, bool byHand, bool alias, bool stays, string? limited = null)
     {
         var db = TestInbox.NewDb();
-        if (limited)
+        if (limited == "server")
         {
             db.BlockedDomains.Add(new BlockedDomain { Domain = "remote.example", Severity = DomainBlockSeverity.Silence });
+        }
+        else if (limited == "account")
+        {
+            db.BlockedUsers.Add(new BlockedUser { RemoteActorId = OldCarol, ShadowSilence = true });
         }
 
         var old = OldRow();
@@ -314,6 +319,24 @@ public sealed class FederationHttpTests
         Assert.Equal((Carol, stays, false), (follow.RemoteActorId, follow.Approved, follow.Rejected));
         // Nor is what was on its way to them sent to who may be someone else.
         Assert.Equal(stays ? $"{Carol}/inbox" : $"{OldCarol}/inbox", db.FederatedActivities.Single(x => x.ActivityId == "waiting").DestinationInbox);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ABlockAndALimit_OfOneAccountsTwoIds_BecomeABlock(bool oldLimited, bool newLimited)
+    {
+        var db = TestInbox.NewDb();
+        db.AddRange(OldRow(),
+            new BlockedUser { RemoteActorId = OldCarol, Reason = oldLimited ? "limit" : "block", ShadowSilence = oldLimited },
+            new BlockedUser { RemoteActorId = Carol, Reason = newLimited ? "limit" : "block", ShadowSilence = newLimited });
+        await db.SaveChangesAsync();
+
+        await RemoteActorIds.MoveAsync(db, OldCarol, new RemoteActor { Uri = Carol, Username = "carol", Inbox = $"{Carol}/inbox" }, new ActivityPubService(InteractionKit.Options()), null, []);
+
+        db.ChangeTracker.Clear();
+        var block = Assert.Single(db.BlockedUsers);
+        Assert.Equal((Carol, "block", false), (block.RemoteActorId, block.Reason, block.ShadowSilence));
     }
 
     [Fact]

@@ -412,9 +412,6 @@ public sealed class MediaControllerTests
 
         public Task<LocalUser> UpdateAsync(LocalUser user, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
-
-        public Task<IReadOnlyList<LocalUser>> ListAsync(int limit, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
     }
 
     private sealed class FakeAuthService(AuthUser? viewer) : IAuthService

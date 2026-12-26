@@ -131,11 +131,16 @@ public sealed class ApiProfileController(
 
         await userRepository.UpdateAsync(user, cancellationToken);
 
-        // As on Mastodon, opening up an account lets everyone who was waiting in.
+        // As on Mastodon, opening up an account lets everyone who was waiting in, except limited accounts: those always
+        // need approving by hand. Nor does it let in an account blocked since it asked.
         if (wasManual && user.AutoApproveFollows)
         {
-            var waiting = await followRequestRepository.ListPendingForUserAsync(user.Id, 1000, cancellationToken);
-            foreach (var pending in waiting)
+            // All of them, so that however many limited accounts wait they don't keep the others from being reached.
+            var waiting = await followRequestRepository.ListPendingForUserAsync(user.Id, int.MaxValue, cancellationToken);
+            var (blocked, limited) = db is null
+                ? ([], [])
+                : await InboundChecks.RestrictedAsync(db, [.. waiting.Where(x => x.FollowerUserId is null).Select(x => x.RemoteActorId)], cancellationToken);
+            foreach (var pending in waiting.Where(x => x.FollowerUserId is not null || !(blocked.Contains(x.RemoteActorId) || limited.Contains(x.RemoteActorId))).Take(1000))
             {
                 await followRequestRepository.DecideAsync(activityPubService, activityRepository, Request, pending.Id, user.Id, approve: true, cancellationToken: cancellationToken);
             }
@@ -306,10 +311,10 @@ public sealed class ApiProfileController(
         var pending = await followRequestRepository.ListPendingForUserAsync(user.Id, safeLimit, cancellationToken);
         var approved = await followRequestRepository.ListApprovedForUserAsync(user.Id, safeLimit, cancellationToken);
 
+        // Requests first, and beside a full page of followers rather than in it: an old one still needs an answer.
         var page = pending
-            .Concat(approved)
-            .OrderByDescending(x => x.ApprovedUtc ?? x.CreatedUtc)
-            .Take(safeLimit)
+            .OrderByDescending(x => x.CreatedUtc)
+            .Concat(approved.OrderByDescending(x => x.ApprovedUtc ?? x.CreatedUtc))
             .ToList();
 
         // Remote followers as their actors describe themselves: an actor's URL needn't hold its username (Iceshrimp,

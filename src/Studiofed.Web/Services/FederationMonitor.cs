@@ -63,6 +63,9 @@ public sealed record FederationSummary(
     int SuccessesSince,
     double AverageResponseMs);
 
+/// <summary>Deliveries by state. <see cref="Total"/> includes cancelled ones.</summary>
+public sealed record QueueCounts(int Total, int Pending, int Failed, int DeadLetter, int Delivered);
+
 public sealed record DestinationHealth(
     string Host,
     int Attempts,
@@ -76,6 +79,9 @@ public sealed record DestinationHealth(
 public interface IFederationMonitor
 {
     Task<FederationSummary> GetSummaryAsync(DateTimeOffset since, CancellationToken cancellationToken = default);
+
+    /// <summary>Every delivery by state, and the profile update fanout jobs among them.</summary>
+    Task<(QueueCounts All, QueueCounts Fanout)> CountQueueAsync(CancellationToken cancellationToken = default);
 
     /// <summary>Outbound deliveries, newest first. A null state means all of them.</summary>
     Task<IReadOnlyList<FederatedActivity>> ListOutboundAsync(DeliveryState? state, string? type, int limit, CancellationToken cancellationToken = default);
@@ -96,7 +102,7 @@ public interface IFederationMonitor
 
 public sealed class PostgresFederationMonitor(AppDbContext dbContext) : IFederationMonitor
 {
-    private const string FanoutType = "ProfileUpdateFanout";
+    public const string FanoutType = "ProfileUpdateFanout";
 
     // Outbound rows that are deliveries. A post's outbox entry (outbound, no destination) is never delivered and is
     // not part of the queue; profile-update fanout jobs have no destination but are worked by the delivery service.
@@ -133,6 +139,29 @@ public sealed class PostgresFederationMonitor(AppDbContext dbContext) : IFederat
             AttemptsSince: await attempts.CountAsync(cancellationToken),
             SuccessesSince: await attempts.CountAsync(x => x.Success, cancellationToken),
             AverageResponseMs: await attempts.Where(x => x.ResponseTimeMs != null).AverageAsync(x => (double?)x.ResponseTimeMs, cancellationToken) ?? 0);
+    }
+
+    public async Task<(QueueCounts All, QueueCounts Fanout)> CountQueueAsync(CancellationToken cancellationToken = default)
+    {
+        var counts = await Deliveries().AsNoTracking()
+            .GroupBy(x => x.Type == FanoutType)
+            .Select(g => new
+            {
+                Fanout = g.Key,
+                Total = g.Count(),
+                Pending = g.Count(x => x.DeliveryStatus == "pending"),
+                Failed = g.Count(x => x.DeliveryStatus.StartsWith("failed:")),
+                DeadLetter = g.Count(x => x.DeliveryStatus.StartsWith("dead_letter:")),
+                Delivered = g.Count(x => x.DeliveryStatus == "delivered")
+            })
+            .ToListAsync(cancellationToken);
+        QueueCounts Sum(bool onlyFanout)
+        {
+            var rows = counts.Where(x => x.Fanout || !onlyFanout).ToList();
+            return new QueueCounts(rows.Sum(x => x.Total), rows.Sum(x => x.Pending), rows.Sum(x => x.Failed), rows.Sum(x => x.DeadLetter), rows.Sum(x => x.Delivered));
+        }
+
+        return (Sum(onlyFanout: false), Sum(onlyFanout: true));
     }
 
     public async Task<IReadOnlyList<FederatedActivity>> ListOutboundAsync(DeliveryState? state, string? type, int limit, CancellationToken cancellationToken = default)
