@@ -84,8 +84,8 @@ public static class Timelines
     /// <summary>
     /// The federated timeline, as on Mastodon: every public post this server knows of, newest first. That's public
     /// posts from here (unless <paramref name="includeLocal"/> is false), and, when <paramref name="remoteAllowed"/>
-    /// and <paramref name="includeRemote"/>, public posts kept from other servers. Blocked accounts and suspended or
-    /// limited servers are left out.
+    /// and <paramref name="includeRemote"/>, public posts kept from other servers. Accounts and servers that are
+    /// blocked or limited are left out.
     /// </summary>
     public static async Task<IReadOnlyList<TimelineEntry>> PublicAsync(
         AppDbContext db,
@@ -104,9 +104,10 @@ public static class Timelines
         List<RemotePost> remote = [];
         if (remoteAllowed && includeRemote)
         {
-            // As on Mastodon, limited (silenced) servers stay out of public timelines, followed or not.
+            // As on Mastodon, limited (silenced) accounts and servers stay out of public timelines, followed or not.
             var query = ApiRemotePostsController.VisibleTo(db, viewerId, followedOnly: false)
                 .Where(x => x.Visibility == RemotePostVisibility.Public)
+                .Where(x => !db.BlockedUsers.Any(b => b.RemoteActorId == x.RemoteActor!.Uri && b.ShadowSilence))
                 .Where(x => !db.BlockedDomains.Any(b => b.Severity == DomainBlockSeverity.Silence && (x.RemoteActor!.Domain.ToLower() == b.Domain.ToLower() || x.RemoteActor.Domain.ToLower().EndsWith("." + b.Domain.ToLower()))));
             var cleanTag = string.IsNullOrWhiteSpace(tag) ? string.Empty : PostTags.Clean(tag);
             if (cleanTag.Length > 0)
@@ -146,7 +147,7 @@ public static class Timelines
             .Include(b => b.RemotePost!).ThenInclude(p => p.RemoteActor)
             .Include(b => b.RemotePost!).ThenInclude(p => p.Media)
             .Where(b => following.Contains(b.BoosterId) && readable.Contains(b.RemotePostId))
-            .Where(b => !db.BlockedUsers.Any(x => x.RemoteActorId == b.Booster!.Uri))
+            .Where(b => !db.BlockedUsers.Any(x => x.RemoteActorId == b.Booster!.Uri && !x.ShadowSilence))
             .Where(b => !db.BlockedDomains.Any(x => x.Severity == DomainBlockSeverity.Suspend && (b.Booster!.Domain.ToLower() == x.Domain.ToLower() || b.Booster.Domain.ToLower().EndsWith("." + x.Domain.ToLower()))));
         if (before is { } cursor)
         {

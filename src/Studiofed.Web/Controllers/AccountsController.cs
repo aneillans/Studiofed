@@ -6,7 +6,7 @@ using Studiofed.Web.Services;
 namespace Studiofed.Web.Controllers;
 
 /// <summary>
-/// Deleting your own account; moderators and admins suspending and unsuspending accounts; admins deleting accounts,
+/// Deleting your own account; moderators and admins listing, suspending and unsuspending accounts; admins deleting accounts,
 /// changing their role and resetting their two-factor sign-in.
 /// </summary>
 [ApiController]
@@ -25,6 +25,56 @@ public sealed class AccountsController(Accounts accounts, IAuthService authServi
 
         var error = await accounts.DeleteOwnAsync(Request, user.Id, body.Username, body.Password, cancellationToken);
         return error is null ? NoContent() : this.Refused(error);
+    }
+
+    /// <summary>
+    /// Accounts A to Z, a page at a time: pass <c>next</c> as <c>cursor</c> for the page after. Deleted ones are left out
+    /// unless <c>state</c> asks for them. <c>search</c> looks in usernames and display names, and for admins in email
+    /// addresses, which moderators aren't shown.
+    /// </summary>
+    [HttpGet("/api/ops/users")]
+    public async Task<IActionResult> List([FromQuery] string? search = null, [FromQuery] string? state = null, [FromQuery] string? role = null, [FromQuery] string? cursor = null, [FromQuery] int limit = 100, CancellationToken cancellationToken = default)
+    {
+        if (!await opsAuth.IsStaffAsync(Request, cancellationToken))
+        {
+            return Unauthorized();
+        }
+
+        if (state?.ToLowerInvariant() is not (null or "" or "active" or "suspended" or "deleted"))
+        {
+            return BadRequest(new { error = "state must be active, suspended or deleted." });
+        }
+
+        UserRole? withRole = null;
+        if (!string.IsNullOrEmpty(role))
+        {
+            if (!Enum.TryParse<UserRole>(role, ignoreCase: true, out var parsed) || !Enum.IsDefined(parsed))
+            {
+                return BadRequest(new { error = "role must be User, Moderator or Admin." });
+            }
+
+            withRole = parsed;
+        }
+
+        var byEmail = await opsAuth.IsAuthorizedAsync(Request, cancellationToken);
+        var (users, next) = await accounts.ListAsync(search, byEmail, state?.ToLowerInvariant(), withRole, cursor, Math.Clamp(limit, 1, 500), cancellationToken);
+        return Ok(new
+        {
+            items = users.Select(x => new
+            {
+                x.Id,
+                x.Username,
+                x.DisplayName,
+                x.AutoApproveFollows,
+                IsAdmin = x.Role == UserRole.Admin,
+                x.Role,
+                x.CreatedUtc,
+                x.SuspendedUtc,
+                x.DeletedUtc,
+                State = x.DeletedUtc is not null ? "deleted" : x.SuspendedUtc is not null ? "suspended" : "active"
+            }),
+            next
+        });
     }
 
     [HttpPost("/api/ops/users/{id:guid}/suspend")]

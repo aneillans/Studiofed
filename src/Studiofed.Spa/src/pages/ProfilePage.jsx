@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth, getAuthBase } from '../contexts/AuthContext';
 import { AccountLoading } from '../components/SessionNotice';
@@ -100,6 +100,15 @@ export function ProfilePage() {
     return () => { mounted = false; };
   }, [userId, authBase, token, recovered]);
 
+  const fetchFollowers = useCallback(async () => {
+    const response = await fetch(`${authBase}/profile/followers`, { headers: { Authorization: `Bearer ${token}` } });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      throw new Error(payload.error || 'Failed to load followers.');
+    }
+    return response.json();
+  }, [authBase, token]);
+
   // Loaded up front so the tab can say how many requests are waiting.
   useEffect(() => {
     if (!user) return;
@@ -107,16 +116,7 @@ export function ProfilePage() {
     setFollowersLoading(true);
     setFollowersError('');
 
-    fetch(`${authBase}/profile/followers`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then(async response => {
-        if (!response.ok) {
-          const payload = await response.json().catch(() => ({}));
-          throw new Error(payload.error || 'Failed to load followers.');
-        }
-        return response.json();
-      })
+    fetchFollowers()
       .then(rows => {
         if (mounted) setFollowers(rows);
       })
@@ -130,7 +130,7 @@ export function ProfilePage() {
     return () => {
       mounted = false;
     };
-  }, [authBase, token, user]);
+  }, [fetchFollowers, user]);
 
   function handleLogout() {
     logout();
@@ -149,11 +149,22 @@ export function ProfilePage() {
       // Shows each field as the server kept it (trimmed, say), except any changed again while saving.
       setSettings(current => Object.fromEntries(Object.entries(current).map(([field, value]) => [field, value === settings[field] ? saved[field] : value])));
       setProfileVersion(v => v + 1);
-      const approvedWaiting = wasManual && !settings.manuallyApprovesFollowers && pendingCount > 0;
-      if (approvedWaiting) {
-        setFollowers(rows => rows.map(row => (row.pending ? { ...row, pending: false, approved: true } : row)));
+      const requests = n => `${n} waiting ${n === 1 ? 'request' : 'requests'}`;
+      let message = 'Profile saved.';
+      if (wasManual && !settings.manuallyApprovesFollowers && pendingCount > 0) {
+        // The server doesn't accept them all: those from accounts it limits go on waiting.
+        const rows = await fetchFollowers().catch(() => null);
+        if (rows) {
+          setFollowers(rows);
+          const left = rows.filter(row => row.pending).length;
+          const accepted = Math.max(0, pendingCount - left);
+          if (accepted > 0) message += ` ${requests(accepted)} ${accepted === 1 ? 'was' : 'were'} accepted.`;
+          if (left > 0) message += ` ${requests(left)} from accounts this server restricts still ${left === 1 ? 'needs' : 'need'} your answer.`;
+        } else {
+          message += ' Reload the page to see which waiting requests were accepted.';
+        }
       }
-      setProfileMessage(approvedWaiting ? `Profile saved. ${pendingCount} waiting ${pendingCount === 1 ? 'request was' : 'requests were'} accepted.` : 'Profile saved.');
+      setProfileMessage(message);
     } catch (error) {
       setProfileError(error.message || 'Could not save your profile.');
     } finally {
@@ -411,7 +422,7 @@ export function ProfilePage() {
                         People who follow you send a request that you accept or decline on the Followers tab, and your profile shows a lock.
                         {' '}Who can see each post is still set per post.
                         {!settings.manuallyApprovesFollowers && publicProfile?.manuallyApprovesFollowers && pendingCount > 0
-                          && ` Turning this off accepts the ${pendingCount} ${pendingCount === 1 ? 'request' : 'requests'} waiting now.`}
+                          && ` Turning this off accepts the ${pendingCount} ${pendingCount === 1 ? 'request' : 'requests'} waiting now, except from accounts this server restricts.`}
                       </span>
                     </span>
                   </label>

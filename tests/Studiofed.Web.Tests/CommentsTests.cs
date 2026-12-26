@@ -375,6 +375,65 @@ public sealed class CommentsTests
         Assert.Empty(db.Comments);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALimitedAccountsComments_ShowOnlyToFollowers_AndThePeopleToldOfThem(bool wholeServer)
+    {
+        var (db, comments) = New();
+        var (alice, bob, follower) = (AddUser(db, "alice"), AddUser(db, "bob"), AddUser(db, "follower"));
+        var post = AddPost(db, alice);
+        var carol = AddCarol(db);
+        db.RemoteFollows.Add(new RemoteFollow { LocalUserId = follower.Id, RemoteActorId = carol.Id, FollowActivityId = "f", State = RemoteFollowState.Accepted });
+        db.RemoteFollows.Add(new RemoteFollow { LocalUserId = bob.Id, RemoteActorId = carol.Id, FollowActivityId = "g", State = RemoteFollowState.Pending });
+        await db.SaveChangesAsync();
+        await comments.HandleAsync(Request(), Reply(Carol, PostUri(post), "https://remote.example/notes/1"));
+        await comments.HandleAsync(Request(), Reply(Dave, PostUri(post), "https://other.example/notes/1"));
+        async Task<int> Seen(Guid? viewer) => (await comments.ListAsync(Request(), post.Id, viewer)).Count;
+        Assert.Equal((2, 2), (await Seen(null), await comments.CountAsync(post.Id)));
+
+        if (wholeServer)
+        {
+            db.BlockedDomains.Add(new BlockedDomain { Domain = "remote.example", Severity = DomainBlockSeverity.Silence });
+        }
+        else
+        {
+            db.BlockedUsers.Add(new BlockedUser { RemoteActorId = Carol, ShadowSilence = true });
+        }
+
+        await db.SaveChangesAsync();
+
+        Assert.Equal((1, 1, 2, 2), (await Seen(null), await Seen(bob.Id), await Seen(follower.Id), await Seen(alice.Id)));
+        Assert.Equal(1, await comments.CountAsync(post.Id));
+
+        (await db.Comments.SingleAsync(x => x.RemoteActorId == Carol)).AddressedUserIds = [bob.Id];
+        await db.SaveChangesAsync();
+        Assert.Equal(2, await Seen(bob.Id));
+
+        // A block hides them from everyone.
+        db.BlockedUsers.RemoveRange(db.BlockedUsers);
+        db.BlockedUsers.Add(new BlockedUser { RemoteActorId = Carol });
+        await db.SaveChangesAsync();
+        Assert.Equal((1, 1), (await Seen(alice.Id), await Seen(follower.Id)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HiddenComments_DontUseUpTheLimit(bool limited)
+    {
+        var (db, comments) = New();
+        var post = AddPost(db, AddUser(db, "alice"));
+        var old = DateTimeOffset.UtcNow.AddYears(-1);
+        db.AddRange(Enumerable.Range(0, Comments.MaxListed).Select(i => new Comment { PostId = post.Id, RemoteActorId = Carol, Uri = $"{Carol}/{i}", Content = "spam", CreatedUtc = old }));
+        db.Add(new Comment { PostId = post.Id, RemoteActorId = Dave, Uri = $"{Dave}/1", Content = "Lovely" });
+        db.BlockedUsers.Add(new BlockedUser { RemoteActorId = Carol, ShadowSilence = limited });
+        await db.SaveChangesAsync();
+
+        Assert.Equal("Lovely", Assert.Single(await comments.ListAsync(Request(), post.Id)).Content);
+        Assert.Equal(1, await comments.CountAsync(post.Id));
+    }
+
     [Fact]
     public async Task InboundUpdate_EditsTheAuthorsComment_Only()
     {

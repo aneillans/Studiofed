@@ -57,7 +57,7 @@ public static class RemoteActorIds
         if (!addressSays && (row.PublicKeyPem is null || row.PublicKeyPem.Trim() != actor.PublicKeyPem?.Trim()))
         {
             // The same as for a new follow: see FederationInboxService.
-            var limited = (await DomainBlocks.RuleForAsync(db, newUri, cancellationToken))?.Severity == DomainBlockSeverity.Silence;
+            var limited = await InboundChecks.IsLimitedAsync(db, newUri, cancellationToken) || await InboundChecks.IsLimitedAsync(db, oldUri, cancellationToken);
             var approvals = await db.FollowRequests.IgnoreQueryFilters().Include(x => x.LocalUser)
                 .Where(x => x.FollowerUserId == null && x.RemoteActorId == oldUri && x.Approved && (limited || !x.LocalUser!.AutoApproveFollows))
                 .ToListAsync(cancellationToken);
@@ -479,8 +479,14 @@ public static class RemoteActorIds
         var blocks = await db.BlockedUsers.Where(x => x.RemoteActorId == old || x.RemoteActorId == uri).ToListAsync(cancellationToken);
         if (blocks.FirstOrDefault(x => x.RemoteActorId == old) is { } block)
         {
-            if (blocks.Count > 1)
+            if (blocks.FirstOrDefault(x => x.RemoteActorId == uri) is { } other)
             {
+                // One account now: whichever says more applies.
+                if (other.ShadowSilence && !block.ShadowSilence)
+                {
+                    (other.ShadowSilence, other.Reason) = (false, block.Reason);
+                }
+
                 db.BlockedUsers.Remove(block);
             }
             else

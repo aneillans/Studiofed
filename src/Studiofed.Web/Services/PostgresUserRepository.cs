@@ -56,15 +56,4 @@ public sealed class PostgresUserRepository(AppDbContext dbContext) : IUserReposi
         await CustomEmojis.AttachAsync(dbContext, [user], cancellationToken);
         return user;
     }
-
-    public async Task<IReadOnlyList<LocalUser>> ListAsync(int limit, CancellationToken cancellationToken = default)
-    {
-        return await dbContext.LocalUsers
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .OrderBy(x => x.Username)
-            .Take(limit)
-            .ToListAsync(cancellationToken);
-    }
 }
-

@@ -125,6 +125,23 @@ public sealed class MastodonApiTests
     }
 
     [Fact]
+    public async Task Context_LeavesOutBlockedAccounts_AndLimitedOnesForStrangers()
+    {
+        var db = TestInbox.NewDb();
+        var (alice, bob) = (AddUser(db, "alice"), AddUser(db, "bob"));
+        var post = AddPost(db, alice);
+        Comment From(string actor) => new() { PostId = post.Id, RemoteActorId = actor, Uri = $"{actor}/notes/1", Content = actor };
+        db.AddRange(From("https://a.example/users/limited"), From("https://a.example/users/blocked"), From("https://a.example/users/fine"));
+        db.BlockedUsers.AddRange(
+            new BlockedUser { RemoteActorId = "https://a.example/users/limited", ShadowSilence = true },
+            new BlockedUser { RemoteActorId = "https://a.example/users/blocked" });
+        await db.SaveChangesAsync();
+
+        Assert.Equal(1, Json(await Statuses(db, bob).Context(post.Id, default)).GetProperty("descendants").GetArrayLength());
+        Assert.Equal(2, Json(await Statuses(db, alice).Context(post.Id, default)).GetProperty("descendants").GetArrayLength());
+    }
+
+    [Fact]
     public async Task Reply_TakesItsVisibility_AndIsReadOnlyByItsAudience()
     {
         var db = TestInbox.NewDb();

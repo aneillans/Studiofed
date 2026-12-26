@@ -168,6 +168,16 @@ internal static class TestBoosts
     }
 }
 
+internal static class TestAccountBlocks
+{
+    /// <summary>The real blocks of single accounts over <paramref name="db"/>, for a server at https://studiofed.example unless <paramref name="baseUrl"/> says otherwise.</summary>
+    public static PostgresBlockedUserRepository For(AppDbContext db, string? baseUrl = "https://studiofed.example")
+    {
+        var options = Microsoft.Extensions.Options.Options.Create(new FederationOptions { PublicBaseUrl = baseUrl });
+        return new PostgresBlockedUserRepository(db, new ActivityPubService(options), new PublicUrls(options), Microsoft.Extensions.Logging.Abstractions.NullLogger<PostgresBlockedUserRepository>.Instance);
+    }
+}
+
 internal static class TestDomainBlocks
 {
     /// <summary>The real service over <paramref name="db"/>, for a server at https://studiofed.example.</summary>

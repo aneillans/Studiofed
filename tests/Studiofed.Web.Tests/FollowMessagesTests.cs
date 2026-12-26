@@ -523,7 +523,7 @@ public sealed class FollowMessagesTests
             new PostgresUserRepository(db),
             new PostgresFollowRequestRepository(db),
             new PostgresBlockedDomainRepository(db),
-            new PostgresBlockedUserRepository(db),
+            TestAccountBlocks.For(db),
             new PostgresActivityRepository(db),
             ActivityPub,
             new HttpContextAccessor { HttpContext = Request().HttpContext },

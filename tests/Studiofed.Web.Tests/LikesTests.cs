@@ -248,6 +248,19 @@ public sealed class LikesTests
     }
 
     [Fact]
+    public async Task InboundLike_FromALimitedAccount_StillCounts()
+    {
+        var (db, likes) = New();
+        var post = AddPost(db, AddUser(db, "alice"));
+        db.BlockedUsers.Add(new BlockedUser { RemoteActorId = Carol, ShadowSilence = true });
+        await db.SaveChangesAsync();
+
+        await likes.HandleAsync(Request(), LikeOf(Carol, PostUri(post)));
+
+        Assert.Equal(Carol, Assert.Single(db.LikeActivities).RemoteActorId);
+    }
+
+    [Fact]
     public async Task InboundUndo_ByLikeId_RemovesTheLike()
     {
         var (db, likes) = New();

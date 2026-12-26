@@ -292,9 +292,6 @@ public sealed class FederationControllerTests
 
         public Task<LocalUser> UpdateAsync(LocalUser user, CancellationToken cancellationToken = default)
             => Task.FromResult(user);
-
-        public Task<IReadOnlyList<LocalUser>> ListAsync(int limit, CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<LocalUser>>(new List<LocalUser>());
     }
 
     private sealed class FakeActivityRepository : IActivityRepository
@@ -414,6 +411,5 @@ public sealed class FederationControllerTests
             => Task.FromResult(true);
     }
 }
-
 
 

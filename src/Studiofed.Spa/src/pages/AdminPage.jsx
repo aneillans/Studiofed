@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getAuthBase, resolveMediaUrl, useAuth } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
 import { fetchPolicyPage, POLICY_PAGES } from '../api/policies';
 import { removeLogo, saveBranding, uploadLogo } from '../api/branding';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { DomainBlockImport } from '../components/DomainBlockImport';
 import { AccountLoading } from '../components/SessionNotice';
 import '../styles/admin-page.css';
 
@@ -18,7 +20,7 @@ const SEVERITIES = [
   { value: 'noop', label: 'None', hint: 'Neither; use with reject media or reject reports.' },
 ];
 const SEVERITY_LABELS = Object.fromEntries(SEVERITIES.map(s => [s.value, s.label]));
-const EMPTY_BLOCK = { domain: '', severity: 'suspend', reason: '', publicComment: '', rejectMedia: false, rejectReports: false, obfuscate: false };
+const EMPTY_BLOCK = { domain: '', severity: 'silence', reason: '', publicComment: '', rejectMedia: false, rejectReports: false, obfuscate: false };
 // The home page's intro (Branding.LandingModes on the API).
 const LANDINGS = [
   { value: 'default', label: 'The standard intro' },
@@ -206,39 +208,106 @@ function Overview() {
 }
 
 const USER_STATES = { active: 'Active', suspended: 'Suspended', deleted: 'Deleted' };
+const EMPTY_FILTER = { search: '', state: '', role: '' };
+
+// The accounts matching a filter, a page at a time. An answer to an earlier filter that arrives late is dropped.
+function useUserList(filter) {
+  const ops = useOps();
+  const [rows, setRows] = useState(null);
+  const [next, setNext] = useState(null);
+  const [error, setError] = useState('');
+  const [loadingMore, setLoadingMore] = useState(false);
+  const latest = useRef(0);
+
+  const load = useCallback(async cursor => {
+    const request = ++latest.current;
+    const query = new URLSearchParams(Object.entries({ ...filter, cursor: cursor ?? '', limit: '100' }).filter(([, value]) => value));
+    setLoadingMore(Boolean(cursor));
+    // The old filter's next page isn't this one's.
+    if (!cursor) setNext(null);
+    try {
+      const page = await ops(`/users?${query}`);
+      if (request !== latest.current) return;
+      setRows(current => (cursor ? [...(current ?? []), ...page.items] : page.items));
+      setNext(page.next);
+      setError('');
+    } catch (err) {
+      if (request !== latest.current) return;
+      if (!cursor) setRows(null);
+      setError(err.message);
+    } finally {
+      if (request === latest.current) setLoadingMore(false);
+    }
+  }, [ops, filter]);
+
+  useEffect(() => { load(); }, [load]);
+
+  // What an action changed, so the list keeps its place.
+  const change = (id, changes) => setRows(current => current?.map(u => (u.id === id ? { ...u, ...changes } : u)) ?? null);
+
+  return { rows, error, hasMore: next !== null, loadingMore, loadMore: () => load(next), reload: () => load(), change };
+}
+
+// A role is only saved with the button, so an arrow key or a slip on the menu changes nothing.
+function RolePicker({ user, onSave }) {
+  const [role, setRole] = useState(user.role);
+  return (
+    <div className="admin-actions">
+      <select className="input admin-role" aria-label={`Role of @${user.username}`} value={role} onChange={e => setRole(e.target.value)}>
+        {ROLES.map(r => <option key={r} value={r}>{r}</option>)}
+      </select>
+      {role !== user.role && (
+        <button className="btn btn--sm btn--primary" type="button" aria-label={`Save the role of @${user.username}`} onClick={() => onSave(role)}>Save</button>
+      )}
+    </div>
+  );
+}
 
 function Users() {
   const ops = useOps();
   const { user: me } = useAuth();
   const isAdmin = me?.isAdmin;
-  const { rows, error, setError, reload } = useOpsList('/users?limit=500');
+  const [filter, setFilter] = useState(EMPTY_FILTER);
+  const [search, setSearch] = useState('');
+  const users = useUserList(filter);
   const [notice, setNotice] = useState('');
+  const [createError, setCreateError] = useState('');
   const [deletingId, setDeletingId] = useState(null);
+  const [confirming, setConfirming] = useState(null);
   const [action, setAction] = useState({ notice: '', error: '' });
 
-  // Suspend, unsuspend or delete; deleting asks for a second click.
+  // Searches once typing pauses.
+  useEffect(() => {
+    const timer = setTimeout(() => setFilter(f => (f.search === search.trim() ? f : { ...f, search: search.trim() })), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  // Suspend, unsuspend or delete; suspending asks first, and deleting asks for a second click.
   async function act(u, verb) {
+    setConfirming(null);
     setAction({ notice: '', error: '' });
     try {
       if (verb === 'delete') {
         await ops(`/users/${u.id}`, { method: 'DELETE' });
+        users.change(u.id, { state: 'deleted' });
         setAction({ notice: `Deleted @${u.username}. Their posts and images are being removed.`, error: '' });
       } else {
         await ops(`/users/${u.id}/${verb}`, { method: 'POST' });
+        users.change(u.id, verb === 'suspend' ? { state: 'suspended', suspendedUtc: new Date().toISOString() } : { state: 'active', suspendedUtc: null });
         setAction({ notice: verb === 'suspend' ? `Suspended @${u.username}.` : `Lifted the suspension of @${u.username}.`, error: '' });
       }
       setDeletingId(null);
-      reload();
     } catch (err) {
       setAction({ notice: '', error: err.message });
     }
   }
   async function changeRole(u, role) {
+    setConfirming(null);
     setAction({ notice: '', error: '' });
     try {
       await ops(`/users/${u.id}/role`, { method: 'POST', body: { role } });
+      users.change(u.id, { role, isAdmin: role === 'Admin' });
       setAction({ notice: `@${u.username} is now ${role === 'Admin' ? 'an' : 'a'} ${role.toLowerCase()}.`, error: '' });
-      reload();
     } catch (err) {
       setAction({ notice: '', error: err.message });
     }
@@ -255,17 +324,17 @@ function Users() {
       await ops('/users', { method: 'POST', body: { ...form, summary: '' } });
       setNotice(`Created @${form.username}.`);
       setForm({ username: '', displayName: '', email: '', password: '', role: 'User', autoApproveFollows: true });
-      reload();
+      setCreateError('');
+      users.reload();
     } catch (err) {
-      setError(err.message);
+      setCreateError(err.message);
     }
   }
 
   return (
     <>
-      {!isAdmin && error && <div className="auth-error">{error}</div>}
       {isAdmin && (
-      <Section title="Create user" error={error}>
+      <Section title="Create user" error={createError}>
         {notice && <div className="auth-message">{notice}</div>}
         <form className="admin-form" onSubmit={create}>
           <div className="field">
@@ -296,25 +365,41 @@ function Users() {
       </Section>
       )}
 
-      <Section title="Users" error={action.error}>
+      <Section title="Users" error={action.error || users.error}>
         {action.notice && <div className="auth-message">{action.notice}</div>}
         <p className="muted">
           Suspended accounts can’t sign in and nothing they posted shows. They’re deleted after 30 days
           (<code>Accounts:SuspendedDeletionDays</code>) unless the suspension is lifted first.
         </p>
+        <div className="admin-filters admin-user-filters" role="search">
+          <label className="sr-only" htmlFor="user-search">Find an account</label>
+          <input id="user-search" className="input" type="search" placeholder={isAdmin ? 'Find by name or email' : 'Find by name'} value={search} onChange={e => setSearch(e.target.value)} />
+          <label className="admin-filter" htmlFor="user-state">
+            <span className="muted">State</span>
+            <select id="user-state" className="input input--sm" value={filter.state} onChange={e => setFilter(f => ({ ...f, state: e.target.value }))}>
+              <option value="">Active and suspended</option>
+              {Object.entries(USER_STATES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
+          <label className="admin-filter" htmlFor="user-role">
+            <span className="muted">Role</span>
+            <select id="user-role" className="input input--sm" value={filter.role} onChange={e => setFilter(f => ({ ...f, role: e.target.value }))}>
+              <option value="">Any</option>
+              {ROLES.map(r => <option key={r} value={r}>{r}</option>)}
+            </select>
+          </label>
+        </div>
         <Table
           columns={['Username', 'Display name', 'Role', 'State', 'Created', '']}
-          rows={rows}
-          empty="No users."
+          rows={users.error && !users.rows ? [] : users.rows}
+          empty={users.error ? 'Couldn’t load the accounts.' : filter.search || filter.state || filter.role ? 'No accounts match.' : 'No users.'}
           renderRow={u => (
             <tr key={u.id} className={u.state === 'deleted' ? 'admin-row--muted' : undefined}>
               <td>@{u.username}</td>
               <td>{u.displayName}</td>
               <td>
                 {isAdmin && u.id !== me?.id && u.state !== 'deleted' ? (
-                  <select className="input admin-role" aria-label={`Role of @${u.username}`} value={u.role} onChange={e => changeRole(u, e.target.value)}>
-                    {ROLES.map(r => <option key={r} value={r}>{r}</option>)}
-                  </select>
+                  <RolePicker key={u.role} user={u} onSave={role => (role === 'Admin' ? setConfirming({ user: u, role }) : changeRole(u, role))} />
                 ) : u.role}
               </td>
               <td title={u.suspendedUtc ? `Suspended ${formatDate(u.suspendedUtc)}` : undefined}>{USER_STATES[u.state] || u.state}</td>
@@ -322,7 +407,7 @@ function Users() {
               <td>
                 <div className="admin-actions">
                   {u.id !== me?.id && u.state === 'active' && (isAdmin || u.role === 'User') && (
-                    <button className="btn btn--sm" type="button" onClick={() => act(u, 'suspend')}>Suspend</button>
+                    <button className="btn btn--sm" type="button" onClick={() => setConfirming({ user: u })}>Suspend</button>
                   )}
                   {u.state === 'suspended' && (isAdmin || u.role === 'User') && (
                     <button className="btn btn--sm" type="button" onClick={() => act(u, 'unsuspend')}>Unsuspend</button>
@@ -340,7 +425,30 @@ function Users() {
             </tr>
           )}
         />
+        {users.hasMore && (
+          <button className="btn admin-more" type="button" disabled={users.loadingMore} onClick={users.loadMore}>{users.loadingMore ? 'Loading…' : 'Load more'}</button>
+        )}
       </Section>
+
+      {confirming && (confirming.role ? (
+        <ConfirmDialog
+          title={`Make @${confirming.user.username} an admin?`}
+          confirmLabel="Make admin"
+          onConfirm={() => changeRole(confirming.user, confirming.role)}
+          onCancel={() => setConfirming(null)}
+        >
+          <p>Admins can change every setting here, block servers, delete accounts and make or remove other admins.</p>
+        </ConfirmDialog>
+      ) : (
+        <ConfirmDialog
+          title={`Suspend @${confirming.user.username}?`}
+          confirmLabel="Suspend account"
+          onConfirm={() => act(confirming.user, 'suspend')}
+          onCancel={() => setConfirming(null)}
+        >
+          <p>They’re signed out everywhere and can’t sign in, and nothing they posted shows. The account is deleted after 30 days, unless the server is set otherwise or the suspension is lifted first.</p>
+        </ConfirmDialog>
+      ))}
     </>
   );
 }
@@ -552,13 +660,19 @@ function DomainBlocksAdmin() {
   const list = useOpsList(`/moderation/blocked-domains${query ? `?q=${encodeURIComponent(query)}` : ''}`);
   const [form, setForm] = useState(EMPTY_BLOCK);
   const [notice, setNotice] = useState('');
-  const [importing, setImporting] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const severity = SEVERITIES.find(x => x.value === form.severity);
 
   const set = key => e => setForm(f => ({ ...f, [key]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
 
-  async function add(e) {
+  function submit(e) {
     e.preventDefault();
+    if (form.severity === 'suspend') setConfirming(true);
+    else add();
+  }
+
+  async function add() {
+    setConfirming(false);
     setNotice('');
     try {
       const block = await ops('/moderation/blocked-domains', { method: 'POST', body: form });
@@ -569,27 +683,6 @@ function DomainBlocksAdmin() {
       list.reload();
     } catch (err) {
       list.setError(err.message);
-    }
-  }
-
-  async function importList(e) {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setImporting(true);
-    setNotice('');
-    try {
-      const result = await ops('/moderation/blocked-domains/import', { method: 'POST', body: { csv: await file.text(), fileName: file.name } });
-      const parts = [`Imported ${result.imported} block${result.imported === 1 ? '' : 's'} from ${file.name}.`];
-      if (result.existing.length) parts.push(`${result.existing.length} already blocked.`);
-      if (result.invalid.length) parts.push(`Couldn’t read: ${result.invalid.slice(0, 10).join(', ')}${result.invalid.length > 10 ? ` and ${result.invalid.length - 10} more` : ''}.`);
-      setNotice(parts.join(' '));
-      list.setError('');
-      list.reload();
-    } catch (err) {
-      list.setError(err.message);
-    } finally {
-      setImporting(false);
     }
   }
 
@@ -611,7 +704,7 @@ function DomainBlocksAdmin() {
       <p className="muted">
         A block covers the domain and its subdomains; the most specific block for a server applies.
       </p>
-      <form className="admin-form" onSubmit={add}>
+      <form className="admin-form" onSubmit={submit}>
         <div className="field">
           <label htmlFor="block-domain">Domain</label>
           <input id="block-domain" className="input" required placeholder="example.social" value={form.domain} onChange={set('domain')} />
@@ -637,17 +730,16 @@ function DomainBlocksAdmin() {
         <button className="btn btn--primary" type="submit">Block domain</button>
       </form>
 
-      <div className="admin-block-import">
-        <div className="field">
-          <label htmlFor="block-import">Import a block list</label>
-          <input id="block-import" className="input" type="file" accept=".csv,.txt,text/csv,text/plain" disabled={importing} onChange={importList} />
-          <span className="field-hint">
-            A CSV exported from Mastodon (#domain, #severity, #reject_media, #reject_reports, #public_comment, #obfuscate) or one domain per line.
-            Rows without a severity suspend; domains already covered by a block are skipped.
-          </span>
-        </div>
-        {importing && <p className="muted">Importing…</p>}
-      </div>
+      {confirming && (
+        <ConfirmDialog title={`Suspend ${form.domain.trim()}?`} confirmLabel="Suspend server" onConfirm={add} onCancel={() => setConfirming(false)}>
+          <p>
+            This covers its subdomains too. Everything from it is refused, follows both ways end, and its posts, comments and likes kept here are deleted.
+            Lifting the block later doesn’t bring any of that back.
+          </p>
+        </ConfirmDialog>
+      )}
+
+      <DomainBlockImport ops={ops} onError={list.setError} onImported={message => { setNotice(message); list.reload(); }} />
 
       <form className="admin-toolbar admin-block-search" onSubmit={e => { e.preventDefault(); setQuery(search.trim()); }}>
         <span className="muted">{list.rows ? `${list.rows.total} blocked${query ? ` matching “${query}”` : ''}` : ''}</span>
@@ -685,15 +777,16 @@ function Moderation() {
   const users = useOpsList('/moderation/blocked-users');
   const reports = useOpsList('/moderation/reports?status=open');
   const [userForm, setUserForm] = useState({ remoteActorId: '', reason: '', shadowSilence: false });
+  const [confirming, setConfirming] = useState(false);
 
-  async function submit(e, path, body, reset, list) {
-    e.preventDefault();
+  async function addUser() {
+    setConfirming(false);
     try {
-      await ops(path, { method: 'POST', body });
-      reset();
-      list.reload();
+      await ops('/moderation/blocked-users', { method: 'POST', body: userForm });
+      setUserForm({ remoteActorId: '', reason: '', shadowSilence: false });
+      users.reload();
     } catch (err) {
-      list.setError(err.message);
+      users.setError(err.message);
     }
   }
 
@@ -740,10 +833,18 @@ function Moderation() {
       {me?.isAdmin && <DomainBlockVisibility />}
       {me?.isAdmin && <DomainBlocksAdmin />}
 
-      <Section title="Blocked remote users" error={users.error}>
+      <Section title="Blocked and limited remote users" error={users.error}>
+        <p className="muted">
+          Blocking refuses everything from the account, ends its follows of people here and hides what is kept from it. Limiting keeps its posts out of public timelines, shows its
+          comments only to its followers and the people they’re for, and makes its follows need approval; followers still see its posts. Lifting a block, or changing it to a limit, doesn’t bring back what was refused or its follows.
+        </p>
         <form
           className="admin-form"
-          onSubmit={e => submit(e, '/moderation/blocked-users', userForm, () => setUserForm({ remoteActorId: '', reason: '', shadowSilence: false }), users)}
+          onSubmit={e => {
+            e.preventDefault();
+            if (userForm.shadowSilence) addUser();
+            else setConfirming(true);
+          }}
         >
           <div className="field">
             <label htmlFor="block-actor">Actor ID</label>
@@ -753,23 +854,35 @@ function Moderation() {
             <label htmlFor="block-actor-reason">Reason</label>
             <input id="block-actor-reason" className="input" value={userForm.reason} onChange={e => setUserForm(f => ({ ...f, reason: e.target.value }))} />
           </div>
-          <label className="admin-check">
-            <input type="checkbox" checked={userForm.shadowSilence} onChange={e => setUserForm(f => ({ ...f, shadowSilence: e.target.checked }))} /> Silence quietly
-          </label>
-          <button className="btn btn--primary" type="submit">Block user</button>
+          <div className="field">
+            <label htmlFor="block-actor-kind">Action</label>
+            <select id="block-actor-kind" className="input" value={userForm.shadowSilence ? 'limit' : 'block'} onChange={e => setUserForm(f => ({ ...f, shadowSilence: e.target.value === 'limit' }))}>
+              <option value="block">Block</option>
+              <option value="limit">Limit</option>
+            </select>
+          </div>
+          <button className="btn btn--primary" type="submit">{userForm.shadowSilence ? 'Limit user' : 'Block user'}</button>
         </form>
+        {confirming && (
+          <ConfirmDialog title="Block this account?" confirmLabel="Block user" onConfirm={addUser} onCancel={() => setConfirming(false)}>
+            <p className="admin-wrap">{userForm.remoteActorId.trim()}</p>
+            <p>
+              Everything from it is refused, and its follows of people here end. Unblocking it later doesn’t bring those back: it would have to follow again.
+            </p>
+          </ConfirmDialog>
+        )}
         <Table
-          columns={['Actor', 'Silenced quietly', 'Reason', 'Added', '']}
+          columns={['Actor', 'Action', 'Reason', 'Added', '']}
           rows={users.rows}
-          empty="No blocked users."
+          empty="No blocked or limited users."
           renderRow={u => (
             <tr key={u.id}>
               <td className="admin-wrap">{u.remoteActorId}</td>
-              <td>{u.shadowSilence ? 'Yes' : 'No'}</td>
+              <td>{u.shadowSilence ? 'Limited' : 'Blocked'}</td>
               <td>{u.reason}</td>
               <td>{formatDate(u.createdUtc)}</td>
               <td className="admin-actions">
-                <button className="btn btn--sm" type="button" onClick={() => unblock(`/moderation/blocked-users/${u.id}`, users)}>Unblock</button>
+                <button className="btn btn--sm" type="button" onClick={() => unblock(`/moderation/blocked-users/${u.id}`, users)}>{u.shadowSilence ? 'Lift' : 'Unblock'}</button>
               </td>
             </tr>
           )}

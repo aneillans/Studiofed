@@ -19,12 +19,51 @@ internal static class InboundChecks
     /// <summary>Whether the actor is blocked here, or their server (or a domain above it) is suspended.</summary>
     public static async Task<bool> IsBlockedAsync(AppDbContext db, string actor, CancellationToken cancellationToken)
     {
-        if (await db.BlockedUsers.AnyAsync(x => x.RemoteActorId == actor, cancellationToken))
+        if (await db.BlockedUsers.AnyAsync(x => x.RemoteActorId == actor && !x.ShadowSilence, cancellationToken))
         {
             return true;
         }
 
         return await DomainBlocks.IsSuspendedAsync(db, actor, cancellationToken);
+    }
+
+    /// <summary>
+    /// Whether the actor, or their server, is limited here: their follows need approval even where follows are approved
+    /// automatically, and <see cref="Timelines.PublicAsync"/> leaves their posts out.
+    /// </summary>
+    public static async Task<bool> IsLimitedAsync(AppDbContext db, string actor, CancellationToken cancellationToken)
+        => await db.BlockedUsers.AnyAsync(x => x.RemoteActorId == actor && x.ShadowSilence, cancellationToken)
+           || (await DomainBlocks.RuleForAsync(db, actor, cancellationToken))?.Severity == DomainBlockSeverity.Silence;
+
+    /// <summary>Which of these actors <see cref="IsBlockedAsync"/> and <see cref="IsLimitedAsync"/> hold for, asked together.</summary>
+    public static async Task<(HashSet<string> Blocked, HashSet<string> Limited)> RestrictedAsync(AppDbContext db, IReadOnlyCollection<string> actors, CancellationToken cancellationToken)
+    {
+        HashSet<string> blocked = [];
+        HashSet<string> limited = [];
+        if (actors.Count == 0)
+        {
+            return (blocked, limited);
+        }
+
+        foreach (var row in await db.BlockedUsers.AsNoTracking().Where(x => actors.Contains(x.RemoteActorId)).ToListAsync(cancellationToken))
+        {
+            (row.ShadowSilence ? limited : blocked).Add(row.RemoteActorId);
+        }
+
+        foreach (var server in actors.GroupBy(DomainOf).Where(x => x.Key is not null))
+        {
+            switch ((await DomainBlocks.RuleForAsync(db, server.Key, cancellationToken))?.Severity)
+            {
+                case DomainBlockSeverity.Suspend:
+                    blocked.UnionWith(server);
+                    break;
+                case DomainBlockSeverity.Silence:
+                    limited.UnionWith(server);
+                    break;
+            }
+        }
+
+        return (blocked, limited);
     }
 
     /// <summary>

@@ -30,6 +30,41 @@ public sealed class Accounts(
 {
     private const int PostsPerPage = 50;
 
+    /// <summary>
+    /// The admin list: accounts in username order after <paramref name="after"/>, and the username to continue from when
+    /// there are more. Deleted ones only when <paramref name="state"/> is "deleted".
+    /// </summary>
+    public async Task<(IReadOnlyList<LocalUser> Users, string? Next)> ListAsync(string? search, bool byEmail, string? state, UserRole? role, string? after, int limit, CancellationToken cancellationToken = default)
+    {
+        var query = db.LocalUsers.IgnoreQueryFilters().AsNoTracking();
+        query = state switch
+        {
+            "deleted" => query.Where(x => x.DeletedUtc != null),
+            "suspended" => query.Where(x => x.DeletedUtc == null && x.SuspendedUtc != null),
+            "active" => query.Where(x => x.DeletedUtc == null && x.SuspendedUtc == null),
+            _ => query.Where(x => x.DeletedUtc == null)
+        };
+        if (role is not null)
+        {
+            query = query.Where(x => x.Role == role);
+        }
+
+        var text = (search ?? string.Empty).Trim().TrimStart('@').ToLowerInvariant();
+        if (text.Length > 0)
+        {
+            query = query.Where(x => x.Username.ToLower().Contains(text) || x.DisplayName.ToLower().Contains(text) || (byEmail && x.Email != null && x.Email.ToLower().Contains(text)));
+        }
+
+        if (!string.IsNullOrEmpty(after))
+        {
+            query = query.Where(x => string.Compare(x.Username, after) > 0);
+        }
+
+        // One more than asked for shows whether there's another page.
+        var rows = await query.OrderBy(x => x.Username).Take(limit + 1).ToListAsync(cancellationToken);
+        return rows.Count > limit ? (rows[..limit], rows[limit - 1].Username) : (rows, null);
+    }
+
     /// <summary>The owner deletes their own account, confirming with their username and password as on Mastodon.</summary>
     public async Task<string?> DeleteOwnAsync(HttpRequest request, Guid userId, string? username, string? password, CancellationToken cancellationToken = default)
     {

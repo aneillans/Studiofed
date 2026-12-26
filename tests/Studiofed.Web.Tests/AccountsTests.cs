@@ -196,6 +196,31 @@ public sealed class AccountsTests
         Assert.Equal(["admin@example.com", "mod@example.com", "ops@example.com"], recipients.Order());
     }
 
+    [Fact]
+    public async Task TheAdminListsApi_GivesRolesAndTheNextPage_AndKeepsEmailSearchForAdmins()
+    {
+        var h = new Harness();
+        var admin = h.User("admin", isAdmin: true);
+        var mod = h.User("mod", role: UserRole.Moderator);
+        async Task<System.Text.Json.JsonElement> List(LocalUser acting, string? search = null, string? cursor = null, int limit = 1)
+            => System.Text.Json.JsonSerializer.SerializeToElement(Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(await AccountsApi(h, acting).List(search, cursor: cursor, limit: limit)).Value);
+
+        var first = await List(admin);
+        var last = await List(admin, cursor: first.GetProperty("next").GetString());
+
+        var row = Assert.Single(first.GetProperty("items").EnumerateArray());
+        Assert.Equal(("admin", "Admin", true), (row.GetProperty("Username").GetString(), row.GetProperty("Role").GetString(), row.GetProperty("IsAdmin").GetBoolean()));
+        row = Assert.Single(last.GetProperty("items").EnumerateArray());
+        Assert.Equal(("mod", "Moderator", false), (row.GetProperty("Username").GetString(), row.GetProperty("Role").GetString(), row.GetProperty("IsAdmin").GetBoolean()));
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, last.GetProperty("next").ValueKind);
+
+        Assert.Equal(1, (await List(admin, "mod@example")).GetProperty("items").GetArrayLength());
+        Assert.Equal(0, (await List(mod, "mod@example")).GetProperty("items").GetArrayLength());
+        Assert.Equal(400, Status(await AccountsApi(h, admin).List(state: "sleeping")));
+        Assert.Equal(400, Status(await AccountsApi(h, admin).List(role: "Owner")));
+        Assert.Equal(401, Status(await AccountsApi(h, h.User("alice")).List()));
+    }
+
     private static Studiofed.Web.Controllers.AccountsController AccountsApi(Harness h, LocalUser acting)
     {
         var auth = new SignedIn(new AuthUser(acting.Id, acting.Username, acting.Email, acting.Role, null, TwoFactorEnabled: true));
@@ -350,7 +375,7 @@ public sealed class AccountsTests
     }
 
     [Fact]
-    public async Task InactiveAccounts_KeepTheirUsernames_AndOnlyTheAdminListShowsThem()
+    public async Task InactiveAccounts_KeepTheirUsernames_AndOnlyTheAdminListShowsThem_WhenAsked()
     {
         var h = new Harness();
         var alice = h.User("alice");
@@ -359,7 +384,50 @@ public sealed class AccountsTests
 
         Assert.Null(await users.FindByUsernameAsync("alice"));
         Assert.NotNull(await users.FindIncludingInactiveAsync("ALICE"));
-        Assert.Single(await users.ListAsync(10));
+        Assert.Empty((await h.Accounts.ListAsync(null, true, null, null, null, 10)).Users);
+        Assert.Single((await h.Accounts.ListAsync(null, true, "deleted", null, null, 10)).Users);
+    }
+
+    [Fact]
+    public async Task TheAdminList_ReachesEveryAccount_APageAtATime()
+    {
+        var h = new Harness();
+        h.Db.LocalUsers.AddRange(Enumerable.Range(0, 600).Select(i => new LocalUser { Username = $"user{i:000}" }));
+        await h.Db.SaveChangesAsync();
+
+        List<string> seen = [];
+        string? next = null;
+        do
+        {
+            var (users, after) = await h.Accounts.ListAsync(null, false, null, null, next, 100);
+            seen.AddRange(users.Select(x => x.Username));
+            next = after;
+        }
+        while (next is not null);
+
+        Assert.Equal(Enumerable.Range(0, 600).Select(i => $"user{i:000}"), seen);
+        Assert.Equal("user550", Assert.Single((await h.Accounts.ListAsync("@USER550", false, null, null, null, 100)).Users).Username);
+    }
+
+    [Fact]
+    public async Task TheAdminList_SearchesNames_AndEmailsOnlyForAdmins_AndFiltersByStateAndRole()
+    {
+        var h = new Harness();
+        h.Db.LocalUsers.AddRange(
+            new LocalUser { Username = "alice", DisplayName = "100% Alice", Email = "a@secret.example", Role = UserRole.Moderator },
+            new LocalUser { Username = "bob", DisplayName = "100 Bobs", Email = "b@secret.example", SuspendedUtc = DateTimeOffset.UtcNow });
+        await h.Db.SaveChangesAsync();
+        async Task<string> Find(string? search = null, bool byEmail = false, string? state = null, UserRole? role = null)
+            => string.Join(',', (await h.Accounts.ListAsync(search, byEmail, state, role, null, 10)).Users.Select(x => x.Username));
+
+        Assert.Equal("alice,bob", await Find());
+        Assert.Equal("alice", await Find("100%"));
+        Assert.Equal("", await Find("_"));
+        Assert.Equal("", await Find("secret.example"));
+        Assert.Equal("alice,bob", await Find("Secret.example", byEmail: true));
+        Assert.Equal("alice", await Find(state: "active"));
+        Assert.Equal("bob", await Find(state: "suspended"));
+        Assert.Equal("alice", await Find(role: UserRole.Moderator));
     }
 
     [Fact]

@@ -50,6 +50,25 @@ public sealed class FederationInboxServiceTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ProcessInboundAsync_FollowFromALimitedAccount_WaitsForApproval_AndABlockedOnesIsRefused(bool onlyLimited)
+    {
+        var service = BuildService(blocked: false, autoApproveForUser: true, blockedUser: "https://remote.example/users/bob", onlyLimited: onlyLimited);
+
+        await service.Instance.ProcessInboundAsync("alice", """
+        {
+          "id":"https://remote.example/activities/2",
+          "type":"Follow",
+          "actor":"https://remote.example/users/bob"
+        }
+        """);
+
+        Assert.Equal(onlyLimited ? [false] : [], service.FollowRequestRepository.Items.Select(x => x.Approved));
+        Assert.Empty(service.ActivityRepository.Outbound);
+    }
+
+    [Theory]
     [InlineData(DomainBlockSeverity.Silence)]
     [InlineData(DomainBlockSeverity.Noop)]
     public async Task ProcessInboundAsync_FollowFromAServerBlockedOnlyForMediaOrReports_IsStillAutoApproved_UnlessLimited(DomainBlockSeverity severity)
@@ -174,13 +193,13 @@ public sealed class FederationInboxServiceTests
         Assert.Equal("Accept", service.ActivityRepository.Outbound[0].Type);
     }
 
-    private static TestContext BuildService(bool blocked, bool autoApproveForUser = false, string? blockedUser = null, BlockedDomain? domainRule = null)
+    private static TestContext BuildService(bool blocked, bool autoApproveForUser = false, string? blockedUser = null, BlockedDomain? domainRule = null, bool onlyLimited = false)
     {
         var userRepository = new FakeUserRepository(autoApproveForUser);
         var activityRepository = new FakeActivityRepository();
         var followRepository = new FakeFollowRequestRepository();
         var blockedRepository = new FakeBlockedDomainRepository(domainRule ?? (blocked ? new BlockedDomain { Domain = "remote.example" } : null));
-        var blockedUserRepository = new FakeBlockedUserRepository(blockedUser);
+        var blockedUserRepository = new FakeBlockedUserRepository(blockedUser, onlyLimited);
         var contextAccessor = new HttpContextAccessor { HttpContext = new DefaultHttpContext() };
         contextAccessor.HttpContext.Request.Scheme = "https";
         contextAccessor.HttpContext.Request.Host = new HostString("studiofed.example");
@@ -228,9 +247,6 @@ public sealed class FederationInboxServiceTests
 
         public Task<LocalUser> UpdateAsync(LocalUser user, CancellationToken cancellationToken = default)
             => Task.FromResult(user);
-
-        public Task<IReadOnlyList<LocalUser>> ListAsync(int limit, CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<LocalUser>>(new List<LocalUser>());
     }
 
     private sealed class FakeActivityRepository : IActivityRepository
@@ -350,23 +366,19 @@ public sealed class FederationInboxServiceTests
             => Task.FromResult<IReadOnlyList<BlockedDomain>>(new List<BlockedDomain>());
     }
 
-    private sealed class FakeBlockedUserRepository(string? blockedActorId) : IBlockedUserRepository
+    private sealed class FakeBlockedUserRepository(string? blockedActorId, bool onlyLimited) : IBlockedUserRepository
     {
-        public Task<BlockedUser> AddAsync(string remoteActorId, string reason, bool shadowSilence, CancellationToken cancellationToken = default)
+        public Task<BlockedUser> AddAsync(HttpRequest request, string remoteActorId, string reason, bool shadowSilence, CancellationToken cancellationToken = default)
             => Task.FromResult(new BlockedUser { RemoteActorId = remoteActorId, Reason = reason, ShadowSilence = shadowSilence });
-
-        public Task<bool> IsBlockedAsync(string remoteActorId, CancellationToken cancellationToken = default)
-            => Task.FromResult(string.Equals(remoteActorId, blockedActorId, StringComparison.Ordinal));
 
         public Task<BlockedUser?> FindAsync(string remoteActorId, CancellationToken cancellationToken = default)
             => Task.FromResult<BlockedUser?>(
                 string.Equals(remoteActorId, blockedActorId, StringComparison.Ordinal)
-                    ? new BlockedUser { RemoteActorId = remoteActorId, Reason = "blocked", ShadowSilence = false }
+                    ? new BlockedUser { RemoteActorId = remoteActorId, Reason = "blocked", ShadowSilence = onlyLimited }
                     : null);
 
         public Task<IReadOnlyList<BlockedUser>> ListAsync(int limit, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<BlockedUser>>(new List<BlockedUser>());
     }
 }
-
 
