@@ -24,6 +24,12 @@ export interface RegisterAppOptions {
   /** The most the app will ever ask for. Default `read`. */
   scopes?: Scope[];
   website?: string;
+  /**
+   * Whether the app can keep `clientSecret` secret, as one on a server can. If so it has to be sent to get, renew and
+   * revoke tokens, so a leaked refresh token is no use without it. False for a browser, mobile, desktop or command-line
+   * app, which should use PKCE. Left out, tokens need the secret only if their code was swapped with it and no PKCE.
+   */
+  confidential?: boolean;
   fetch?: Fetch;
 }
 
@@ -36,6 +42,7 @@ export async function registerApp(server: string, options: RegisterAppOptions): 
     client_name: options.name,
     redirect_uris: Array.isArray(options.redirectUris) ? options.redirectUris : [options.redirectUris],
     scopes: (options.scopes ?? ['read']).join(' '),
+    ...(options.confidential === undefined ? {} : { token_endpoint_auth_method: options.confidential ? 'client_secret_post' : 'none' }),
     ...(options.website ? { website: options.website } : {}),
   };
   let body: Record<string, any>;
@@ -107,7 +114,7 @@ export interface ExchangeCodeOptions {
   code: string;
   /** With PKCE. */
   codeVerifier?: string;
-  /** Without PKCE (confidential apps on a server). */
+  /** For confidential apps, with PKCE or without. */
   clientSecret?: string;
   fetch?: Fetch;
 }
@@ -133,7 +140,7 @@ export interface RefreshOptions {
   fetch?: Fetch;
 }
 
-/** New tokens from a refresh token. Both change: keep the new refresh token, the old one stops working. */
+/** New tokens from a refresh token. Both change: keep the new refresh token, as the old one soon stops working. */
 export async function refreshTokens(server: string, options: RefreshOptions): Promise<Tokens> {
   return tokensFrom(await postForm(server, '/oauth/token', {
     grant_type: 'refresh_token',

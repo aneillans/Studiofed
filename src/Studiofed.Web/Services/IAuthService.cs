@@ -10,6 +10,9 @@ public interface IAuthService
     /// <summary>Ends the session behind the bearer token, so it stops working everywhere it was copied.</summary>
     Task LogoutAsync(string? authorizationHeader, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
+    /// <summary>Ends the session whose token has this SHA-256 (in hex), which can't be used for anything else.</summary>
+    Task EndSessionAsync(string? session, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
     /// <summary>
     /// Changes a signed-in user's password after checking the current one, and ends their other sessions (all but
     /// the one in <paramref name="keepAuthorizationHeader"/>). Null on success, otherwise the error.
@@ -46,8 +49,9 @@ public sealed record AuthUser(
     public bool TwoFactorRequired => IsStaff && !TwoFactorEnabled;
 }
 
-/// <summary>The outcome of signing in. <paramref name="Code"/> says why a sign-up can't sign in yet (see <see cref="SignUpCodes"/>).</summary>
-public sealed record AuthResult(bool Success, string? Error, string? AccessToken, AuthUser? User, string? Code = null);
+/// <summary>The outcome of signing in. <paramref name="Code"/> says why a sign-up can't sign in yet (see <see cref="SignUpCodes"/>).
+/// <paramref name="PasswordDigest"/> is the password's, when a second factor has to follow. It never goes to the client.</summary>
+public sealed record AuthResult(bool Success, string? Error, string? AccessToken, AuthUser? User, string? Code = null, string? PasswordDigest = null);
 
 public static class SignUpCodes
 {

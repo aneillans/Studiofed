@@ -124,14 +124,17 @@ public sealed class AccountMoves(
             return "Account not found.";
         }
 
-        if (!string.IsNullOrEmpty(user.PasswordHash) && !Passwords.Verify(password ?? string.Empty, user.PasswordHash))
+        const string wrongPassword = "Current password is incorrect.";
+        var proven = user.PasswordHash;
+        if (!string.IsNullOrEmpty(proven)
+            && await PasswordChecks.RunAsync(db, user, request.Headers.Authorization, password, wrongPassword, cancellationToken) is { } wrong)
         {
-            return "Current password is incorrect.";
+            return wrong;
         }
 
         if (NextMoveUtc(user) is { } next)
         {
-            return $"You moved recently. You can move again after {next:d MMMM yyyy}.";
+            return MovedRecently(next);
         }
 
         var target = await FreshTargetAsync(request, handle, cancellationToken);
@@ -164,16 +167,37 @@ public sealed class AccountMoves(
             return "That account's server is blocked here.";
         }
 
-        user.MovedToUri = targetUri;
-        user.LastMoveUtc = DateTimeOffset.UtcNow;
-        QueueActorUpdate(request, user);
-        await QueueMoveAsync(request, user, targetUri, cancellationToken);
-        await db.SaveChangesAsync(cancellationToken);
+        var refused = await AccountLock.RunAsync(db, user, async () =>
+        {
+            // The password may have been reset, or the account moved, while the other server was being asked.
+            if (!user.IsActive || !Passwords.StillMatches(password, proven, user.PasswordHash))
+            {
+                return wrongPassword;
+            }
+
+            if (NextMoveUtc(user) is { } nextMove)
+            {
+                return MovedRecently(nextMove);
+            }
+
+            user.MovedToUri = targetUri;
+            user.LastMoveUtc = DateTimeOffset.UtcNow;
+            QueueActorUpdate(request, user);
+            await QueueMoveAsync(request, user, targetUri, cancellationToken);
+            await db.SaveChangesAsync(cancellationToken);
+            return null;
+        }, cancellationToken);
+        if (refused is not null)
+        {
+            return refused;
+        }
 
         await MoveLocalFollowersAsync(request, user, target, cancellationToken);
         logger.LogInformation("Account {Username} moved to {Target}", user.Username, targetUri);
         return null;
     }
+
+    private static string MovedRecently(DateTimeOffset next) => $"You moved recently. You can move again after {next:d MMMM yyyy}.";
 
     /// <summary>
     /// Cancels the redirect, as Mastodon's "cancel redirect": the account is usable again and servers are told. Followers

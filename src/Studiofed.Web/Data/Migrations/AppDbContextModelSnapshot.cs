@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261225133855_ReliableDelivery";
+    public override string LastMigrationId => "20261225155444_AuthHardening";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -220,6 +220,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTimeOffset>("CreatedUtc")
                     .HasColumnType("timestamp with time zone");
 
+                b.Property<Guid?>("GrantId")
+                    .HasColumnType("uuid");
+
+                b.Property<DateTimeOffset?>("IssuedUtc")
+                    .HasColumnType("timestamp with time zone");
+
                 b.Property<DateTimeOffset?>("LastUsedUtc")
                     .HasColumnType("timestamp with time zone");
 
@@ -237,6 +243,15 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(64)
                     .HasColumnType("character varying(64)");
 
+                b.Property<Guid?>("RenewedFromId")
+                    .HasColumnType("uuid");
+
+                b.Property<DateTimeOffset?>("ReplacedUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid?>("ReplacesId")
+                    .HasColumnType("uuid");
+
                 b.Property<DateTimeOffset?>("RevokedUtc")
                     .HasColumnType("timestamp with time zone");
 
@@ -245,12 +260,17 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(500)
                     .HasColumnType("character varying(500)");
 
+                b.Property<bool>("SecretRequired")
+                    .HasColumnType("boolean");
+
                 b.HasKey("Id");
 
                 b.HasIndex("AccessTokenHash")
                     .IsUnique();
 
                 b.HasIndex("AppId");
+
+                b.HasIndex("GrantId");
 
                 b.HasIndex("RefreshTokenHash")
                     .IsUnique();
@@ -265,6 +285,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<Guid>("Id")
                     .ValueGeneratedOnAdd()
                     .HasColumnType("uuid");
+
+                b.Property<string>("BoundTo")
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
 
                 b.Property<DateTimeOffset>("CreatedUtc")
                     .HasColumnType("timestamp with time zone");
@@ -1036,6 +1060,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<string>("TotpSecret")
                     .HasColumnType("text");
 
+                b.Property<DateTimeOffset?>("TotpStartedUtc")
+                    .HasColumnType("timestamp with time zone");
+
                 b.Property<bool>("TwoFactorEnabled")
                     .HasColumnType("boolean");
 
@@ -1142,6 +1169,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasMaxLength(64)
                     .HasColumnType("character varying(64)");
+
+                b.Property<bool?>("Confidential")
+                    .HasColumnType("boolean");
 
                 b.Property<DateTimeOffset>("CreatedUtc")
                     .HasColumnType("timestamp with time zone");

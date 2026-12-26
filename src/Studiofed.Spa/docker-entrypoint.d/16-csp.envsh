@@ -1,0 +1,14 @@
+#!/bin/sh
+# Sourced before the nginx templates are filled in (20-envsubst-on-templates.sh); see nginx/page-headers.conf.template.
+
+# An API on another origin has to be allowed by name. With the default (/api) it's the page's own.
+CSP_API_ORIGIN=$(printf '%s' "${API_BASE_URL:-/api}" | sed -nE 's#^([Hh][Tt][Tt][Pp][Ss]?://[]A-Za-z0-9.:[_-]+)(/.*)?$# \1#p')
+export CSP_API_ORIGIN
+
+# CSP_REPORT_ONLY=true has browsers only say in their console what the policy would block.
+if [ "${CSP_REPORT_ONLY:-false}" = "true" ]; then
+  CSP_HEADER=Content-Security-Policy-Report-Only
+else
+  CSP_HEADER=Content-Security-Policy
+fi
+export CSP_HEADER

@@ -102,6 +102,9 @@ public sealed class LocalUser : IEmojiText
 
     /// <summary>The authenticator app's shared secret (base32): set while enrolling, in use once TotpEnabledUtc is set.</summary>
     public string? TotpSecret { get; set; }
+
+    /// <summary>When setting up the authenticator app started, until a code from it turns it on.</summary>
+    public DateTimeOffset? TotpStartedUtc { get; set; }
     public DateTimeOffset? TotpEnabledUtc { get; set; }
 
     /// <summary>The last 30-second step whose code was accepted, so a code can't be used twice.</summary>

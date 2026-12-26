@@ -19,8 +19,9 @@ public sealed record AuthorizationRequest(OAuthApp App, string RedirectUri, stri
 
 /// <summary>
 /// Apps acting for people here, as on Mastodon: apps register themselves, people approve them (authorization code,
-/// with PKCE when the app sends a challenge), and apps get an access token that expires and a refresh token that
-/// changes each time it's used. People can also make personal tokens for their own scripts, which don't expire.
+/// with PKCE when the app sends a challenge), and apps get an access token that expires and a refresh token that gives
+/// new ones. The old tokens end when the new ones are first used, so an app that never got the answer can ask again; an
+/// old refresh token turning up later was probably stolen, and ends everything the approval gave. People can also make personal tokens for their own scripts, which don't expire.
 /// Every token and secret is stored only as a hash.
 /// </summary>
 public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> options)
@@ -31,6 +32,12 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
 
     /// <summary>The redirect URI for apps that can't receive one: the code is shown to copy instead.</summary>
     public const string OutOfBand = "urn:ietf:wg:oauth:2.0:oob";
+
+    /// <summary>
+    /// How long a refresh token still works after its replacement was first used: an app's overlapping requests can
+    /// each renew with it.
+    /// </summary>
+    public static readonly TimeSpan RefreshOverlap = TimeSpan.FromMinutes(1);
 
     public const int MaxRedirectUris = 5;
     public const int MaxNameLength = 100;
@@ -61,10 +68,19 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
             .FirstOrDefaultAsync(x => x.AccessTokenHash == hash && x.RevokedUtc == null && (x.AccessExpiresUtc == null || x.AccessExpiresUtc > now), cancellationToken);
     }
 
-    /// <summary>Records that a token was used, at most once an hour, for the list of authorised apps.</summary>
+    /// <summary>
+    /// Records that a token was used, at most once an hour, for the list of authorised apps. The first use of a renewed
+    /// token ends the one it replaces.
+    /// </summary>
     public async Task TouchAsync(AppToken token, CancellationToken cancellationToken = default)
     {
         var now = DateTimeOffset.UtcNow;
+        if (token.ReplacesId is not null && await db.AppTokens.FirstOrDefaultAsync(x => x.Id == token.Id, cancellationToken) is { } renewed)
+        {
+            await EndReplacedAsync(renewed, now, cancellationToken);
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
         if (token.LastUsedUtc is { } last && now - last < TimeSpan.FromHours(1))
         {
             return;
@@ -83,9 +99,18 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
     /// Registers an app. Returns it with its secret (shown only now), or the error. A Mastodon client (one registered
     /// at Mastodon's address) gets access tokens that don't expire.
     /// </summary>
+    /// <param name="authMethod">
+    /// How it will prove who it is for tokens (RFC 7591's token_endpoint_auth_method): "none" for an app that can't keep
+    /// its secret. Left out, only approvals whose code was swapped with the secret, not PKCE, need it again.
+    /// </param>
     public async Task<(OAuthApp? App, string? Secret, OAuthError? Error)> RegisterAsync(
-        string? name, IReadOnlyList<string> redirectUris, string? scopes, string? website, bool mastodonClient = false, CancellationToken cancellationToken = default)
+        string? name, IReadOnlyList<string> redirectUris, string? scopes, string? website, bool mastodonClient = false, string? authMethod = null, CancellationToken cancellationToken = default)
     {
+        if (authMethod is not (null or "" or "none" or "client_secret_post" or "client_secret_basic"))
+        {
+            return (null, null, new OAuthError("invalid_client_metadata", "token_endpoint_auth_method must be client_secret_post, client_secret_basic or none."));
+        }
+
         name = name?.Trim();
         if (string.IsNullOrEmpty(name) || name.Length > MaxNameLength)
         {
@@ -119,7 +144,8 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
             Website = website,
             RedirectUris = uris,
             Scopes = string.Join(' ', parsed),
-            TokensDoNotExpire = mastodonClient
+            TokensDoNotExpire = mastodonClient,
+            Confidential = string.IsNullOrEmpty(authMethod) ? null : authMethod != "none"
         };
         db.OAuthApps.Add(app);
         await db.SaveChangesAsync(cancellationToken);
@@ -183,10 +209,10 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
     }
 
     /// <summary>Someone approved the app: a one-time code for it.</summary>
-    public async Task<string> IssueCodeAsync(AuthorizationRequest request, Guid userId, CancellationToken cancellationToken = default)
+    public async Task<string?> IssueCodeAsync(AuthorizationRequest request, Guid userId, string? authorizationHeader = null, CancellationToken cancellationToken = default)
     {
         var code = Passwords.NewToken();
-        db.OAuthCodes.Add(new OAuthCode
+        var stored = new OAuthCode
         {
             CodeHash = Passwords.HashToken(code),
             AppId = request.App.Id,
@@ -195,36 +221,32 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
             Scopes = string.Join(' ', request.Scopes),
             CodeChallenge = request.CodeChallenge,
             ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(Math.Max(1, Options.AuthorizationCodeMinutes))
-        });
-        await db.SaveChangesAsync(cancellationToken);
-        return code;
+        };
+        return await AddForSessionAsync(userId, authorizationHeader, () => db.OAuthCodes.Add(stored), cancellationToken) ? code : null;
     }
 
     // ---- tokens ----
 
     /// <summary>
     /// Swaps a code for tokens (RFC 6749 §4.1.3). A code with a PKCE challenge needs its verifier; one without needs
-    /// the app's secret. Each code works once.
+    /// the app's secret, and so does any code of an app that can keep one. Each code works once: sent again before
+    /// it expires, it ends the tokens it gave, as someone else may have used it first.
     /// </summary>
     public async Task<(TokenGrant? Grant, OAuthError? Error)> ExchangeCodeAsync(
         string? clientId, string? clientSecret, string? code, string? redirectUri, string? codeVerifier, CancellationToken cancellationToken = default)
     {
         var app = await AppAsync(clientId, cancellationToken);
-        if (app is null)
+        if (ClientError(app, clientSecret) is { } clientError)
         {
-            return (null, new OAuthError("invalid_client", "Unknown client_id."));
+            return (null, clientError);
         }
 
-        if (clientSecret is not null && !SecretMatches(app, clientSecret))
-        {
-            return (null, new OAuthError("invalid_client", "Wrong client_secret."));
-        }
-
+        const string unknown = "The code is unknown, used, expired or for another app.";
         var hash = string.IsNullOrEmpty(code) ? null : Passwords.HashToken(code);
         var stored = hash is null ? null : await db.OAuthCodes.FirstOrDefaultAsync(x => x.CodeHash == hash, cancellationToken);
-        if (stored is null || stored.AppId != app.Id || stored.UsedUtc is not null || stored.ExpiresUtc <= DateTimeOffset.UtcNow)
+        if (stored is null || stored.AppId != app!.Id || stored.ExpiresUtc <= DateTimeOffset.UtcNow)
         {
-            return (null, new OAuthError("invalid_grant", "The code is unknown, used, expired or for another app."));
+            return (null, new OAuthError("invalid_grant", unknown));
         }
 
         if (stored.RedirectUri != (string.IsNullOrEmpty(redirectUri) && app.RedirectUris.Count == 1 ? app.RedirectUris[0] : redirectUri))
@@ -237,6 +259,14 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
             return (null, new OAuthError("invalid_grant", stored.CodeChallenge is not null ? "Wrong or missing code_verifier." : "client_secret is required without PKCE."));
         }
 
+        // Only now that it's shown to be the app's own request: a code left in a browser's history or a log can't sign the
+        // app out.
+        if (stored.UsedUtc is not null)
+        {
+            await EndGrantAsync(stored.LocalUserId, stored.Id, cancellationToken);
+            return (null, new OAuthError("invalid_grant", unknown));
+        }
+
         TokenGrant? grant = null;
         var user = await db.LocalUsers.IgnoreQueryFilters().FirstAsync(x => x.Id == stored.LocalUserId, cancellationToken);
         var refused = await AccountLock.RunAsync(db, user, async () =>
@@ -245,11 +275,18 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
             await db.Entry(stored).ReloadAsync(cancellationToken);
             if (stored.UsedUtc is not null || !user.IsActive)
             {
-                return "The code is unknown, used, expired or for another app.";
+                return unknown;
             }
 
             stored.UsedUtc = DateTimeOffset.UtcNow;
-            var token = new AppToken { LocalUserId = stored.LocalUserId, AppId = app.Id, Scopes = stored.Scopes };
+            var token = new AppToken
+            {
+                LocalUserId = stored.LocalUserId,
+                AppId = app.Id,
+                Scopes = stored.Scopes,
+                GrantId = stored.Id,
+                SecretRequired = app.Confidential ?? stored.CodeChallenge is null
+            };
             grant = Renew(token, app);
             db.AppTokens.Add(token);
             await db.SaveChangesAsync(cancellationToken);
@@ -277,26 +314,35 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
     }
 
     /// <summary>
-    /// Renews an app's tokens with its refresh token (RFC 6749 §6). Both change; the old ones stop working. Fewer
-    /// scopes may be asked for, never more.
+    /// Renews an app's tokens with its refresh token (RFC 6749 §6). The old ones keep working until the new ones are
+    /// first used, as on Mastodon's OAuth server (Doorkeeper), and the old refresh token for <see cref="RefreshOverlap"/>
+    /// more. After that it's taken as stolen, and everything the approval gave ends (RFC 9700 §4.14.2). Fewer scopes may
+    /// be asked for, never more.
     /// </summary>
     public async Task<(TokenGrant? Grant, OAuthError? Error)> RefreshAsync(
         string? clientId, string? clientSecret, string? refreshToken, string? scope, CancellationToken cancellationToken = default)
     {
         var app = await AppAsync(clientId, cancellationToken);
-        if (app is null || (clientSecret is not null && !SecretMatches(app, clientSecret)))
+        if (ClientError(app, clientSecret) is { } clientError)
         {
-            return (null, new OAuthError("invalid_client", "Unknown client_id or wrong client_secret."));
+            return (null, clientError);
         }
 
         var hash = string.IsNullOrEmpty(refreshToken) ? null : Passwords.HashToken(refreshToken);
         var now = DateTimeOffset.UtcNow;
         var token = hash is null ? null : await db.AppTokens.FirstOrDefaultAsync(x => x.RefreshTokenHash == hash, cancellationToken);
-        if (token is null || token.AppId != app.Id || token.RevokedUtc is not null || token.RefreshExpiresUtc <= now)
+        const string unknown = "The refresh token is unknown, revoked, expired or for another app.";
+        if (token is null || token.AppId != app!.Id || token.RefreshExpiresUtc <= now)
         {
-            return (null, new OAuthError("invalid_grant", "The refresh token is unknown, revoked, expired or for another app."));
+            return (null, new OAuthError("invalid_grant", unknown));
         }
 
+        if (token.SecretRequired && clientSecret is null)
+        {
+            return (null, SecretMissing);
+        }
+
+        var scopes = token.Scopes;
         if (!string.IsNullOrWhiteSpace(scope))
         {
             if (!AppScopes.TryParse(scope, out var narrower) || !AppScopes.Within(narrower, AppScopes.Split(token.Scopes)))
@@ -304,21 +350,84 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
                 return (null, new OAuthError("invalid_scope", $"Ask for scopes within those granted: {token.Scopes}."));
             }
 
-            token.Scopes = string.Join(' ', narrower);
+            scopes = string.Join(' ', narrower);
         }
 
-        var grant = Renew(token, app);
-        await db.SaveChangesAsync(cancellationToken);
-        return (grant, null);
+        TokenGrant? grant = null;
+        var user = await db.LocalUsers.IgnoreQueryFilters().FirstAsync(x => x.Id == token.LocalUserId, cancellationToken);
+        await AccountLock.RunAsync(db, user, async () =>
+        {
+            await db.Entry(token).ReloadAsync(cancellationToken);
+            if (!user.IsActive || db.Entry(token).State == EntityState.Detached || token.RefreshTokenHash != hash)
+            {
+                return unknown;
+            }
+
+            // Tokens from before grants were recorded are one each.
+            var grantId = token.GrantId ??= token.Id;
+            if (token.RevokedUtc is not null)
+            {
+                if (token.ReplacedUtc is not { } replaced)
+                {
+                    return unknown;
+                }
+
+                var live = await LiveTokensAsync(grantId, cancellationToken);
+                if (now - replaced > RefreshOverlap || live.Count == 0)
+                {
+                    live.ForEach(x => x.RevokedUtc = now);
+                    await db.SaveChangesAsync(cancellationToken);
+                    return null;
+                }
+            }
+
+            // Another token renewed from the same one has been renewed again, and used. An app keeps only one of them, so
+            // two holders are renewing.
+            if (token.RenewedFromId is { } parent
+                && await db.AppTokens.AnyAsync(x => x.GrantId == grantId && x.RenewedFromId == parent && x.Id != token.Id && x.ReplacedUtc != null, cancellationToken))
+            {
+                (await LiveTokensAsync(grantId, cancellationToken)).ForEach(x => x.RevokedUtc = now);
+                await db.SaveChangesAsync(cancellationToken);
+                return null;
+            }
+
+            // Whoever sends this refresh token has it, so the one it replaced isn't needed.
+            await EndReplacedAsync(token, now, cancellationToken);
+            db.AppTokens.RemoveRange(await db.AppTokens
+                .Where(x => x.GrantId == grantId && x.Id != token.Id && x.RefreshExpiresUtc < now && (x.RevokedUtc != null || x.AccessExpiresUtc < now))
+                .ToListAsync(cancellationToken));
+
+            var next = new AppToken
+            {
+                LocalUserId = token.LocalUserId,
+                AppId = token.AppId,
+                Scopes = scopes,
+                GrantId = grantId,
+                ReplacesId = token.RevokedUtc is null ? token.Id : null,
+                RenewedFromId = token.Id,
+                SecretRequired = token.SecretRequired,
+                // When the person approved the app, and last used it, which Settings shows.
+                CreatedUtc = token.CreatedUtc,
+                LastUsedUtc = token.LastUsedUtc
+            };
+            grant = Renew(next, app);
+            db.AppTokens.Add(next);
+            await db.SaveChangesAsync(cancellationToken);
+            return null;
+        }, cancellationToken);
+        return grant is not null ? (grant, null) : (null, new OAuthError("invalid_grant", unknown));
     }
 
-    /// <summary>Revokes an app's access or refresh token (RFC 7009). Unknown tokens are ignored, as the RFC asks.</summary>
+    /// <summary>
+    /// Revokes an app's access or refresh token (RFC 7009), with the others from the same approval. One
+    /// renewed in the last minute ends alone, as an app may tidy up its old tokens. Unknown tokens are ignored, as the RFC asks.
+    /// </summary>
     public async Task<OAuthError?> RevokeAsync(string? clientId, string? clientSecret, string? token, CancellationToken cancellationToken = default)
     {
         var app = await AppAsync(clientId, cancellationToken);
-        if (app is null || (clientSecret is not null && !SecretMatches(app, clientSecret)))
+        if (ClientError(app, clientSecret) is { } clientError)
         {
-            return new OAuthError("invalid_client", "Unknown client_id or wrong client_secret.");
+            return clientError;
         }
 
         if (string.IsNullOrEmpty(token))
@@ -327,20 +436,92 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
         }
 
         var hash = Passwords.HashToken(token);
-        var stored = await db.AppTokens.FirstOrDefaultAsync(x => x.AccessTokenHash == hash || x.RefreshTokenHash == hash, cancellationToken);
-        if (stored is { RevokedUtc: null } && stored.AppId == app.Id)
+        var stored = await db.AppTokens.AsNoTracking().FirstOrDefaultAsync(x => x.AccessTokenHash == hash || x.RefreshTokenHash == hash, cancellationToken);
+        if (stored is null || stored.AppId != app!.Id)
         {
-            stored.RevokedUtc = DateTimeOffset.UtcNow;
-            await db.SaveChangesAsync(cancellationToken);
+            return null;
+        }
+
+        if (stored.SecretRequired && clientSecret is null)
+        {
+            return SecretMissing;
+        }
+
+        if (!await EndRenewedAsync(stored, stored.AccessTokenHash == hash, cancellationToken))
+        {
+            await EndGrantAsync(stored.LocalUserId, stored.GrantId ?? stored.Id, cancellationToken);
         }
 
         return null;
     }
 
+    // Ends a token that was already renewed, and nothing else. False if it wasn't. Until its renewal is used, only the
+    // access token of one just renewed counts as old. Otherwise the app may be signing out, and someone else have renewed.
+    private async Task<bool> EndRenewedAsync(AppToken token, bool byAccessToken, CancellationToken cancellationToken)
+    {
+        if (await db.LocalUsers.IgnoreQueryFilters().FirstOrDefaultAsync(x => x.Id == token.LocalUserId, cancellationToken) is not { } user)
+        {
+            return false;
+        }
+
+        var ended = false;
+        await AccountLock.RunAsync(db, user, async () =>
+        {
+            var stored = await db.AppTokens.FirstOrDefaultAsync(x => x.Id == token.Id, cancellationToken);
+            if (stored is null)
+            {
+                return null;
+            }
+
+            await db.Entry(stored).ReloadAsync(cancellationToken);
+            var now = DateTimeOffset.UtcNow;
+            var justRenewed = now - RefreshOverlap;
+            var unused = byAccessToken && stored.RevokedUtc is null
+                && await db.AppTokens.AnyAsync(x => x.ReplacesId == token.Id && x.RevokedUtc == null && x.IssuedUtc > justRenewed, cancellationToken);
+            // Long after it was replaced, it's no longer tidying up: the app still had it, so someone else did the
+            // renewing. Without its refresh token, it was tidied up before.
+            ended = unused || (stored.ReplacedUtc is { } replaced && (stored.RefreshTokenHash is null || now - replaced <= RefreshOverlap));
+            if (ended)
+            {
+                stored.RevokedUtc ??= now;
+                stored.ReplacedUtc ??= now;
+                // Not even for the overlap.
+                stored.RefreshTokenHash = null;
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
+            return null;
+        }, cancellationToken);
+        return ended;
+    }
+
+    // Ends every token one approval gave.
+    private Task EndGrantAsync(Guid userId, Guid grantId, CancellationToken cancellationToken)
+        => RevokeWhereAsync(userId, x => x.GrantId == grantId || x.Id == grantId, cancellationToken);
+
+    private Task<List<AppToken>> LiveTokensAsync(Guid grantId, CancellationToken cancellationToken)
+        => db.AppTokens.Where(x => x.GrantId == grantId && x.RevokedUtc == null).ToListAsync(cancellationToken);
+
+    // The app has these tokens, so the ones they replaced end when this is saved.
+    private async Task EndReplacedAsync(AppToken token, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        if (token.ReplacesId is not { } replacedId)
+        {
+            return;
+        }
+
+        token.ReplacesId = null;
+        if (await db.AppTokens.FirstOrDefaultAsync(x => x.Id == replacedId && x.RevokedUtc == null, cancellationToken) is { } replaced)
+        {
+            replaced.RevokedUtc = now;
+            replaced.ReplacedUtc = now;
+        }
+    }
+
     // ---- the account's own apps and tokens ----
 
-    /// <summary>A personal token for someone's own scripts: no app, no expiry. The token is shown only now.</summary>
-    public async Task<(AppToken Token, string Raw)> CreatePersonalAsync(Guid userId, string name, string[] scopes, CancellationToken cancellationToken = default)
+    /// <summary>A personal token for someone's own scripts: no app, no expiry. The token is shown only now. Null if the session has just been ended.</summary>
+    public async Task<(AppToken Token, string Raw)?> CreatePersonalAsync(Guid userId, string name, string[] scopes, string? authorizationHeader = null, CancellationToken cancellationToken = default)
     {
         var raw = AccessPrefix + Passwords.NewToken();
         var token = new AppToken
@@ -350,9 +531,29 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
             Scopes = string.Join(' ', scopes),
             AccessTokenHash = Passwords.HashToken(raw)
         };
-        db.AppTokens.Add(token);
-        await db.SaveChangesAsync(cancellationToken);
-        return (token, raw);
+        return await AddForSessionAsync(userId, authorizationHeader, () => db.AppTokens.Add(token), cancellationToken) ? (token, raw) : null;
+    }
+
+    // Saves access someone gives while signed in, unless a password reset or suspension has just ended their session: it
+    // would miss what's added after it.
+    private async Task<bool> AddForSessionAsync(Guid userId, string? authorizationHeader, Action add, CancellationToken cancellationToken)
+    {
+        if (await db.LocalUsers.FirstOrDefaultAsync(x => x.Id == userId, cancellationToken) is not { } user)
+        {
+            return false;
+        }
+
+        return await AccountLock.RunAsync(db, user, async () =>
+        {
+            if (!user.IsActive || !await Passwords.SessionLivesAsync(db, authorizationHeader, cancellationToken))
+            {
+                return "Signed out.";
+            }
+
+            add();
+            await db.SaveChangesAsync(cancellationToken);
+            return null;
+        }, cancellationToken) is null;
     }
 
     /// <summary>The apps someone has authorised that can still act for them, with their tokens' combined scopes.</summary>
@@ -373,13 +574,13 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
             .OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase)];
     }
 
-    /// <summary>Stops an app acting for someone: all its tokens for them. False if it had none.</summary>
+    /// <summary>Stops an app acting for someone: all its tokens for them, and codes not yet swapped for one. False if it had no tokens.</summary>
     public Task<bool> RevokeAppAsync(Guid userId, Guid appId, CancellationToken cancellationToken = default)
-        => RevokeWhereAsync(x => x.LocalUserId == userId && x.AppId == appId, cancellationToken);
+        => RevokeWhereAsync(userId, x => x.AppId == appId, cancellationToken, codesOf: appId);
 
     /// <summary>Revokes one of someone's personal tokens. False if there was no such token.</summary>
     public Task<bool> RevokePersonalAsync(Guid userId, Guid tokenId, CancellationToken cancellationToken = default)
-        => RevokeWhereAsync(x => x.LocalUserId == userId && x.Id == tokenId && x.AppId == null, cancellationToken);
+        => RevokeWhereAsync(userId, x => x.Id == tokenId && x.AppId == null, cancellationToken);
 
     /// <summary>Someone's personal tokens that still work.</summary>
     public async Task<IReadOnlyList<AppToken>> ListPersonalAsync(Guid userId, CancellationToken cancellationToken = default)
@@ -390,21 +591,46 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
 
     /// <summary>Ends every app's and personal token of an account, as when its password is reset.</summary>
     public Task RevokeAllAsync(Guid userId, CancellationToken cancellationToken = default)
-        => RevokeWhereAsync(x => x.LocalUserId == userId, cancellationToken);
+        => RevokeWhereAsync(userId, x => true, cancellationToken);
 
-    private async Task<bool> RevokeWhereAsync(System.Linq.Expressions.Expression<Func<AppToken, bool>> which, CancellationToken cancellationToken)
+    // Holding the account, so a renewal at the same moment can't add a token that's missed here.
+    private async Task<bool> RevokeWhereAsync(Guid userId, System.Linq.Expressions.Expression<Func<AppToken, bool>> which, CancellationToken cancellationToken, Guid? codesOf = null)
     {
-        var tokens = await db.AppTokens.Where(which).Where(x => x.RevokedUtc == null).ToListAsync(cancellationToken);
-        var now = DateTimeOffset.UtcNow;
-        tokens.ForEach(x => x.RevokedUtc = now);
-        await db.SaveChangesAsync(cancellationToken);
-        return tokens.Count > 0;
+        if (await db.LocalUsers.IgnoreQueryFilters().FirstOrDefaultAsync(x => x.Id == userId, cancellationToken) is not { } user)
+        {
+            return false;
+        }
+
+        var ended = 0;
+        await AccountLock.RunAsync(db, user, async () =>
+        {
+            var tokens = await db.AppTokens.Where(x => x.LocalUserId == userId && x.RevokedUtc == null).Where(which).ToListAsync(cancellationToken);
+            var now = DateTimeOffset.UtcNow;
+            tokens.ForEach(x => x.RevokedUtc = now);
+            foreach (var code in codesOf is null ? [] : await db.OAuthCodes.Where(x => x.LocalUserId == userId && x.AppId == codesOf && x.UsedUtc == null).ToListAsync(cancellationToken))
+            {
+                code.UsedUtc = now;
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+            ended = tokens.Count;
+            return null;
+        }, cancellationToken);
+        return ended > 0;
     }
 
     // ---- helpers ----
 
     private Task<OAuthApp?> AppAsync(string? clientId, CancellationToken cancellationToken) =>
         string.IsNullOrEmpty(clientId) ? Task.FromResult<OAuthApp?>(null) : db.OAuthApps.FirstOrDefaultAsync(x => x.ClientId == clientId, cancellationToken);
+
+    // An app that can keep its secret has to send it, with PKCE or without. Any app's wrong secret is refused.
+    private static readonly OAuthError SecretMissing = new("invalid_client", "client_secret is required.");
+
+    private static OAuthError? ClientError(OAuthApp? app, string? secret)
+        => app is null ? new("invalid_client", "Unknown client_id.")
+            : secret is null ? app.Confidential == true ? SecretMissing : null
+            : SecretMatches(app, secret) ? null : new("invalid_client", "Wrong client_secret.");
 
     private static bool SecretMatches(OAuthApp app, string secret) =>
         CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(Passwords.HashToken(secret)), Encoding.ASCII.GetBytes(app.ClientSecretHash));
@@ -428,6 +654,7 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
         var access = AccessPrefix + Passwords.NewToken();
         var refresh = RefreshPrefix + Passwords.NewToken();
         var lifetime = app.TokensDoNotExpire ? (TimeSpan?)null : TimeSpan.FromMinutes(Math.Max(1, Options.AccessTokenMinutes));
+        token.IssuedUtc = now;
         token.AccessTokenHash = Passwords.HashToken(access);
         token.AccessExpiresUtc = now + lifetime;
         token.RefreshTokenHash = Passwords.HashToken(refresh);

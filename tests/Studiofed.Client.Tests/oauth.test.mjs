@@ -31,6 +31,16 @@ test('registerApp sends Mastodon-shaped JSON and returns camelCase', async () =>
   assert.deepEqual(JSON.parse(sent.body), { client_name: 'Uploader', redirect_uris: ['http://localhost:8765/cb'], scopes: 'read write:posts' });
 });
 
+test('registerApp says when an app can keep its secret', async () => {
+  const server = fakeServer([route('POST', '/api/apps', () => json({ id: '1', name: 'Bot', scopes: ['read'], redirect_uris: ['urn:ietf:wg:oauth:2.0:oob'], client_id: 'cid', client_secret: 'secret' }))]);
+
+  for (const confidential of [true, false]) {
+    await registerApp('photos.example', { name: 'Bot', redirectUris: OUT_OF_BAND, confidential, fetch: server.fetch });
+  }
+
+  assert.deepEqual(server.requests.map(r => JSON.parse(r.body).token_endpoint_auth_method), ['client_secret_post', 'none']);
+});
+
 test('createPkce makes an S256 challenge of its verifier', async () => {
   const pkce = await createPkce();
   assert.match(pkce.verifier, /^[A-Za-z0-9_-]{43}$/);

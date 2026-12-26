@@ -62,12 +62,12 @@ public sealed class TwoFactorTests
         var kit = new Kit();
         var alice = kit.User("alice");
 
-        var (secret, uri) = (await kit.TwoFactor.BeginTotpAsync(Request(), alice.Id))!.Value;
+        var (secret, uri, _) = await kit.TwoFactor.BeginTotpAsync(Request(), alice.Id, Password, null);
         Assert.Contains($"secret={secret}", uri);
         Assert.False((await kit.TwoFactor.StatusAsync(alice.Id)).Enabled);
 
         Assert.Null(await kit.TwoFactor.ConfirmTotpAsync(alice.Id, "000000"));
-        var codes = await kit.TwoFactor.ConfirmTotpAsync(alice.Id, Now(secret));
+        var codes = await kit.TwoFactor.ConfirmTotpAsync(alice.Id, Now(secret!));
 
         Assert.Equal(10, codes!.Count);
         Assert.All(codes, c => Assert.Matches("^[a-z2-7]{5}-[a-z2-7]{5}$", c));
@@ -75,7 +75,7 @@ public sealed class TwoFactorTests
         Assert.True(status.Enabled);
         Assert.True(status.TotpEnabled);
         Assert.Equal(10, status.RecoveryCodesLeft);
-        Assert.Null(await kit.TwoFactor.BeginTotpAsync(Request(), alice.Id));
+        Assert.Equal(TwoFactor.AlreadySetUp, (await kit.TwoFactor.BeginTotpAsync(Request(), alice.Id, Password, null)).Error);
     }
 
     [Fact]
@@ -220,7 +220,7 @@ public sealed class TwoFactorTests
         Assert.True((await kit.TwoFactor.StatusAsync(alice.Id)).Enabled);
 
         // The password now needs the passkey too.
-        var prompt = await kit.TwoFactor.BeginSecondFactorAsync(Request(), alice.Id);
+        var prompt = await kit.TwoFactor.BeginSecondFactorAsync(Request(), alice.Id, Passwords.Digest(alice.PasswordHash));
         Assert.Equal(["passkey", "recovery_code"], prompt.Methods);
         var second = await kit.TwoFactor.FinishSecondFactorAsync(Request(), prompt.Challenge, null, device.Get(prompt.PasskeyOptions!.Value));
         Assert.True(second.Success, second.Error);
@@ -384,8 +384,8 @@ public sealed class TwoFactorTests
         var current = await Passwords.CreateSessionAsync(kit.Db, alice.Id, 7, CancellationToken.None);
         var other = await Passwords.CreateSessionAsync(kit.Db, alice.Id, 7, CancellationToken.None);
 
-        var (secret, _) = (await kit.TwoFactor.BeginTotpAsync(Request(), alice.Id))!.Value;
-        Assert.NotNull(await kit.TwoFactor.ConfirmTotpAsync(alice.Id, Now(secret), $"Bearer {current}"));
+        var (secret, _, _) = await kit.TwoFactor.BeginTotpAsync(Request(), alice.Id, Password, null);
+        Assert.NotNull(await kit.TwoFactor.ConfirmTotpAsync(alice.Id, Now(secret!), $"Bearer {current}"));
 
         Assert.NotNull(await kit.Auth.GetUserFromBearerTokenAsync($"Bearer {current}"));
         Assert.Null(await kit.Auth.GetUserFromBearerTokenAsync($"Bearer {other}"));
@@ -415,6 +415,207 @@ public sealed class TwoFactorTests
         };
 
         Assert.Single(results, r => r.Success);
+    }
+
+    // ---- a password that changes meanwhile ----
+
+    // A request that read the account just before someone reset its password: its context still holds the old one.
+    private static async Task<(Kit Slow, Kit Other, LocalUser Alice)> RacingAResetAsync(Func<Kit, LocalUser, Task>? setUp = null)
+    {
+        var name = Guid.NewGuid().ToString();
+        var other = new Kit(name);
+        var created = other.User("alice");
+        if (setUp is not null)
+        {
+            await setUp(other, created);
+        }
+
+        var slow = new Kit(name);
+        var alice = await slow.Db.LocalUsers.FirstAsync(x => x.Id == created.Id);
+        return (slow, other, alice);
+    }
+
+    [Fact]
+    public async Task SigningIn_WithAPasswordResetMeanwhile_IsRefused()
+    {
+        var (slow, other, alice) = await RacingAResetAsync();
+        Assert.True(await other.Auth.SetPasswordAsync(alice.Id, "a-brand-new-password"));
+
+        Assert.False((await slow.Auth.LoginAsync("alice", Password)).Success);
+
+        Assert.DoesNotContain(await other.Db.UserSessions.AsNoTracking().ToListAsync(), x => x.RevokedUtc is null);
+    }
+
+    [Fact]
+    public async Task FinishingASignIn_StartedWithAPasswordResetMeanwhile_IsRefused()
+    {
+        string secret = null!, challenge = null!;
+        var (slow, other, alice) = await RacingAResetAsync(async (kit, user) =>
+        {
+            secret = await kit.EnableTotpAsync(user, skipCurrentStep: true);
+            var started = Assert.IsType<ObjectResult>(await kit.AuthApi().Login(new LoginRequest("alice", Password), CancellationToken.None));
+            challenge = JsonSerializer.SerializeToElement(started.Value, JsonSerializerOptions.Web).GetProperty("challenge").GetString()!;
+        });
+        Assert.True(await other.Auth.SetPasswordAsync(alice.Id, "a-brand-new-password"));
+
+        Assert.False((await slow.TwoFactor.FinishSecondFactorAsync(Request(), challenge, Now(secret), null)).Success);
+
+        // The same code finishes a sign-in with the new password.
+        var again = Assert.IsType<ObjectResult>(await other.AuthApi().Login(new LoginRequest("alice", "a-brand-new-password"), CancellationToken.None));
+        challenge = JsonSerializer.SerializeToElement(again.Value, JsonSerializerOptions.Web).GetProperty("challenge").GetString()!;
+        Assert.True((await other.TwoFactor.FinishSecondFactorAsync(Request(), challenge, Now(secret), null)).Success);
+    }
+
+    [Fact]
+    public async Task AddingAPasskey_WithAPasswordResetMeanwhile_IsRefused()
+    {
+        var (slow, other, alice) = await RacingAResetAsync();
+        var start = await slow.TwoFactor.BeginPasskeyRegistrationAsync(Request(), alice.Id);
+        var credential = new SoftwareAuthenticator().Create(start.PasskeyOptions!.Value);
+        Assert.True(await other.Auth.SetPasswordAsync(alice.Id, "a-brand-new-password"));
+
+        var (passkey, _, error) = await slow.TwoFactor.FinishPasskeyRegistrationAsync(Request(), alice.Id, start.Challenge, "Laptop", credential, Password, null);
+
+        Assert.Null(passkey);
+        Assert.NotNull(error);
+        Assert.Empty(await other.Db.Passkeys.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task TurningTheAppOn_FromASessionAResetHasEnded_IsRefused()
+    {
+        var kit = new Kit();
+        var alice = kit.User("alice");
+        var session = await Passwords.CreateSessionAsync(kit.Db, alice.Id, 7, CancellationToken.None);
+        var (secret, _, _) = await kit.TwoFactor.BeginTotpAsync(Request(), alice.Id, Password, null);
+        Assert.True(await kit.Auth.SetPasswordAsync(alice.Id, "a-brand-new-password"));
+
+        Assert.Null(await kit.TwoFactor.ConfirmTotpAsync(alice.Id, Now(secret!), $"Bearer {session}"));
+        Assert.False((await kit.TwoFactor.StatusAsync(alice.Id)).Enabled);
+    }
+
+    [Fact]
+    public async Task TwoFirstSignIns_OnAnOldHash_BothWork()
+    {
+        var name = Guid.NewGuid().ToString();
+        var setup = new Kit(name);
+        setup.Db.LocalUsers.Add(new LocalUser { Username = "andy", PasswordHash = BCrypt.Net.BCrypt.HashPassword(Password, workFactor: 4) });
+        await setup.Db.SaveChangesAsync();
+        var slow = new Kit(name);
+        _ = await slow.Db.LocalUsers.SingleAsync();
+
+        Assert.True((await setup.Auth.LoginAsync("andy", Password)).Success);
+        Assert.True((await slow.Auth.LoginAsync("andy", Password)).Success);
+    }
+
+    // ---- guessing the password from a stolen session ----
+
+    [Theory]
+    [InlineData("change")]
+    [InlineData("totp")]
+    [InlineData("codes")]
+    [InlineData("passkey")]
+    public async Task WrongPasswords_AreCounted_WhicheverChangeIsTried(string then)
+    {
+        var name = Guid.NewGuid().ToString();
+        var kit = new Kit(name);
+        var alice = kit.User("alice");
+        var bob = kit.User("bob");
+        for (var i = 0; i < PasswordChecks.MaxFailures; i++)
+        {
+            Assert.Equal("Your current password isn't right.", await kit.Auth.ChangePasswordAsync(alice.Id, "a-wrong-password", "a-brand-new-password"));
+        }
+
+        // Another replica, and the right password: neither helps.
+        var replica = new Kit(name);
+        alice.TwoFactorEnabled = then == "codes";
+        await kit.Db.SaveChangesAsync();
+        var error = then switch
+        {
+            "change" => await replica.Auth.ChangePasswordAsync(alice.Id, Password, "a-brand-new-password"),
+            "totp" => await replica.TwoFactor.DisableTotpAsync(Request(), alice.Id, Password, null),
+            "codes" => (await replica.TwoFactor.NewRecoveryCodesAsync(Request(), alice.Id, Password, null)).Error,
+            _ => await replica.TwoFactor.RemovePasskeyAsync(Request(), alice.Id, Guid.NewGuid(), Password, null)
+        };
+        Assert.Equal(PasswordChecks.TooMany, error);
+        Assert.Null(await replica.Auth.ChangePasswordAsync(bob.Id, Password, "a-brand-new-password"));
+
+        foreach (var attempt in kit.Db.AuthChallenges)
+        {
+            attempt.CreatedUtc -= PasswordChecks.Window;
+        }
+
+        await kit.Db.SaveChangesAsync();
+        Assert.Null(await new Kit(name).Auth.ChangePasswordAsync(alice.Id, Password, "a-brand-new-password"));
+    }
+
+    [Fact]
+    public async Task SettingUpTheApp_NeedsThePassword_AndTheSecondFactorOnceThatsOn()
+    {
+        var kit = new Kit();
+        var alice = kit.User("alice");
+        Assert.Equal("The password is wrong.", (await kit.TwoFactor.BeginTotpAsync(Request(), alice.Id, "wrong", null)).Error);
+        Assert.Equal("The password is wrong.", (await kit.TwoFactor.BeginTotpAsync(Request(), alice.Id, null, null)).Error);
+        Assert.Null(alice.TotpSecret);
+
+        // With a passkey, two-factor is on already.
+        alice.TwoFactorEnabled = true;
+        await kit.Db.SaveChangesAsync();
+        var refused = await kit.TwoFactor.BeginTotpAsync(Request(), alice.Id, Password, null);
+        Assert.NotNull(refused.Error);
+        Assert.Null(refused.Secret);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SettingUpTheApp_HasToBeFinishedSoon_AndNotFromBeforeThePasswordWasNeeded(bool fromBefore)
+    {
+        var kit = new Kit();
+        var alice = kit.User("alice");
+        var (secret, _, _) = await kit.TwoFactor.BeginTotpAsync(Request(), alice.Id, Password, null);
+        alice.TotpStartedUtc = fromBefore ? null : DateTimeOffset.UtcNow - TwoFactor.TotpSetUpLasts;
+        await kit.Db.SaveChangesAsync();
+
+        Assert.Null(await kit.TwoFactor.ConfirmTotpAsync(alice.Id, Now(secret!)));
+        Assert.False((await kit.TwoFactor.StatusAsync(alice.Id)).Enabled);
+    }
+
+    [Fact]
+    public async Task WrongPasswords_FromAStolenSession_DontKeepTheOwnerOut()
+    {
+        var kit = new Kit();
+        var alice = kit.User("alice");
+        for (var i = 0; i <= PasswordChecks.MaxFailures; i++)
+        {
+            var error = await kit.Auth.ChangePasswordAsync(alice.Id, "a-wrong-password", "a-brand-new-password", "Bearer stolen");
+            Assert.Equal(i == PasswordChecks.MaxFailures, error == PasswordChecks.TooMany);
+        }
+
+        Assert.Null(await kit.Auth.ChangePasswordAsync(alice.Id, Password, "a-brand-new-password", "Bearer her-own"));
+    }
+
+    [Fact]
+    public async Task RightPasswords_AreNotCounted()
+    {
+        var kit = new Kit();
+        var alice = kit.User("alice");
+        for (var i = 0; i < PasswordChecks.MaxFailures * 2; i++)
+        {
+            Assert.Equal("Passkey not found.", await kit.TwoFactor.RemovePasskeyAsync(Request(), alice.Id, Guid.NewGuid(), Password, null));
+        }
+
+        Assert.Empty(kit.Db.AuthChallenges);
+    }
+
+    [Fact]
+    public void TooManyWrongPasswords_Answers429_AndSaysWhenToTryAgain()
+    {
+        var api = new Kit().AuthApi();
+        Assert.IsType<BadRequestObjectResult>(api.Refused("Your current password isn't right."));
+        Assert.Equal(429, Assert.IsType<ObjectResult>(api.Refused(PasswordChecks.TooMany)).StatusCode);
+        Assert.Equal("600", api.Response.Headers.RetryAfter);
+        Assert.Equal(429, Assert.IsType<ObjectResult>(api.Refused(TwoFactor.TooManyFailures)).StatusCode);
     }
 
     // ---- admins ----
@@ -519,13 +720,13 @@ public sealed class TwoFactorTests
         /// </summary>
         public async Task<string> EnableTotpAsync(LocalUser user, bool skipCurrentStep = false)
         {
-            var (secret, _) = (await TwoFactor.BeginTotpAsync(Request(), user.Id))!.Value;
+            var (secret, _, _) = await TwoFactor.BeginTotpAsync(Request(), user.Id, Password, user.TwoFactorEnabled ? await StepUpAsync(user, RecoveryCodes[^1]) : null);
             var step = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 30 - (skipCurrentStep ? 1 : 0);
-            RecoveryCodes = (await TwoFactor.ConfirmTotpAsync(user.Id, CodeAt(secret, step)))!;
-            return secret;
+            RecoveryCodes = (await TwoFactor.ConfirmTotpAsync(user.Id, CodeAt(secret!, step)))!;
+            return secret!;
         }
 
-        public async Task<string> ChallengeAsync(LocalUser user) => (await TwoFactor.BeginSecondFactorAsync(Request(), user.Id)).Challenge;
+        public async Task<string> ChallengeAsync(LocalUser user) => (await TwoFactor.BeginSecondFactorAsync(Request(), user.Id, Passwords.Digest(user.PasswordHash))).Challenge;
 
         /// <summary>A step-up challenge for <paramref name="user"/>, answered with <paramref name="code"/>.</summary>
         public async Task<StepUp> StepUpAsync(LocalUser user, string code) => new((await TwoFactor.BeginStepUpAsync(Request(), user.Id)).Challenge, code, null);

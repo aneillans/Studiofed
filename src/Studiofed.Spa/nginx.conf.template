@@ -11,10 +11,22 @@ upstream api {
   server ${API_UPSTREAM} resolve;
 }
 
+# TLS ends at a proxy in front of this one, which says so. Without one, the scheme is this request's.
+map $http_x_forwarded_proto $forwarded_proto {
+  default $scheme;
+  "~*^https(,|$)" https;
+}
+
 server {
-  listen 80;
+  # Not 80: the container doesn't run as root.
+  listen 8080;
   server_name _;
+  # Redirects such as /posts to /posts/ keep the address the browser used: this port is only reachable from inside.
+  absolute_redirect off;
   client_max_body_size 256m;
+
+  include /etc/nginx/snippets/proxy.conf;
+  include /etc/nginx/conf.d/snippets/page-headers.conf;
 
   # Liveness for the SPA container itself. The API's own health is at /api/health/{live,ready}.
   location = /healthz {
@@ -36,20 +48,19 @@ server {
     ssi on;
     ssi_silent_errors on;
     add_header Cache-Control "no-cache";
+    include /etc/nginx/conf.d/snippets/page-headers.conf;
   }
 
   # Written at container start (API address, version), so caches must not keep an old copy.
   location = /env-config.js {
     root /usr/share/nginx/html;
     add_header Cache-Control "no-store";
+    include /etc/nginx/conf.d/snippets/page-headers.conf;
   }
 
   location /api/embed/head {
     internal;
     proxy_pass http://api;
-    proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_connect_timeout 2s;
     proxy_read_timeout 3s;
     proxy_cache media;
@@ -70,8 +81,6 @@ server {
   # cache lifetimes come from the API's Cache-Control headers.
   location /api/media/ {
     proxy_pass http://api;
-    proxy_set_header Host $http_host;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_cache media;
     proxy_cache_bypass $http_authorization;
     proxy_no_cache $http_authorization;
@@ -81,97 +90,92 @@ server {
     proxy_cache_revalidate on;
     proxy_cache_use_stale error timeout updating;
     add_header X-Cache-Status $upstream_cache_status;
+    include /etc/nginx/snippets/api-headers.conf;
   }
 
   location ~ ^/api/users/[^/]+/avatar$ {
     proxy_pass http://api;
-    proxy_set_header Host $http_host;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_cache media;
     proxy_cache_lock on;
     proxy_cache_use_stale error timeout updating;
     add_header X-Cache-Status $upstream_cache_status;
+    include /etc/nginx/snippets/api-headers.conf;
   }
 
   location /api/ {
     proxy_pass http://api/api/;
-    # HTTP/1.0 (nginx's default) makes Kestrel refuse a POST with no body and no length, as scripts send.
-    proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    include /etc/nginx/snippets/api-headers.conf;
   }
 
   # OAuth: apps swap codes and refresh or revoke tokens with the API. /oauth/authorize is the app's consent page.
   location ~ ^/oauth/(token|revoke)$ {
     proxy_pass http://api;
-    proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    include /etc/nginx/snippets/api-headers.conf;
   }
 
   location /.well-known/ {
     proxy_pass http://api/.well-known/;
-    proxy_set_header Host $http_host;
+    include /etc/nginx/snippets/api-headers.conf;
   }
 
   location /users/ {
     proxy_pass http://api/users/;
-    proxy_set_header Host $http_host;
+    include /etc/nginx/snippets/api-headers.conf;
   }
 
   # The relay actor, post objects (the ids federated posts carry) and NodeInfo are served by the API.
   location = /actor {
     proxy_pass http://api/actor;
-    proxy_set_header Host $http_host;
+    include /etc/nginx/snippets/api-headers.conf;
   }
 
   location /actor/ {
     proxy_pass http://api/actor/;
-    proxy_set_header Host $http_host;
+    include /etc/nginx/snippets/api-headers.conf;
   }
 
   location /posts/ {
     proxy_pass http://api/posts/;
-    proxy_set_header Host $http_host;
+    include /etc/nginx/snippets/api-headers.conf;
   }
 
   # Custom emoji objects (the ids federated Emoji tags carry); their images are under /api/media/.
   location /emojis/ {
     proxy_pass http://api/emojis/;
-    proxy_set_header Host $http_host;
+    include /etc/nginx/snippets/api-headers.conf;
   }
 
   location /nodeinfo/ {
     proxy_pass http://api/nodeinfo/;
-    proxy_set_header Host $http_host;
+    include /etc/nginx/snippets/api-headers.conf;
   }
 
   # Addresses a Pixelfed server used, for servers that replaced one (see docs/MIGRATING_FROM_PIXELFED.md). The
   # API answers 404 unless Federation:PixelfedCompatibility is on, and none of them are pages of this app.
   location /p/ {
     proxy_pass http://api/p/;
-    proxy_set_header Host $http_host;
+    include /etc/nginx/snippets/api-headers.conf;
   }
 
   location = /f/inbox {
     proxy_pass http://api/f/inbox;
-    proxy_set_header Host $http_host;
+    include /etc/nginx/snippets/api-headers.conf;
   }
 
   location /i/web/ {
     proxy_pass http://api/i/web/;
-    proxy_set_header Host $http_host;
+    include /etc/nginx/snippets/api-headers.conf;
   }
 
   location /storage/ {
     proxy_pass http://api/storage/;
-    proxy_set_header Host $http_host;
+    include /etc/nginx/snippets/api-headers.conf;
   }
 
   # Pixelfed collections, which the import turns into albums.
   location ~ ^/c/[0-9]+$ {
     proxy_pass http://api;
-    proxy_set_header Host $http_host;
+    include /etc/nginx/snippets/api-headers.conf;
   }
 }
 

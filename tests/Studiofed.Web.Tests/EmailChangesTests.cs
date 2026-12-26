@@ -469,8 +469,9 @@ public sealed class EmailChangesTests
 
         public async Task<IReadOnlyList<string>> EnableTotpAsync(LocalUser user)
         {
-            var (secret, _) = (await TwoFactor.BeginTotpAsync(Request(), user.Id))!.Value;
-            return (await TwoFactor.ConfirmTotpAsync(user.Id, Totp.Code(Totp.FromBase32(secret), DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 30)))!;
+            var (secret, _, error) = await TwoFactor.BeginTotpAsync(Request(), user.Id, Password, null);
+            Assert.Null(error);
+            return (await TwoFactor.ConfirmTotpAsync(user.Id, Totp.Code(Totp.FromBase32(secret!), DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 30)))!;
         }
 
         public ApiEmailController Api(LocalUser? viewer) => new(new Viewers(viewer), Changes) { ControllerContext = InteractionKit.Context() };

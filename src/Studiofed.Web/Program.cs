@@ -7,6 +7,7 @@ using Studiofed.Web.Middleware;
 using Studiofed.Web.Options;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Console;
 using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 using Studiofed.Web.Telemetry;
@@ -19,6 +20,14 @@ var command = args is [MigrateCommand or PixelfedImportCommand.Name or PixelfedC
 var commandArgs = command is null ? [] : args[1..];
 var builder = WebApplication.CreateBuilder(command is null ? args : []);
 builder.AddStudiofedTelemetry();
+
+// Log text can come from other servers and from requests, so the console writes each entry's line breaks escaped. A
+// formatter named in the configuration (Logging:Console:FormatterName) is used instead.
+if (!builder.Environment.IsDevelopment())
+{
+    builder.Logging.AddConsoleFormatter<EscapingConsoleFormatter, ConsoleFormatterOptions>();
+    builder.Services.PostConfigure<ConsoleLoggerOptions>(options => options.FormatterName ??= EscapingConsoleFormatter.FormatterName);
+}
 
 builder.Services.AddControllers(options =>
 {
@@ -176,6 +185,15 @@ builder.Services.AddHttpClient(Studiofed.Web.Controllers.TelemetryController.Htt
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, cancellationToken) =>
+    {
+        if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var wait))
+        {
+            context.HttpContext.Response.Headers.RetryAfter = ((int)Math.Ceiling(wait.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        await context.HttpContext.Response.WriteAsJsonAsync(new { error = "Too many requests. Wait a minute, then try again." }, cancellationToken);
+    };
     options.AddPolicy(Studiofed.Web.Controllers.TelemetryController.RateLimitPolicy, context =>
     {
         var perMinute = context.RequestServices.GetRequiredService<IOptions<TelemetryOptions>>().Value.Browser.RequestsPerMinute;
@@ -223,6 +241,14 @@ builder.Services.AddCors(options =>
 });
 
 var app = builder.Build();
+
+// Without it every id, link and email would follow the request's Host. Commands that need it check for themselves.
+if (command is null && app.Environment.IsProduction() && string.IsNullOrWhiteSpace(app.Services.GetRequiredService<IOptions<FederationOptions>>().Value.PublicBaseUrl))
+{
+    app.Logger.LogCritical("Set Federation:PublicBaseUrl to this server's public address, such as https://photos.example. If the server has been running without it, give the address its accounts and posts already use, http or https included: other servers know them by it.");
+    await app.DisposeAsync();
+    return 1;
+}
 
 if (app.Services.GetRequiredService<IOptions<RegistrationOptions>>().Value.RequireEmailConfirmation
     && !app.Services.GetRequiredService<IOptions<EmailOptions>>().Value.Enabled)

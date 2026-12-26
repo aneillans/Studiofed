@@ -223,6 +223,22 @@ public sealed class AccountsTests
     }
 
     [Fact]
+    public async Task DeletingYourOwnAccount_CountsWrongPasswords()
+    {
+        var h = new Harness();
+        var alice = new LocalUser { Username = "alice", PasswordHash = Passwords.Hash("correct horse") };
+        h.Db.LocalUsers.Add(alice);
+        await h.Db.SaveChangesAsync();
+        for (var i = 0; i < PasswordChecks.MaxFailures; i++)
+        {
+            Assert.Equal("Current password is incorrect.", await h.Accounts.DeleteOwnAsync(h.Request, alice.Id, "alice", "wrong"));
+        }
+
+        Assert.Equal(PasswordChecks.TooMany, await h.Accounts.DeleteOwnAsync(h.Request, alice.Id, "alice", "correct horse"));
+        Assert.Null(alice.DeletedUtc);
+    }
+
+    [Fact]
     public async Task DeleteOwn_NeedsTheUsernameAndPassword_AndAnotherAdmin()
     {
         var h = new Harness();

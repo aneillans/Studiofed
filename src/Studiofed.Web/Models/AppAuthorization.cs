@@ -22,6 +22,13 @@ public sealed class OAuthApp
     /// </summary>
     public bool TokensDoNotExpire { get; set; }
 
+    /// <summary>
+    /// Whether the app can keep its secret, so has to send it to get, renew or revoke tokens (RFC 6749 §3.2.1). Apps in
+    /// a browser or on a phone can't, and use PKCE. Null when the app didn't say as it registered: then each approval
+    /// goes by how its code was swapped (<see cref="AppToken.SecretRequired"/>).
+    /// </summary>
+    public bool? Confidential { get; set; }
+
     public DateTimeOffset CreatedUtc { get; set; } = DateTimeOffset.UtcNow;
 }
 
@@ -45,7 +52,7 @@ public sealed class OAuthCode
 
 /// <summary>
 /// What an app, or a person's own script, can use to act for them. An app's token expires and is renewed with its
-/// refresh token, which changes each time it's used; a personal token (no app) never expires. Both are kept only as
+/// refresh token, for new ones in a row of their own; a personal token (no app) never expires. Both are kept only as
 /// hashes and stop working when revoked, or when the account is suspended or deleted.
 /// </summary>
 public sealed class AppToken
@@ -65,6 +72,30 @@ public sealed class AppToken
     public DateTimeOffset? AccessExpiresUtc { get; set; }
     public string? RefreshTokenHash { get; set; }
     public DateTimeOffset? RefreshExpiresUtc { get; set; }
+
+    /// <summary>The approval an app's token comes from, shared by every token renewed from it: its code's id.</summary>
+    public Guid? GrantId { get; set; }
+
+    /// <summary>When these tokens were given out. <see cref="CreatedUtc"/> is when the person approved the app.</summary>
+    public DateTimeOffset? IssuedUtc { get; set; }
+
+    /// <summary>
+    /// The token this one renews, until this one is first used. Until then the app may not have received it, so the
+    /// earlier one keeps working.
+    /// </summary>
+    public Guid? ReplacesId { get; set; }
+
+    /// <summary>
+    /// The token this one was renewed from. Two renewed from the same one may both be used, as when an app asks twice at
+    /// once; if both are then renewed again, one is in someone else's hands.
+    /// </summary>
+    public Guid? RenewedFromId { get; set; }
+
+    /// <summary>Renewing or revoking this token takes the app's secret: that was what proved whose the code was.</summary>
+    public bool SecretRequired { get; set; }
+
+    /// <summary>When a renewed token was first used in place of this one, which ended it.</summary>
+    public DateTimeOffset? ReplacedUtc { get; set; }
     public DateTimeOffset CreatedUtc { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? LastUsedUtc { get; set; }
     public DateTimeOffset? RevokedUtc { get; set; }

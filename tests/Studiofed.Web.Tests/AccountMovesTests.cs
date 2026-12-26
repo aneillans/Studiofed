@@ -55,6 +55,38 @@ public sealed class AccountMovesTests
     }
 
     [Fact]
+    public async Task Move_WithAPasswordResetMeanwhile_IsRefused()
+    {
+        var kit = new Kit();
+        var alice = kit.User("alice", password: "correct horse battery");
+        kit.Remote.Aliases[NewHome] = [$"{Base}/users/alice"];
+        // Another request resets it after this one has read the account.
+        await using (var other = new AppDbContext(kit.Options))
+        {
+            (await other.LocalUsers.SingleAsync(x => x.Id == alice.Id)).PasswordHash = Passwords.Hash("a-brand-new-password");
+            await other.SaveChangesAsync();
+        }
+
+        Assert.Equal("Current password is incorrect.", await kit.Moves.MoveAsync(Request(), alice.Id, "@alice@new.example", "correct horse battery"));
+
+        Assert.Null(kit.Db.LocalUsers.AsNoTracking().Single(x => x.Id == alice.Id).MovedToUri);
+        Assert.Empty(kit.Db.FederatedActivities);
+    }
+
+    [Fact]
+    public async Task Move_CountsWrongPasswords()
+    {
+        var kit = new Kit();
+        var alice = kit.User("alice", password: "correct horse battery");
+        for (var i = 0; i < PasswordChecks.MaxFailures; i++)
+        {
+            Assert.Equal("Current password is incorrect.", await kit.Moves.MoveAsync(Request(), alice.Id, "@alice@new.example", "wrong"));
+        }
+
+        Assert.Equal(PasswordChecks.TooMany, await kit.Moves.MoveAsync(Request(), alice.Id, "@alice@new.example", "correct horse battery"));
+    }
+
+    [Fact]
     public async Task Move_RedirectsTheActor_SendsMoveToFollowersAndRelays_AndMovesLocalFollowers()
     {
         var kit = new Kit(relays: ["https://relay.example/inbox"]);

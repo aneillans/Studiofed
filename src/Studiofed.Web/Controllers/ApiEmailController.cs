@@ -39,7 +39,7 @@ public sealed class ApiEmailController(IAuthService authService, EmailChanges ch
         }
 
         var result = await changes.RequestAsync(Request, viewer.Id, body.Email, body.Password, body.StepUp, cancellationToken);
-        return result.Error is { } error ? BadRequest(new { error })
+        return result.Error is { } error ? this.Refused(error)
             : result.Outcome == EmailChangeOutcome.Changed ? Ok(new { status = "changed" })
             : Accepted(new { status = "confirm-email" });
     }

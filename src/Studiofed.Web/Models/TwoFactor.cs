@@ -41,7 +41,10 @@ public enum AuthChallengeKind
     PasskeyRegistration,
 
     /// <summary>A signed-in account proving a second factor again before changing its two-factor settings.</summary>
-    StepUp
+    StepUp,
+
+    /// <summary>Not a challenge: a wrong password given by a signed-in account, kept to be counted (see <see cref="Services.PasswordChecks"/>).</summary>
+    PasswordCheck
 }
 
 /// <summary>
@@ -59,6 +62,13 @@ public sealed class AuthChallenge
 
     /// <summary>The WebAuthn options sent to the browser, which the answer is checked against.</summary>
     public string? OptionsJson { get; set; }
+
+    /// <summary>
+    /// For <see cref="AuthChallengeKind.SecondFactor"/>, the password it was started with
+    /// (<see cref="Services.Passwords.Digest"/>); for <see cref="AuthChallengeKind.PasswordCheck"/>, the session that
+    /// tried (<see cref="Services.Passwords.SessionHash"/>).
+    /// </summary>
+    public string? BoundTo { get; set; }
     public int FailedAttempts { get; set; }
     public DateTimeOffset CreatedUtc { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset ExpiresUtc { get; set; }

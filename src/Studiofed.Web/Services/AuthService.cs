@@ -17,6 +17,9 @@ public sealed class AuthService(
     /// <summary>How often one account can be sent a password reset email.</summary>
     public static readonly TimeSpan PasswordResetCooldown = TimeSpan.FromMinutes(5);
 
+    private const string WrongLogin = "Invalid username/email or password.";
+    private const string WrongCurrent = "Your current password isn't right.";
+
     // Checked when there's no account (or no password) to check against, so a wrong username costs as much time as
     // a wrong password and the timing doesn't say which usernames exist.
     private static readonly Lazy<string> DummyHash = new(() => Passwords.Hash(Convert.ToBase64String(RandomNumberGenerator.GetBytes(16))));
@@ -34,10 +37,24 @@ public sealed class AuthService(
             user = await userRepository.FindIncludingInactiveAsync(normalized, cancellationToken);
         }
 
-        // One hash check whatever the account's state, so the time taken doesn't say whether the username exists.
+        // Not an account yet, but perhaps a sign-up still waiting on something. The two never share a name or address.
         var storedHash = user?.PasswordHash;
-        var hasPassword = !string.IsNullOrWhiteSpace(storedHash);
-        var passwordMatches = VerifyPassword(password, hasPassword ? storedHash! : DummyHash.Value) && hasPassword;
+        var signUp = string.IsNullOrWhiteSpace(storedHash) ? await PendingSignUpAsync(normalized, cancellationToken) : null;
+
+        // One hash check whichever it is, or neither, so the time taken doesn't say whether the name or address is known.
+        var knownHash = signUp?.PasswordHash ?? storedHash;
+        var hasPassword = !string.IsNullOrWhiteSpace(knownHash);
+        var passwordMatches = VerifyPassword(password, hasPassword ? knownHash! : DummyHash.Value) && hasPassword;
+        if (hasPassword && !passwordMatches)
+        {
+            Passwords.SpendMissingRounds(password, knownHash!);
+        }
+
+        if (signUp is not null)
+        {
+            // Say what it's waiting on, to whoever knows its password.
+            return passwordMatches ? StillWaiting(signUp) : new AuthResult(false, WrongLogin, null, null);
+        }
 
         if (user is { SuspendedUtc: not null, DeletedUtc: null } && passwordMatches)
         {
@@ -46,70 +63,61 @@ public sealed class AuthService(
 
         if (user is null || !user.IsActive || !passwordMatches)
         {
-            // Not an account yet, but perhaps a sign-up still waiting on something: say what, to whoever knows its password.
-            if (await PendingSignUpAsync(normalized, password, cancellationToken) is { } pending)
-            {
-                return pending;
-            }
-
-            return new AuthResult(false, "Invalid username/email or password.", null, null);
+            return new AuthResult(false, WrongLogin, null, null);
         }
 
-        // Accounts imported from Pixelfed arrive with its bcrypt hashes; the first sign-in moves them to ours.
-        if (IsBcrypt(storedHash!))
+        // Accounts imported from Pixelfed arrive with its bcrypt hashes, and older ones of ours have fewer rounds: signing
+        // in replaces them.
+        var ours = Passwords.NeedsRehash(storedHash!) ? HashPassword(password) : null;
+        string? token = null;
+        var refused = await AccountLock.RunAsync(dbContext, user, async () =>
         {
-            var ours = HashPassword(password);
-            var replaced = await AccountLock.RunAsync(dbContext, user, async () =>
+            // The password may have been reset, which ends every session, while this one was being checked.
+            if (!user.IsActive || !Passwords.StillMatches(password, storedHash, user.PasswordHash))
             {
-                if (!Passwords.StillMatches(password, storedHash, user.PasswordHash))
-                {
-                    return "Invalid username/email or password.";
-                }
-
-                // Another sign-in may have done it already.
-                if (user.PasswordHash == storedHash)
-                {
-                    user.PasswordHash = ours;
-                    await userRepository.UpdateAsync(user, cancellationToken);
-                }
-
-                return null;
-            }, cancellationToken);
-            if (replaced is not null)
-            {
-                return new AuthResult(false, replaced, null, null);
+                return WrongLogin;
             }
+
+            // Another sign-in may have replaced it already.
+            if (ours is not null && user.PasswordHash == storedHash)
+            {
+                user.PasswordHash = ours;
+                await userRepository.UpdateAsync(user, cancellationToken);
+            }
+
+            if (!user.TwoFactorEnabled)
+            {
+                token = await CreateSessionTokenAsync(user.Id, cancellationToken);
+            }
+
+            return null;
+        }, cancellationToken);
+        if (refused is not null)
+        {
+            return new AuthResult(false, refused, null, null);
         }
 
         // No session yet: the second factor finishes signing in. The user goes back to the caller, never to the client.
-        if (user.TwoFactorEnabled)
-        {
-            return new AuthResult(false, "Enter a code from your authenticator app or a recovery code, or use a passkey.", null, BuildAuthUser(user), SignUpCodes.TwoFactorRequired);
-        }
-
-        var token = await CreateSessionTokenAsync(user.Id, cancellationToken);
-        var authUser = BuildAuthUser(user);
-        return new AuthResult(true, null, token, authUser);
+        return token is null
+            ? new AuthResult(false, "Enter a code from your authenticator app or a recovery code, or use a passkey.", null, BuildAuthUser(user), SignUpCodes.TwoFactorRequired, Passwords.Digest(user.PasswordHash))
+            : new AuthResult(true, null, token, BuildAuthUser(user));
     }
 
-    private async Task<AuthResult?> PendingSignUpAsync(string usernameOrEmail, string password, CancellationToken cancellationToken)
+    private async Task<SignUp?> PendingSignUpAsync(string usernameOrEmail, CancellationToken cancellationToken)
     {
         var lowered = usernameOrEmail.ToLowerInvariant();
         var signUps = dbContext.SignUps.AsNoTracking();
-        var signUp = lowered.Contains('@')
+        return lowered.Contains('@')
             ? await signUps.FirstOrDefaultAsync(x => x.Email == lowered, cancellationToken)
             : await signUps.FirstOrDefaultAsync(x => x.NormalizedUsername == lowered, cancellationToken);
-        if (signUp is null || !VerifyPassword(password, signUp.PasswordHash))
-        {
-            return null;
-        }
+    }
 
-        return signUp.EmailConfirmedUtc is null
+    private static AuthResult StillWaiting(SignUp signUp)
+        => signUp.EmailConfirmedUtc is null
             ? new AuthResult(false, "Confirm your email address first: follow the link in the email we sent.", null, null, SignUpCodes.EmailUnconfirmed)
             : signUp.State == SignUpState.AwaitingInfo
                 ? new AuthResult(false, "We've asked you a question about your application: check your email.", null, null, SignUpCodes.AwaitingInfo)
                 : new AuthResult(false, "Your account is waiting for an admin's approval. You'll get an email when it's ready.", null, null, SignUpCodes.PendingApproval);
-    }
 
     public async Task<AuthUser?> GetUserFromBearerTokenAsync(string? authorizationHeader, CancellationToken cancellationToken = default)
     {
@@ -162,11 +170,15 @@ public sealed class AuthService(
             return;
         }
 
-        var tokenHash = HashToken(authorizationHeader["Bearer ".Length..].Trim());
-        var session = await dbContext.UserSessions.FirstOrDefaultAsync(x => x.TokenHash == tokenHash && x.RevokedUtc == null, cancellationToken);
-        if (session is not null)
+        await EndSessionAsync(HashToken(authorizationHeader["Bearer ".Length..].Trim()), cancellationToken);
+    }
+
+    public async Task EndSessionAsync(string? session, CancellationToken cancellationToken = default)
+    {
+        var tokenHash = session?.ToUpperInvariant();
+        if (await dbContext.UserSessions.FirstOrDefaultAsync(x => x.TokenHash == tokenHash && x.RevokedUtc == null, cancellationToken) is { } stored)
         {
-            session.RevokedUtc = DateTimeOffset.UtcNow;
+            stored.RevokedUtc = DateTimeOffset.UtcNow;
             await dbContext.SaveChangesAsync(cancellationToken);
         }
     }
@@ -174,9 +186,14 @@ public sealed class AuthService(
     public async Task<string?> ChangePasswordAsync(Guid userId, string currentPassword, string newPassword, string? keepAuthorizationHeader = null, CancellationToken cancellationToken = default)
     {
         var user = await userRepository.FindByIdAsync(userId, cancellationToken);
-        if (user is null || string.IsNullOrWhiteSpace(user.PasswordHash) || !VerifyPassword(currentPassword, user.PasswordHash))
+        if (user is null)
         {
-            return "Your current password isn't right.";
+            return WrongCurrent;
+        }
+
+        if (await PasswordChecks.RunAsync(dbContext, user, keepAuthorizationHeader, currentPassword, WrongCurrent, cancellationToken) is { } error)
+        {
+            return error;
         }
 
         if (newPassword.Length < authOptions.Value.MinPasswordLength)
@@ -195,7 +212,7 @@ public sealed class AuthService(
             // It may have been reset while the old one was being checked.
             if (!Passwords.StillMatches(currentPassword, proven, user.PasswordHash))
             {
-                return "Your current password isn't right.";
+                return WrongCurrent;
             }
 
             user.PasswordHash = hash;
@@ -378,8 +395,6 @@ public sealed class AuthService(
     private static string HashPassword(string password) => Passwords.Hash(password);
 
     private static bool VerifyPassword(string password, string storedHash) => Passwords.Verify(password, storedHash);
-
-    private static bool IsBcrypt(string storedHash) => Passwords.IsBcrypt(storedHash);
 
     private static string HashToken(string rawToken) => Passwords.HashToken(rawToken);
 

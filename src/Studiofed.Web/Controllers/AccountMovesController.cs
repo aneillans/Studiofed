@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Studiofed.Web.Services;
 
 namespace Studiofed.Web.Controllers;
@@ -28,6 +29,7 @@ public sealed class AccountMovesController(AccountMoves moves, IAuthService auth
 
     /// <summary>Moves this account to another, confirmed with the password. The other account must list this one as an alias.</summary>
     [HttpPost("/api/profile/move")]
+    [EnableRateLimiting(ApiAuthController.SignInRateLimitPolicy)]
     public Task<IActionResult> Move([FromBody] MoveRequest body, CancellationToken cancellationToken)
         => SignedInAsync(async user => Result(await moves.MoveAsync(Request, user.Id, body.Handle, body.Password, cancellationToken)), cancellationToken);
 
@@ -40,7 +42,7 @@ public sealed class AccountMovesController(AccountMoves moves, IAuthService auth
             return NoContent();
         }, cancellationToken);
 
-    private IActionResult Result(string? error) => error is null ? NoContent() : BadRequest(new { error });
+    private IActionResult Result(string? error) => error is null ? NoContent() : this.Refused(error);
 
     private async Task<IActionResult> SignedInAsync(Func<AuthUser, Task<IActionResult>> action, CancellationToken cancellationToken)
     {
