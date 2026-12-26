@@ -352,7 +352,7 @@ public sealed class FollowMessagesTests
         await Relays(db).UnsubscribeAsync(Request(), relay.Id);
 
         var sent = await db.FederatedActivities.ToListAsync();
-        Assert.All(sent.Where(x => x.Type is "Follow" or "Accept"), x => Assert.Equal(DeliveryStates.Cancelled, x.DeliveryStatus));
+        Assert.All(sent.Where(x => x.Type is "Follow" or "Accept"), x => Assert.Equal(DeliveryStates.Withdrawn, x.DeliveryStatus));
         foreach (var pair in new[] { ("Follow", "Undo", "follow:"), ("Accept", "Reject", "follower:"), ("Follow", "Undo", "relay-follow:") })
         {
             Assert.Single(sent.Where(x => x.ObjectKey!.StartsWith(pair.Item3) && (x.Type == pair.Item1 || x.Type == pair.Item2)).Select(x => x.ObjectKey).Distinct());

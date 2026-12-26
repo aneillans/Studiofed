@@ -102,7 +102,8 @@ public static class FollowAnswers
             PayloadJson = JsonSerializer.Serialize(payload),
             Direction = ActivityDirection.Outbound,
             DestinationInbox = follow.RemoteInbox,
-            ObjectKey = follow.ObjectKey()
+            ObjectKey = follow.ObjectKey(),
+            RecipientActorId = follow.RemoteActorId
         });
     }
 }

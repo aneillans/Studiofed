@@ -690,6 +690,352 @@ public sealed class DeliveryQueueingTests
         Assert.True(rows[0].ClaimedUntilUtc > DateTimeOffset.UtcNow);
     }
 
+    // Two edits that overlap: the later one was read before the earlier one was saved.
+    [Fact]
+    public async Task AnEditFromAnOldCopy_ChangesOnlyWhatItNames()
+    {
+        var (db, alice, saves) = New();
+        Follow(db, alice, InteractionKit.Carol);
+        await db.SaveChangesAsync();
+        var post = await CreateAsync(db);
+        await DeliveredAsync(saves);
+        await using var other = saves.NewContext();
+        var old = await new PostgresImageRepository(other).FindAsync(post.Id);
+        await Posting(db).UpdatePostAsync(Request(), post, new PostEdits(Tags: ["sea"], Visibility: PostVisibility.FollowersOnly, License: PhotoLicense.CcBy, Sensitive: true, ContentWarning: "Spiders"));
+
+        var saved = await Posting(other).UpdatePostAsync(Request(), old!, new PostEdits(Caption: "New"));
+
+        Assert.Equal(("New", PostVisibility.FollowersOnly, PhotoLicense.CcBy, "Spiders"), (saved!.Caption, saved.Visibility, saved.License, saved.ContentWarning));
+        Assert.Equal(["sea"], saved.Tags);
+        await using var after = saves.NewContext();
+        var stored = await after.ImagePosts.SingleAsync(x => x.Id == post.Id);
+        Assert.Equal(("New", PostVisibility.FollowersOnly, PhotoLicense.CcBy), (stored.Caption, stored.Visibility, stored.License));
+        var waiting = await after.FederatedActivities.Where(x => x.DeliveryStatus == "pending" && x.DestinationInbox != null && x.Type != "Delete").ToListAsync();
+        Assert.NotEmpty(waiting);
+        Assert.All(waiting, x => Assert.DoesNotContain("activitystreams#Public", x.PayloadJson));
+    }
+
+    [Fact]
+    public async Task AnEditOfAPostThatsGone_SavesAndSendsNothing()
+    {
+        var (db, _, saves) = New();
+        var post = await CreateAsync(db);
+        await using var other = saves.NewContext();
+        var old = await new PostgresImageRepository(other).FindAsync(post.Id);
+        await Posting(db).DeletePostAsync(Request(), post);
+        var before = await other.FederatedActivities.CountAsync();
+
+        Assert.Null(await Posting(other).UpdatePostAsync(Request(), old!, new PostEdits(Caption: "New")));
+
+        Assert.Equal(before, await other.FederatedActivities.CountAsync());
+    }
+
+    [Theory]
+    [InlineData(PostVisibility.Public, true)]
+    [InlineData(PostVisibility.FollowersOnly, false)]
+    public async Task AnEdit_ReachesServersHoldingThePostThroughABoostLikeOrComment_WhileAnyoneCanSeeIt(PostVisibility visibility, bool told)
+    {
+        var (db, alice, saves) = New();
+        var bob = InteractionKit.AddUser(db, "bob");
+        Follow(db, alice, "https://keeps.example/users/carol");
+        Follow(db, bob, "https://viabob.example/users/dave", "https://viabob.example/inbox");
+        foreach (var (name, host) in new[] { ("booster", "booster"), ("liker", "liker"), ("commenter", "commenter"), ("blocked", "blocked"), ("suspended", "suspended"), ("erin", "keeps") })
+        {
+            db.RemoteActors.Add(new RemoteActor { Uri = $"https://{host}.example/{name}", Username = name, Domain = $"{host}.example", Inbox = $"https://{host}.example/{name}/inbox" });
+        }
+
+        await db.SaveChangesAsync();
+        var post = await CreateAsync(db, visibility);
+        await DeliveredAsync(saves);
+        db.AddRange(
+            new AnnounceActivity { PostId = post.Id, LocalUserId = bob.Id, ActivityId = "1" },
+            new AnnounceActivity { PostId = post.Id, RemoteActorId = "https://booster.example/booster", ActivityId = "2" },
+            new LikeActivity { PostId = post.Id, RemoteActorId = "https://liker.example/liker", ActivityId = "3" },
+            new LikeActivity { PostId = post.Id, RemoteActorId = "https://keeps.example/erin", ActivityId = "4" },
+            new LikeActivity { PostId = post.Id, RemoteActorId = "https://blocked.example/blocked", ActivityId = "5" },
+            new LikeActivity { PostId = post.Id, RemoteActorId = "https://suspended.example/suspended", ActivityId = "6" },
+            new Comment { PostId = post.Id, RemoteActorId = "https://commenter.example/commenter", Uri = "https://commenter.example/c", Content = "Nice" },
+            new BlockedUser { RemoteActorId = "https://blocked.example/blocked" },
+            new BlockedDomain { Domain = "suspended.example", Severity = DomainBlockSeverity.Suspend });
+        await db.SaveChangesAsync();
+
+        await Posting(db).UpdatePostAsync(Request(), post, new PostEdits(Caption: "New"));
+
+        // Erin's server has it through Carol, who follows Alice.
+        string[] elsewhere = ["https://booster.example/booster/inbox", "https://commenter.example/commenter/inbox", "https://liker.example/liker/inbox", "https://viabob.example/inbox"];
+        Assert.Equal(
+            ((string[])["https://keeps.example/users/carol/inbox", .. told ? elsewhere : []]).Order().Select(x => ("Update", x)),
+            await DeliveredAsync(saves));
+    }
+
+    [Theory]
+    [InlineData(PostVisibility.FollowersOnly, true)]
+    [InlineData(PostVisibility.Unlisted, false)]
+    [InlineData(null, true)]
+    public async Task ServersWhoseFollowersHaveLeft_HearWhenAPostIsRestrictedOrDeleted_Once(PostVisibility? visibility, bool told)
+    {
+        const string left = "https://left.example/users/dave/inbox";
+        var (db, alice, saves) = New();
+        Follow(db, alice, "https://keeps.example/users/carol");
+        var dave = Follow(db, alice, "https://left.example/users/dave");
+        // Their server has the post for Carol too.
+        var erin = Follow(db, alice, "https://keeps.example/users/erin");
+        await db.SaveChangesAsync();
+        var post = await CreateAsync(db);
+        await DeliveredAsync(saves);
+        db.FollowRequests.RemoveRange(dave, erin);
+        await db.SaveChangesAsync();
+
+        await (visibility is { } to ? Posting(db).UpdatePostAsync(Request(), post, new PostEdits(Visibility: to)) : Posting(db).DeletePostAsync(Request(), post));
+
+        var sent = await DeliveredAsync(saves);
+        Assert.Equal(told, sent.Contains(("Delete", left)));
+        Assert.DoesNotContain(sent, x => x == ("Update", left));
+        Assert.Equal(visibility is null, sent.Contains(("Delete", "https://keeps.example/users/erin/inbox")));
+        if (visibility == PostVisibility.FollowersOnly)
+        {
+            // It knows by now.
+            await Posting(db).UpdatePostAsync(Request(), post, new PostEdits(Visibility: PostVisibility.Private));
+            Assert.DoesNotContain(("Delete", left), await DeliveredAsync(saves));
+        }
+    }
+
+    [Fact]
+    public async Task APost_IsFederated_OnceAnotherServerWasSentIt_EvenIfItsTakenBack()
+    {
+        var (db, alice, saves) = New();
+        Follow(db, alice, InteractionKit.Carol);
+        await db.SaveChangesAsync();
+        var kept = await CreateAsync(db, PostVisibility.Private);
+        var post = await CreateAsync(db, PostVisibility.FollowersOnly);
+        // On its way, which the page of a post that's just been made already says.
+        Assert.True(await Posting(db).IsFederatedAsync(post));
+
+        await DeliveredAsync(saves);
+        Assert.True(await Posting(db).IsFederatedAsync(post));
+        Assert.False(await Posting(db).IsFederatedAsync(kept));
+
+        await Posting(db).UpdatePostAsync(Request(), post, new PostEdits(Visibility: PostVisibility.Private));
+        Assert.True(await Posting(db).IsFederatedAsync(post));
+    }
+
+    [Theory]
+    [InlineData("cancelled")]
+    [InlineData("cancelled:admin")]
+    [InlineData("dead_letter:HTTP 410")]
+    public async Task WhatADeletedPostSent_CantBeRequeued(string status)
+    {
+        var (db, alice, saves) = New();
+        Follow(db, alice, InteractionKit.Carol);
+        await db.SaveChangesAsync();
+        var post = await CreateAsync(db);
+        var create = await db.FederatedActivities.AsNoTracking().Where(x => x.DestinationInbox != null).Select(x => x.Id).SingleAsync();
+        await Posting(db).DeletePostAsync(Request(), post);
+        await using var admin = saves.NewContext();
+        (await admin.FederatedActivities.SingleAsync(x => x.Id == create)).DeliveryStatus = status;
+        await admin.SaveChangesAsync();
+
+        Assert.NotNull(await new PostgresFederationMonitor(admin).RetryNowAsync(create));
+        Assert.False(await new PostgresActivityRepository(admin).RequeueDeadLetterAsync(create));
+
+        await using var after = saves.NewContext();
+        Assert.Equal(status, (await after.FederatedActivities.SingleAsync(x => x.Id == create)).DeliveryStatus);
+    }
+
+    [Theory]
+    [InlineData(PostVisibility.Public, true)]
+    [InlineData(PostVisibility.FollowersOnly, false)]
+    [InlineData(PostVisibility.Private, false)]
+    public async Task APublicCopy_CantBeRequeued_OnceThePostIsRestricted(PostVisibility now, bool allowed)
+    {
+        var (db, alice, saves) = New();
+        Follow(db, alice, InteractionKit.Carol);
+        await db.SaveChangesAsync();
+        var post = await CreateAsync(db);
+        await using var admin = saves.NewContext();
+        var row = await admin.FederatedActivities.SingleAsync(x => x.DestinationInbox != null);
+        row.DeliveryStatus = "dead_letter:HTTP 410";
+        // With nothing queued to say so.
+        (await admin.ImagePosts.SingleAsync(x => x.Id == post.Id)).Visibility = now;
+        await admin.SaveChangesAsync();
+
+        Assert.Equal(allowed, await new PostgresFederationMonitor(admin).RetryNowAsync(row.Id) is null);
+    }
+
+    [Theory]
+    [InlineData("Like", "Undo", false)]
+    [InlineData("Announce", "Undo", false)]
+    [InlineData("Follow", "Undo", false)]
+    [InlineData("Accept", "Reject", false)]
+    [InlineData("Undo", "Follow", false)]
+    [InlineData("Delete", "Create", false)]
+    [InlineData("Undo", "Undo", true)]
+    public async Task WhatWasTakenBackSince_CantBeRequeued(string type, string later, bool allowed)
+    {
+        var (db, _, _) = New();
+        var rows = new[] { type, later }.Select((x, i) => new FederatedActivity
+        {
+            ActivityId = $"{i}",
+            Username = "alice",
+            Type = x,
+            PayloadJson = "{}",
+            Direction = ActivityDirection.Outbound,
+            DestinationInbox = "https://remote.example/inbox",
+            ObjectKey = "https://studiofed.example/1",
+            DeliveryStatus = "dead_letter:HTTP 410",
+            CreatedUtc = DateTimeOffset.UtcNow.AddMinutes(i - 5)
+        }).ToList();
+        db.AddRange(rows);
+        await db.SaveChangesAsync();
+
+        Assert.Equal(allowed, await new PostgresFederationMonitor(db).RetryNowAsync(rows[0].Id) is null);
+        // What came last can be. There's no such comment for the Create.
+        Assert.Equal(later != "Create", await new PostgresFederationMonitor(db).RetryNowAsync(rows[1].Id) is null);
+    }
+
+    // An edit is on its way to a server that has the post through a boost when the post goes unlisted.
+    [Fact]
+    public async Task AServerHoldingAPostThroughABoost_KeepsIt_WhenItGoesUnlisted()
+    {
+        const string booster = "https://booster.example/u/inbox";
+        var (db, _, saves) = New();
+        db.RemoteActors.Add(new RemoteActor { Uri = "https://booster.example/u", Username = "u", Domain = "booster.example", Inbox = booster });
+        await db.SaveChangesAsync();
+        var post = await CreateAsync(db, PostVisibility.Public, "https://relay.example/inbox");
+        await DeliveredAsync(saves);
+        db.AnnounceActivities.Add(new AnnounceActivity { PostId = post.Id, RemoteActorId = "https://booster.example/u", ActivityId = "1" });
+        await db.SaveChangesAsync();
+        await Posting(db, "https://relay.example/inbox").UpdatePostAsync(Request(), post, new PostEdits(Caption: "New"));
+
+        await Posting(db, "https://relay.example/inbox").UpdatePostAsync(Request(), post, new PostEdits(Visibility: PostVisibility.Unlisted));
+
+        Assert.Equal([("Delete", "https://relay.example/inbox"), ("Update", booster)], await DeliveredAsync(saves));
+    }
+
+    [Fact]
+    public async Task AStoppedDelivery_IsRequeuedAsThePostIsNow_OrNotAtAll()
+    {
+        var (db, alice, saves) = New();
+        Follow(db, alice, InteractionKit.Carol);
+        await db.SaveChangesAsync();
+        var post = await CreateAsync(db);
+        await using var admin = saves.NewContext();
+        var row = await admin.FederatedActivities.SingleAsync(x => x.DestinationInbox != null);
+        var old = row.PayloadJson;
+        row.DeliveryStatus = "dead_letter:HTTP 410";
+        await admin.SaveChangesAsync();
+        await Posting(db).UpdatePostAsync(Request(), post, new PostEdits(Caption: "New"));
+
+        // The server may never have had the post, so what stopped is kept as the post is now.
+        admin.ChangeTracker.Clear();
+        row = await admin.FederatedActivities.SingleAsync(x => x.Id == row.Id);
+        Assert.Equal("dead_letter:HTTP 410", row.DeliveryStatus);
+        Assert.Contains("New", row.PayloadJson);
+        Assert.Null(await new PostgresFederationMonitor(admin).RetryNowAsync(row.Id));
+
+        // One from before that was done.
+        (row.PayloadJson, row.DeliveryStatus) = (old, "dead_letter:HTTP 410");
+        await admin.SaveChangesAsync();
+        Assert.Contains("edited since", await new PostgresFederationMonitor(admin).RetryNowAsync(row.Id));
+
+        // The edit itself can be, though the database keeps its time less exactly.
+        var update = await admin.FederatedActivities.SingleAsync(x => x.Type == "Update" && x.DestinationInbox != null);
+        update.DeliveryStatus = "dead_letter:HTTP 410";
+        var stored = await admin.ImagePosts.SingleAsync(x => x.Id == post.Id);
+        stored.UpdatedUtc = stored.UpdatedUtc!.Value.AddMicroseconds(1);
+        await admin.SaveChangesAsync();
+        Assert.Null(await new PostgresFederationMonitor(admin).RetryNowAsync(update.Id));
+    }
+
+    [Theory]
+    [InlineData("Delete", "Create", "https://S.example/inbox", "delivered", "{ }", false)]
+    [InlineData("Delete", "Create", "https://other.example/inbox", "delivered", "{ }", true)]
+    [InlineData("Delete", "Update", "https://s.example/inbox", "delivered", "{ }", false)]
+    [InlineData("Update", "Update", "https://s.example/inbox", "delivered", "{ }", false)]
+    // The same edit, sent to two inboxes there.
+    [InlineData("Update", "Update", "https://s.example/inbox", "delivered", "{}", true)]
+    [InlineData("Update", "Update", "https://s.example/inbox", "cancelled", "{ }", true)]
+    [InlineData("Create", "Delete", "https://s.example/inbox", "delivered", "{ }", false)]
+    [InlineData("Create", "Delete", "https://relay.example/inbox", "delivered", "{ }", true)]
+    public async Task WhatAServerGotSinceAtAnotherInbox_CountsToo(string type, string later, string inbox, string status, string payload, bool allowed)
+    {
+        var (db, _, _) = New();
+        var post = await CreateAsync(db, PostVisibility.Unlisted);
+        var old = Waiting(post, "https://s.example/users/carol/inbox");
+        (old.Type, old.DeliveryStatus, old.CreatedUtc) = (type, "dead_letter:HTTP 410", DateTimeOffset.UtcNow.AddMinutes(-5));
+        var since = Waiting(post, inbox);
+        (since.Type, since.DeliveryStatus, since.PayloadJson) = (later, status, payload);
+        db.AddRange(old, since);
+        await db.SaveChangesAsync();
+
+        Assert.Equal(allowed, await new PostgresFederationMonitor(db).RetryNowAsync(old.Id) is null);
+    }
+
+    // The first try may have arrived all the same, and an edit starts the count again.
+    [Fact]
+    public async Task APostSentOnce_IsFederated_ThoughItsDeliveryFailedAndWasEdited()
+    {
+        var (db, alice, saves) = New();
+        var follow = Follow(db, alice, InteractionKit.Carol);
+        await db.SaveChangesAsync();
+        var post = await CreateAsync(db);
+        await using (var worker = saves.NewContext())
+        {
+            var row = await worker.FederatedActivities.SingleAsync(x => x.DestinationInbox != null);
+            (row.DeliveryStatus, row.DeliveryAttempts) = ("failed:Timeout", 1);
+            await new PostgresDeliveryRepository(worker).LogDeliveryAttemptAsync(row.Id, 1, row.DestinationInbox!, false, null, "Timeout", null);
+        }
+
+        await Posting(db).UpdatePostAsync(Request(), post, new PostEdits(Caption: "New"));
+        Assert.True(await Posting(db).IsFederatedAsync(post));
+
+        db.FollowRequests.Remove(follow);
+        await db.SaveChangesAsync();
+        await Posting(db).UpdatePostAsync(Request(), post, new PostEdits(Visibility: PostVisibility.Private));
+        Assert.Contains(("Delete", $"{InteractionKit.Carol}/inbox"), await DeliveredAsync(saves));
+    }
+
+    [Theory]
+    [InlineData("https://remote.example/users/carol/inbox", true)]
+    [InlineData("https://remote.example/inbox", true)]
+    [InlineData("https://remote.example/users/former/inbox", false)]
+    [InlineData("https://left.example/inbox", false)]
+    public async Task AFollowersOnlyPost_CantBeRequeued_ToWhereNobodyFollowsItsAuthor(string inbox, bool allowed)
+    {
+        var (db, alice, _) = New();
+        Follow(db, alice, InteractionKit.Carol, "https://remote.example/inbox");
+        await db.SaveChangesAsync();
+        var post = await CreateAsync(db, PostVisibility.FollowersOnly);
+        var row = Waiting(post, inbox);
+        row.DeliveryStatus = "dead_letter:HTTP 410";
+        db.Add(row);
+        await db.SaveChangesAsync();
+
+        Assert.Equal(allowed, await new PostgresFederationMonitor(db).RetryNowAsync(row.Id) is null);
+    }
+
+    [Theory]
+    [InlineData(PostVisibility.Public, false)]
+    [InlineData(PostVisibility.Unlisted, true)]
+    [InlineData(PostVisibility.FollowersOnly, true)]
+    [InlineData(null, true)]
+    public async Task ADelete_CantBeRequeued_OnceThePostIsPublicAgain(PostVisibility? now, bool allowed)
+    {
+        var (db, _, _) = New();
+        var post = await CreateAsync(db, now ?? PostVisibility.Public);
+        if (now is null)
+        {
+            await Posting(db).DeletePostAsync(Request(), post);
+        }
+
+        var row = Waiting(post, "https://s.example/inbox");
+        (row.Type, row.DeliveryStatus) = ("Delete", "dead_letter:HTTP 410");
+        db.Add(row);
+        await db.SaveChangesAsync();
+
+        Assert.Equal(allowed, await new PostgresFederationMonitor(db).RetryNowAsync(row.Id) is null);
+    }
+
     private static FederatedActivity Waiting(ImagePost post, string inbox) => new()
     {
         ActivityId = $"{post.Id}:create:mention:{Guid.NewGuid():N}",

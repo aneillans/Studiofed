@@ -94,7 +94,9 @@ public sealed class FederationMonitorTests
     [Theory]
     [InlineData("failed:503", true, "failed:503", 3)]
     [InlineData("dead_letter:gone", true, "pending", 0)]
-    [InlineData("cancelled", true, "pending", 0)]
+    [InlineData("cancelled:admin", true, "pending", 0)]
+    // What it was about has changed or gone.
+    [InlineData("cancelled", false, "cancelled", 3)]
     [InlineData("delivered", false, "delivered", 3)]
     [InlineData("pending", false, "pending", 3)]
     public async Task RetryNow_SendsRetryingNow_AndRequeuesStoppedDeliveries(string status, bool changed, string expectedStatus, int expectedAttempts)
@@ -103,7 +105,7 @@ public sealed class FederationMonitorTests
         var row = Add(db, status, attempts: 3, nextRetry: Now.AddHours(6));
         await db.SaveChangesAsync();
 
-        Assert.Equal(changed, await new PostgresFederationMonitor(db).RetryNowAsync(row.Id));
+        Assert.Equal(changed, await new PostgresFederationMonitor(db).RetryNowAsync(row.Id) is null);
 
         db.ChangeTracker.Clear();
         var stored = await db.FederatedActivities.SingleAsync();
@@ -120,6 +122,7 @@ public sealed class FederationMonitorTests
     [InlineData("dead_letter:gone", true)]
     [InlineData("delivered", false)]
     [InlineData("cancelled", false)]
+    [InlineData("cancelled:admin", false)]
     public async Task Cancel_StopsUndeliveredDeliveries(string status, bool changed)
     {
         var db = NewDb();
@@ -130,7 +133,7 @@ public sealed class FederationMonitorTests
 
         db.ChangeTracker.Clear();
         var stored = await db.FederatedActivities.SingleAsync();
-        Assert.Equal(changed ? "cancelled" : status, stored.DeliveryStatus);
+        Assert.Equal(changed ? "cancelled:admin" : status, stored.DeliveryStatus);
     }
 
     [Fact]

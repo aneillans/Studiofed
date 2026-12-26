@@ -1,4 +1,6 @@
 using System.Linq.Expressions;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Studiofed.Web.Data;
 using Studiofed.Web.Models;
@@ -44,6 +46,7 @@ public static class RemoteActorIds
 
         // Locked, so a post or follow being saved for either row waits, rather than being removed along with it.
         var newUri = actor.Uri;
+        await HoldActorsAsync(db, oldUri, newUri, cancellationToken);
         var rows = transaction is null
             ? await db.RemoteActors.Where(x => x.Uri == oldUri || x.Uri == newUri).ToListAsync(cancellationToken)
             : await db.RemoteActors.FromSql($"""SELECT * FROM "RemoteActors" WHERE "Uri" IN ({oldUri}, {newUri}) ORDER BY "Id" FOR UPDATE""").ToListAsync(cancellationToken);
@@ -118,7 +121,7 @@ public static class RemoteActorIds
             await AskAgainAsync(db, follow, row, activityPub, configured, cancellationToken);
         }
 
-        await MoveDeliveriesAsync(db, inboxes, row, cancellationToken);
+        await MoveDeliveriesAsync(db, oldUri, inboxes, row, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
         if (transaction is not null)
         {
@@ -145,6 +148,7 @@ public static class RemoteActorIds
     {
         await using var db = NewContext(caller);
         await using var transaction = db.Database.IsNpgsql() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await HoldActorsAsync(db, oldUri, newUri, cancellationToken);
         if (await db.RemoteActors.FirstOrDefaultAsync(x => x.Uri == newUri, cancellationToken) is not { } current)
         {
             return;
@@ -154,7 +158,7 @@ public static class RemoteActorIds
         await MoveUrisAsync(db, oldUri, current, activityPub, configured, cancellationToken);
         if (inboxes is not null)
         {
-            await MoveDeliveriesAsync(db, inboxes, current, cancellationToken);
+            await MoveDeliveriesAsync(db, oldUri, inboxes, current, cancellationToken);
         }
 
         await db.SaveChangesAsync(cancellationToken);
@@ -285,11 +289,178 @@ public static class RemoteActorIds
         }
     }
 
-    // Deliveries still to be made to the old inboxes, unless other accounts there use them too.
-    private static async Task MoveDeliveriesAsync(AppDbContext db, OldInboxes old, RemoteActor current, CancellationToken cancellationToken)
+    /// <summary>
+    /// Deliveries still to be made to the inboxes an actor had before it was fetched again, if its server gives others now.
+    /// Otherwise an edit of a post would go to the new one ahead of the post, and be ignored. What's for the actor alone goes
+    /// wherever it says. Anything else only from and to addresses on the actor's own server, as any actor can name any
+    /// address, and never a relay's. While other accounts there still have the old shared one, those for the whole server go
+    /// to both. One a worker holds goes there on its next try. Saved with the caller's changes.
+    /// </summary>
+    public static async Task MoveInboxesAsync(AppDbContext db, string? oldInbox, string? oldSharedInbox, RemoteActor current, IReadOnlyCollection<string> relayInboxes, CancellationToken cancellationToken)
     {
+        var own = !string.IsNullOrEmpty(oldInbox) && !string.IsNullOrEmpty(current.Inbox) && oldInbox != current.Inbox ? oldInbox : null;
+        var shared = current.SharedInbox is { Length: > 0 } to && oldSharedInbox != to && await IsTheServersAsync(oldSharedInbox, to) ? oldSharedInbox : null;
+        string[] from = [.. new[] { own, shared }.OfType<string>().Distinct()];
+        if (from.Length == 0)
+        {
+            return;
+        }
+
+        HashSet<Guid>? held = null;
+        if (db.Database.IsNpgsql())
+        {
+            // The posts first, as everything that holds both does: one being deleted or restricted would miss a copy made
+            // now. Then the deliveries, as another account there may be being fetched again too, which waits here and then
+            // sees the copies made. Those of both inboxes at once, so no post is held after a delivery.
+            var keys = await db.FederatedActivities.AsNoTracking()
+                .Where(x => x.Direction == ActivityDirection.Outbound && from.Contains(x.DestinationInbox) && x.ObjectKey != null
+                    && (x.DeliveryStatus == "pending" || x.DeliveryStatus.StartsWith("failed:")))
+                .Select(x => x.ObjectKey!).Distinct().ToListAsync(cancellationToken);
+            held = [.. keys.Select(x => Guid.TryParse(x, out var id) ? id : Guid.Empty).Where(x => x != Guid.Empty)];
+            Guid[] posts = [.. held];
+            await db.Database.ExecuteSqlAsync($"""SELECT 1 FROM "ImagePosts" WHERE "Id" = ANY({posts}) ORDER BY "Id" FOR SHARE""", cancellationToken);
+            await db.Database.ExecuteSqlAsync($"""SELECT 1 FROM "FollowRequests" WHERE "RemoteActorId" = {current.Uri} AND {own is not null} ORDER BY "Id" FOR UPDATE""", cancellationToken);
+            await db.Database.ExecuteSqlAsync($"""
+                SELECT 1 FROM "FederatedActivities"
+                WHERE "Direction" = {(int)ActivityDirection.Outbound} AND "DestinationInbox" = ANY({from}) AND ("DeliveryStatus" = 'pending' OR "DeliveryStatus" LIKE 'failed:%')
+                ORDER BY "Id" FOR UPDATE
+                """, cancellationToken);
+        }
+
+        if (own is not null)
+        {
+            // What's sent to them as a follower from now on goes there too.
+            foreach (var follow in await db.FollowRequests.IgnoreQueryFilters()
+                .Where(x => x.RemoteActorId == current.Uri && x.FollowerUserId == null && x.RemoteInbox != "")
+                .ToListAsync(cancellationToken))
+            {
+                follow.RemoteInbox = current.Inbox;
+            }
+
+            // Those for followers go to this inbox too, where the server has no shared one.
+            var alone = own != shared && await IsTheServersAsync(own, current.Inbox)
+                && !await db.RemoteActors.AnyAsync(x => (x.Inbox == own || x.SharedInbox == own) && x.Id != current.Id, cancellationToken);
+            await MoveOwnInboxAsync(db, own, current, alone, held, cancellationToken);
+        }
+
+        if (shared is not null)
+        {
+            await MoveSharedInboxAsync(db, shared, current.SharedInbox!, current, held, cancellationToken);
+        }
+
+        async Task<bool> IsTheServersAsync(string? old, string now)
+            => !string.IsNullOrEmpty(old) && InboundChecks.SameOrigin(old, current.Uri) && InboundChecks.SameOrigin(now, current.Uri)
+                && !relayInboxes.Any(x => string.Equals(x.Trim(), old, StringComparison.OrdinalIgnoreCase))
+                && !await db.RelaySubscriptions.AnyAsync(x => x.RelayInbox == old, cancellationToken);
+    }
+
+    // alone: nobody else is reached at the old inbox, so what names no recipient is this actor's too.
+    private static async Task MoveOwnInboxAsync(AppDbContext db, string from, RemoteActor current, bool alone, HashSet<Guid>? held, CancellationToken cancellationToken)
+    {
+        var to = current.Inbox;
+        var waiting = await db.FederatedActivities
+            .Where(x => x.Direction == ActivityDirection.Outbound && (x.DestinationInbox == from || x.DestinationInbox == to)
+                && (x.RecipientActorId == null || x.RecipientActorId == current.Uri)
+                && (x.DeliveryStatus == "pending" || x.DeliveryStatus.StartsWith("failed:")))
+            .ToListAsync(cancellationToken);
+        var there = waiting.Where(x => x.DestinationInbox == to).Select(What).ToHashSet();
+        foreach (var activity in waiting.Where(x => x.DestinationInbox == from && (alone || x.RecipientActorId is not null) && IsHeld(x, held)))
+        {
+            if (there.Contains(What(activity)))
+            {
+                (activity.DeliveryStatus, activity.NextRetryUtc) = (DeliveryStates.Withdrawn, null);
+            }
+            else
+            {
+                activity.DestinationInbox = to;
+            }
+        }
+    }
+
+    // One queued since its post would have been held stays where it was going.
+    private static bool IsHeld(FederatedActivity activity, HashSet<Guid>? held)
+        => held is null || !Guid.TryParse(activity.ObjectKey, out var post) || held.Contains(post);
+
+    // What makes two deliveries to one inbox the same.
+    private static (string?, string, string) What(FederatedActivity x) => (x.ObjectKey, x.Type, x.PayloadJson);
+
+    private static async Task MoveSharedInboxAsync(AppDbContext db, string from, string to, RemoteActor current, HashSet<Guid>? held, CancellationToken cancellationToken)
+    {
+        var waiting = await db.FederatedActivities
+            .Where(x => x.Direction == ActivityDirection.Outbound && (x.DestinationInbox == from || x.DestinationInbox == to)
+                && (x.RecipientActorId == null || x.RecipientActorId == current.Uri)
+                && (x.DeliveryStatus == "pending" || x.DeliveryStatus.StartsWith("failed:")))
+            .ToListAsync(cancellationToken);
+        var there = waiting.Where(x => x.DestinationInbox == to).Select(What).ToHashSet();
+        var moving = waiting.Where(x => x.DestinationInbox == from && IsHeld(x, held)).ToList();
+        if (moving.Count == 0)
+        {
+            return;
+        }
+
+        var shared = await db.RemoteActors.AnyAsync(x => (x.Inbox == from || x.SharedInbox == from) && x.Id != current.Id, cancellationToken);
+        // One copy each, however many of the server's accounts are fetched again while the original waits.
+        var suffix = $":to:{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(to)))[..16]}";
+        var copyIds = moving.Select(x => x.ActivityId + suffix).ToList();
+        var copies = await db.FederatedActivities.Where(x => copyIds.Contains(x.ActivityId)).ToDictionaryAsync(x => x.ActivityId, cancellationToken);
+        foreach (var activity in moving)
+        {
+            // It's on its way there already, or has been.
+            var copy = copies.GetValueOrDefault(activity.ActivityId + suffix);
+            var known = there.Contains(What(activity))
+                || (copy is not null && DeliveryStates.Of(copy.DeliveryStatus) is DeliveryState.Queued or DeliveryState.Retrying or DeliveryState.Delivered);
+            if (!shared || activity.RecipientActorId is not null)
+            {
+                if (known)
+                {
+                    (activity.DeliveryStatus, activity.NextRetryUtc) = (DeliveryStates.Withdrawn, null);
+                }
+                else
+                {
+                    activity.DestinationInbox = to;
+                }
+            }
+            else if (!known && copy is not null)
+            {
+                // Withdrawn when the server went back to its old address for a while. One that was given up on, or
+                // cancelled by an administrator, stays so.
+                if (copy.DeliveryStatus == DeliveryStates.Withdrawn)
+                {
+                    (copy.DeliveryStatus, copy.DestinationInbox, copy.PayloadJson, copy.DeliveryAttempts, copy.NextRetryUtc) = ("pending", to, activity.PayloadJson, 0, null);
+                }
+            }
+            else if (!known)
+            {
+                db.FederatedActivities.Add(new FederatedActivity
+                {
+                    ActivityId = activity.ActivityId + suffix,
+                    Username = activity.Username,
+                    Type = activity.Type,
+                    PayloadJson = activity.PayloadJson,
+                    Direction = ActivityDirection.Outbound,
+                    DestinationInbox = to,
+                    ObjectKey = activity.ObjectKey,
+                    // Kept in the same order there.
+                    CreatedUtc = activity.CreatedUtc
+                });
+            }
+        }
+    }
+
+    // Deliveries still to be made to the old inboxes, unless other accounts there use them too, and those for the actor
+    // alone, wherever its inbox is.
+    private static async Task MoveDeliveriesAsync(AppDbContext db, string oldUri, OldInboxes old, RemoteActor current, CancellationToken cancellationToken)
+    {
+        var except = old.Except ?? [];
         await FromToAsync(old.Inbox, current.Inbox);
         await FromToAsync(old.SharedInbox, current.SharedInbox ?? current.Inbox);
+        foreach (var activity in await db.FederatedActivities
+            .Where(x => x.Direction == ActivityDirection.Outbound && (x.RecipientActorId == oldUri || x.RecipientActorId == current.Uri) && !except.Contains(x.Username)
+                && (x.DeliveryStatus == "pending" || x.DeliveryStatus.StartsWith("failed:")))
+            .ToListAsync(cancellationToken))
+        {
+            (activity.RecipientActorId, activity.DestinationInbox) = (current.Uri, current.Inbox);
+        }
 
         async Task FromToAsync(string? from, string to)
         {
@@ -299,9 +470,9 @@ public static class RemoteActorIds
                 return;
             }
 
-            var except = old.Except ?? [];
             var waiting = await db.FederatedActivities
                 .Where(x => x.Direction == ActivityDirection.Outbound && x.DestinationInbox == from && !except.Contains(x.Username)
+                    && (x.RecipientActorId == null || x.RecipientActorId == oldUri || x.RecipientActorId == current.Uri)
                     && (x.DeliveryStatus == "pending" || x.DeliveryStatus.StartsWith("failed:")))
                 .ToListAsync(cancellationToken);
             foreach (var activity in waiting)
@@ -362,6 +533,7 @@ public static class RemoteActorIds
         queued.PayloadJson = JsonSerializer.Serialize(activityPub.BuildFollowActivity(address, user, actor.Uri, follow.FollowActivityId));
         queued.DestinationInbox = actor.Inbox;
         queued.ObjectKey = follow.ObjectKey();
+        queued.RecipientActorId = actor.Uri;
         queued.DeliveryStatus = "pending";
         queued.DeliveryAttempts = 0;
         queued.NextRetryUtc = null;
@@ -557,10 +729,24 @@ public static class RemoteActorIds
             PayloadJson = JsonSerializer.Serialize(activityPub.BuildAcceptFollowActivity(configured, user, follow.RemoteActorId, follow.ActivityId)),
             Direction = ActivityDirection.Outbound,
             DestinationInbox = follow.RemoteInbox,
-            ObjectKey = follow.ObjectKey()
+            ObjectKey = follow.ObjectKey(),
+            RecipientActorId = follow.RemoteActorId
         });
         return true;
     }
+
+    // Every actor a move changes, at once and in order, before any post: an edit holds the actors its post mentions and then
+    // the post, so taking them the other way round could leave each waiting for the other.
+    private static Task HoldActorsAsync(AppDbContext db, string oldUri, string newUri, CancellationToken cancellationToken)
+        => db.Database.IsNpgsql()
+            ? db.Database.ExecuteSqlAsync($"""
+                SELECT 1 FROM "RemoteActors"
+                WHERE "Uri" IN ({oldUri}, {newUri}) OR "MovedToUri" = {oldUri} OR "SummaryMentions" @> {MentionOf(oldUri)}::jsonb
+                ORDER BY "Id" FOR UPDATE
+                """, cancellationToken)
+            : Task.CompletedTask;
+
+    private static string MentionOf(string uri) => JsonSerializer.Serialize(new[] { new { Uri = uri } });
 
     // A mention keeps the inbox that edits and the deletion of a post are sent to.
     private static async Task MoveMentionsAsync(AppDbContext db, string old, RemoteActor current, CancellationToken cancellationToken)
@@ -573,12 +759,12 @@ public static class RemoteActorIds
         if (db.Database.IsNpgsql())
         {
             // Locked as they're read, so an edit made meanwhile isn't undone by the older list.
-            var mention = JsonSerializer.Serialize(new[] { new { Uri = old } });
-            posts = await db.ImagePosts.FromSql($"""SELECT * FROM "ImagePosts" WHERE "Mentions" @> {mention}::jsonb FOR UPDATE""").IgnoreQueryFilters().ToListAsync(cancellationToken);
-            remotePosts = await db.RemotePosts.FromSql($"""SELECT * FROM "RemotePosts" WHERE "Mentions" @> {mention}::jsonb FOR UPDATE""").IgnoreQueryFilters().ToListAsync(cancellationToken);
-            comments = await db.Comments.FromSql($"""SELECT * FROM "Comments" WHERE "Mentions" @> {mention}::jsonb FOR UPDATE""").IgnoreQueryFilters().ToListAsync(cancellationToken);
-            users = await db.LocalUsers.FromSql($"""SELECT * FROM "LocalUsers" WHERE "SummaryMentions" @> {mention}::jsonb FOR UPDATE""").IgnoreQueryFilters().ToListAsync(cancellationToken);
-            actors = await db.RemoteActors.FromSql($"""SELECT * FROM "RemoteActors" WHERE "SummaryMentions" @> {mention}::jsonb FOR UPDATE""").ToListAsync(cancellationToken);
+            var mention = MentionOf(old);
+            posts = await db.ImagePosts.FromSql($"""SELECT * FROM "ImagePosts" WHERE "Mentions" @> {mention}::jsonb ORDER BY "Id" FOR UPDATE""").IgnoreQueryFilters().ToListAsync(cancellationToken);
+            remotePosts = await db.RemotePosts.FromSql($"""SELECT * FROM "RemotePosts" WHERE "Mentions" @> {mention}::jsonb ORDER BY "Id" FOR UPDATE""").IgnoreQueryFilters().ToListAsync(cancellationToken);
+            comments = await db.Comments.FromSql($"""SELECT * FROM "Comments" WHERE "Mentions" @> {mention}::jsonb ORDER BY "Id" FOR UPDATE""").IgnoreQueryFilters().ToListAsync(cancellationToken);
+            users = await db.LocalUsers.FromSql($"""SELECT * FROM "LocalUsers" WHERE "SummaryMentions" @> {mention}::jsonb ORDER BY "Id" FOR UPDATE""").IgnoreQueryFilters().ToListAsync(cancellationToken);
+            actors = await db.RemoteActors.FromSql($"""SELECT * FROM "RemoteActors" WHERE "SummaryMentions" @> {mention}::jsonb ORDER BY "Id" FOR UPDATE""").ToListAsync(cancellationToken);
         }
         else
         {

@@ -57,12 +57,14 @@ public sealed class PostgresActivityRepository(AppDbContext dbContext) : IActivi
                 && x.Direction == ActivityDirection.Outbound
                 && Cancellable.Contains(x.Type)
                 && (inboxes == null || inboxes.Contains(x.DestinationInbox!))
-                && (x.DeliveryStatus == "pending" || x.DeliveryStatus.StartsWith("failed:")))
+                && (x.DeliveryStatus == "pending" || x.DeliveryStatus.StartsWith("failed:")
+                    // Nor may an administrator put these back.
+                    || x.DeliveryStatus.StartsWith("dead_letter:") || x.DeliveryStatus == DeliveryStates.CancelledByAdmin))
             .ToListAsync(cancellationToken);
         foreach (var row in waiting)
         {
             // A worker's hold is left alone: what comes after waits for it.
-            row.DeliveryStatus = DeliveryStates.Cancelled;
+            row.DeliveryStatus = DeliveryStates.Withdrawn;
             row.NextRetryUtc = null;
         }
     }
@@ -75,13 +77,22 @@ public sealed class PostgresActivityRepository(AppDbContext dbContext) : IActivi
             ? await dbContext.FederatedActivities.FromSql($"""
                 SELECT * FROM "FederatedActivities"
                 WHERE "ObjectKey" = {objectKey} AND "Direction" = {(int)ActivityDirection.Outbound} AND "DestinationInbox" IS NOT NULL
-                  AND "Type" IN ('Create', 'Update') AND ("DeliveryStatus" = 'pending' OR "DeliveryStatus" LIKE 'failed:%')
+                  AND "Type" IN ('Create', 'Update')
+                  AND ("DeliveryStatus" IN ('pending', {DeliveryStates.CancelledByAdmin}) OR "DeliveryStatus" LIKE 'failed:%' OR "DeliveryStatus" LIKE 'dead_letter:%')
                 ORDER BY "Id" FOR UPDATE
                 """).ToListAsync(cancellationToken)
             : await dbContext.FederatedActivities
                 .Where(x => x.ObjectKey == objectKey && x.Direction == ActivityDirection.Outbound && x.DestinationInbox != null
-                    && (x.Type == "Create" || x.Type == "Update") && (x.DeliveryStatus == "pending" || x.DeliveryStatus.StartsWith("failed:")))
+                    && (x.Type == "Create" || x.Type == "Update")
+                    && (x.DeliveryStatus == "pending" || x.DeliveryStatus == DeliveryStates.CancelledByAdmin || x.DeliveryStatus.StartsWith("failed:") || x.DeliveryStatus.StartsWith("dead_letter:")))
                 .ToListAsync(cancellationToken);
+
+        // Those that have stopped stay so, but are sent as the post is now if an administrator puts them back.
+        foreach (var row in waiting.Where(x => DeliveryStates.Of(x.DeliveryStatus) is DeliveryState.DeadLetter or DeliveryState.Cancelled).ToList())
+        {
+            row.PayloadJson = row.Type == "Create" ? create : update;
+            waiting.Remove(row);
+        }
 
         // One a worker has taken may be going out as it was, so it doesn't count as refreshed. If that fails, it's tried
         // again as the post is now.
@@ -105,11 +116,67 @@ public sealed class PostgresActivityRepository(AppDbContext dbContext) : IActivi
             }
             else
             {
-                (row.DeliveryStatus, row.NextRetryUtc) = (DeliveryStates.Cancelled, null);
+                (row.DeliveryStatus, row.NextRetryUtc) = (DeliveryStates.Withdrawn, null);
             }
         }
 
         return updated;
+    }
+
+    public async Task<IReadOnlyList<string>> ListSentInboxesAsync(string objectKey, CancellationToken cancellationToken = default)
+    {
+        var rows = await dbContext.FederatedActivities.AsNoTracking()
+            .Where(x => x.ObjectKey == objectKey && x.Direction == ActivityDirection.Outbound && x.DestinationInbox != null
+                // Any attempt may have arrived. The log is asked, as an edit or a requeue sets the count back. One that's
+                // been claimed, however long ago, may be on its way or have been when its worker stopped.
+                && (((x.Type == "Create" || x.Type == "Update") && (x.DeliveryStatus == "delivered" || x.ClaimedUntilUtc != null || x.DeliveryLogs.Any()))
+                    || (x.Type == "Delete" && x.DeliveryStatus == "delivered")))
+            .Select(x => new { Inbox = x.DestinationInbox!, x.Type, x.CreatedUtc })
+            .ToListAsync(cancellationToken);
+        var inboxes = rows.GroupBy(x => x.Inbox, StringComparer.Ordinal)
+            .Where(x => x.MaxBy(r => r.CreatedUtc)!.Type != "Delete")
+            .Select(x => x.Key)
+            .ToList();
+        var (suspended, _) = await InboundChecks.RestrictedAsync(dbContext, inboxes, cancellationToken);
+        return [.. inboxes.Where(x => !suspended.Contains(x))];
+    }
+
+    public Task<bool> WasSentAsync(string objectKey, CancellationToken cancellationToken = default)
+        => dbContext.FederatedActivities.AnyAsync(x => x.ObjectKey == objectKey && x.Direction == ActivityDirection.Outbound && x.DestinationInbox != null
+            // A Delete counts too: some servers refuse a post for good once they've had one, even if they never had the post.
+            && (x.Type == "Delete"
+                || ((x.Type == "Create" || x.Type == "Update")
+                    && (x.DeliveryStatus == "delivered" || x.DeliveryStatus == "pending" || x.DeliveryStatus.StartsWith("failed:") || x.ClaimedUntilUtc != null || x.DeliveryLogs.Any()))), cancellationToken);
+
+    public async Task<FederatedActivity?> StillToSendAsync(FederatedActivity claimed, CancellationToken cancellationToken = default)
+    {
+        var row = await dbContext.FederatedActivities.AsNoTracking().FirstOrDefaultAsync(x => x.Id == claimed.Id, cancellationToken);
+        if (row is null || row.ClaimedUntilUtc != claimed.ClaimedUntilUtc || row.ClaimedUntilUtc < DateTimeOffset.UtcNow)
+        {
+            return null;
+        }
+
+        if (DeliveryStates.Of(row.DeliveryStatus) != DeliveryState.Cancelled)
+        {
+            return row;
+        }
+
+        // Released, so that what follows it, such as a Delete, needn't wait for the lease to run out.
+        await using var transaction = dbContext.Database.IsNpgsql() && dbContext.Database.CurrentTransaction is null
+            ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+        if (await LockedAsync(claimed.Id, cancellationToken) is { } held && held.ClaimedUntilUtc == row.ClaimedUntilUtc)
+        {
+            held.ClaimedUntilUtc = null;
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        return null;
     }
 
     public async Task CompleteFanoutAsync(Guid jobId, IReadOnlyList<FederatedActivity> deliveries, CancellationToken cancellationToken = default)
@@ -284,7 +351,7 @@ public sealed class PostgresActivityRepository(AppDbContext dbContext) : IActivi
             row.DeliveredUtc = DateTimeOffset.UtcNow;
             row.NextRetryUtc = null;
         }
-        else if (row.DeliveryStatus != DeliveryStates.Cancelled)
+        else if (DeliveryStates.Of(row.DeliveryStatus) != DeliveryState.Cancelled)
         {
             row.DeliveryStatus = $"failed:{statusMessage ?? "unknown"}";
             row.NextRetryUtc = DateTimeOffset.UtcNow + DeliveryRetries.DelayAfter(row.DeliveryAttempts);
@@ -337,7 +404,7 @@ public sealed class PostgresActivityRepository(AppDbContext dbContext) : IActivi
             return;
         }
 
-        row.DeliveryStatus = row.DeliveryStatus == DeliveryStates.Cancelled ? row.DeliveryStatus : $"dead_letter:{reason}";
+        row.DeliveryStatus = DeliveryStates.Of(row.DeliveryStatus) == DeliveryState.Cancelled ? row.DeliveryStatus : $"dead_letter:{reason}";
         row.ClaimedUntilUtc = null;
         row.NextRetryUtc = null;
         await dbContext.SaveChangesAsync(cancellationToken);
@@ -354,8 +421,10 @@ public sealed class PostgresActivityRepository(AppDbContext dbContext) : IActivi
 
     public async Task<bool> RequeueDeadLetterAsync(Guid id, bool resetAttempts = false, CancellationToken cancellationToken = default)
     {
-        var row = await dbContext.FederatedActivities.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
-        if (row is null || !row.DeliveryStatus.StartsWith("dead_letter:", StringComparison.OrdinalIgnoreCase))
+        await using var transaction = await Requeueing.BeginAsync(dbContext, cancellationToken);
+        var row = await Requeueing.HoldAsync(dbContext, id, cancellationToken);
+        if (row is null || !row.DeliveryStatus.StartsWith("dead_letter:", StringComparison.OrdinalIgnoreCase)
+            || await Requeueing.WhyNotAsync(dbContext, row, cancellationToken) is not null)
         {
             return false;
         }
@@ -371,6 +440,11 @@ public sealed class PostgresActivityRepository(AppDbContext dbContext) : IActivi
         // Whoever does this thinks the server is back, so it isn't held to its past.
         await ServerFailures.ForgetAsync(dbContext, row.DestinationInbox, cancellationToken);
         await dbContext.SaveChangesAsync(cancellationToken);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
         return true;
     }
 }

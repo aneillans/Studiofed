@@ -10,8 +10,11 @@ namespace Studiofed.Web.Services;
 /// <summary>One of an account's other accounts, as Settings lists it.</summary>
 public sealed record AccountLink(string Uri, string Handle, string? ProfileUrl);
 
-/// <summary>An account's move settings: its aliases, where it moved, and when it can next move.</summary>
-public sealed record MigrationState(IReadOnlyList<AccountLink> Aliases, AccountLink? MovedTo, DateTimeOffset? NextMoveUtc);
+/// <summary>
+/// An account's move settings: its aliases, where it moved, and when it can next move. <paramref name="FollowersLeft"/> is
+/// how many people here still follow an account that moved: moving to the same account again takes them along.
+/// </summary>
+public sealed record MigrationState(IReadOnlyList<AccountLink> Aliases, AccountLink? MovedTo, DateTimeOffset? NextMoveUtc, int FollowersLeft = 0);
 
 /// <summary>
 /// Moving accounts between servers, as Mastodon does it (<c>MoveService</c>, <c>ActivityPub::Activity::Move</c>).
@@ -53,7 +56,7 @@ public sealed class AccountMoves(
         }
 
         var movedTo = user.MovedToUri is null ? null : await LinkAsync(request, user.MovedToUri, known, cancellationToken);
-        return new MigrationState(aliases, movedTo, NextMoveUtc(user));
+        return new MigrationState(aliases, movedTo, NextMoveUtc(user), movedTo is null ? 0 : await LocalFollowers(user).CountAsync(x => x.Approved, cancellationToken));
     }
 
     /// <summary>The handle and profile address of the account at <paramref name="uri"/>, for showing where an account moved.</summary>
@@ -114,7 +117,8 @@ public sealed class AccountMoves(
 
     /// <summary>
     /// Moves the account to <paramref name="handle"/>, confirmed with the password, as Mastodon's account migration.
-    /// The target must already list this account as an alias. Null on success, otherwise the error.
+    /// The target must already list this account as an alias. Null on success, otherwise the error. Moving to the same account
+    /// again, at any time, takes along the people here who were left behind when they couldn't all be moved.
     /// </summary>
     public async Task<string?> MoveAsync(HttpRequest request, Guid userId, string? handle, string? password, CancellationToken cancellationToken = default)
     {
@@ -132,7 +136,8 @@ public sealed class AccountMoves(
             return wrong;
         }
 
-        if (NextMoveUtc(user) is { } next)
+        // An account that's moved can be carrying on with that move, which is known once its target is.
+        if (user.MovedToUri is null && NextMoveUtc(user) is { } next)
         {
             return MovedRecently(next);
         }
@@ -152,9 +157,15 @@ public sealed class AccountMoves(
             return "That's this account.";
         }
 
-        if (user.MovedToUri == targetUri)
+        var again = user.MovedToUri == targetUri;
+        if (again && !await LocalFollowers(user).AnyAsync(x => x.Approved, cancellationToken))
         {
             return "This account has already moved there.";
+        }
+
+        if (!again && NextMoveUtc(user) is { } nextTo)
+        {
+            return MovedRecently(nextTo);
         }
 
         if (!targetAliases.Contains(actorUrl))
@@ -175,6 +186,11 @@ public sealed class AccountMoves(
                 return wrongPassword;
             }
 
+            if (again)
+            {
+                return user.MovedToUri == targetUri ? null : "The move has been cancelled.";
+            }
+
             if (NextMoveUtc(user) is { } nextMove)
             {
                 return MovedRecently(nextMove);
@@ -192,9 +208,11 @@ public sealed class AccountMoves(
             return refused;
         }
 
-        await MoveLocalFollowersAsync(request, user, target, cancellationToken);
+        // The move is made by now, whatever comes of this.
         logger.LogInformation("Account {Username} moved to {Target}", user.Username, targetUri);
-        return null;
+        return await MoveLocalFollowersAsync(request, user, target, cancellationToken) is > 0 and var left
+            ? $"Your account has moved, but {(left == 1 ? "1 person" : $"{left} people")} here who followed it couldn't be moved with it. Move to the same account again to try them again."
+            : null;
     }
 
     private static string MovedRecently(DateTimeOffset next) => $"You moved recently. You can move again after {next:d MMMM yyyy}.";
@@ -331,22 +349,44 @@ public sealed class AccountMoves(
         IQueryable<RemoteFollow> Following() => db.RemoteFollows.Where(x => x.RemoteActor!.Uri == origin);
     }
 
-    // People here who follow a local account that moved: they follow the new account, and stop following this one.
-    private async Task MoveLocalFollowersAsync(HttpRequest request, LocalUser user, FollowTarget target, CancellationToken cancellationToken)
-    {
-        var rows = await db.FollowRequests.Where(x => x.LocalUserId == user.Id && x.FollowerUserId != null && !x.Rejected).ToListAsync(cancellationToken);
-        foreach (var row in rows)
-        {
-            var follower = await db.LocalUsers.FirstOrDefaultAsync(x => x.Id == row.FollowerUserId, cancellationToken);
-            if (follower is not null && row.Approved)
-            {
-                await RefollowAsync(request, follower, target, cancellationToken);
-            }
+    // Follows and requests by people here of a local account that moved, from before it did: someone who has followed it
+    // since wasn't left behind.
+    private IQueryable<FollowRequest> LocalFollowers(LocalUser user)
+        => db.FollowRequests.Where(x => x.LocalUserId == user.Id && x.FollowerUserId != null && !x.Rejected && x.CreatedUtc <= user.LastMoveUtc);
 
-            db.FollowRequests.Remove(row);
+    // People here who follow a local account that moved: they follow the new account, and stop following this one. Returns
+    // how many couldn't be moved.
+    private async Task<int> MoveLocalFollowersAsync(HttpRequest request, LocalUser user, FollowTarget target, CancellationToken cancellationToken)
+    {
+        var failed = 0;
+        foreach (var (id, following) in (await LocalFollowers(user).Select(x => new { x.Id, x.Approved }).ToListAsync(cancellationToken)).Select(x => (x.Id, x.Approved)))
+        {
+            // Each on their own: what one left unsaved isn't the next one's to save, and those left can be moved later.
+            db.ChangeTracker.Clear();
+            try
+            {
+                if (await db.FollowRequests.FirstOrDefaultAsync(x => x.Id == id && !x.Rejected, cancellationToken) is not { } row)
+                {
+                    continue;
+                }
+
+                if (row.Approved && await db.LocalUsers.FirstOrDefaultAsync(x => x.Id == row.FollowerUserId, cancellationToken) is { } follower)
+                {
+                    await RefollowAsync(request, follower, target, cancellationToken);
+                }
+
+                db.FollowRequests.Remove(row);
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                failed += following ? 1 : 0;
+                logger.LogWarning(ex, "Moving a follower of {Username} here to its new account failed", user.Username);
+            }
         }
 
-        await db.SaveChangesAsync(cancellationToken);
+        db.ChangeTracker.Clear();
+        return failed;
     }
 
     // As Mastodon's FollowMigrationService: a follow of a local target is approved at once, even of a locked account,

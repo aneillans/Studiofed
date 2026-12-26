@@ -19,21 +19,23 @@ public sealed class MentionsTests
     public MentionsTests()
     {
         _alice = AddUser(_db, "alice");
-        _posting = new ImagePostingService(
+        _posting = Posting(new WatermarkTests.NoRelays());
+    }
+
+    private ImagePostingService Posting(IRelayService relays) => new(
             new WatermarkTests.MemoryStorage(),
             new PostgresImageRepository(_db),
             new PostgresActivityRepository(_db),
             new ActivityPubService(InteractionKit.Options()),
             new PostgresUserRepository(_db),
             new PostgresFollowRequestRepository(_db),
-            new WatermarkTests.NoRelays(),
+            relays,
             new FakeImageProcessor(),
             new FixedMetadataReader(PhotoExif.Empty),
             new RecordingRenditionQueue(),
             NullLogger<ImagePostingService>.Instance,
             new PostgresAnnounceActivityRepository(_db),
             new Mentions(_db, new StubRemoteActors(), new PublicUrls(InteractionKit.Options()), NullLogger<Mentions>.Instance));
-    }
 
     [Theory]
     [InlineData("hi @Carol@Remote.Example.", "carol@remote.example")]
@@ -137,6 +139,179 @@ public sealed class MentionsTests
 
         Assert.Empty(post.Mentions);
         Assert.Equal(deleted, (await SummaryAsync()).Contains(("Delete", $"{Carol}/inbox")));
+    }
+
+    [Fact]
+    public async Task Edit_KeepsAMentionsNewId_WhenItMovedSinceThePostWasRead()
+    {
+        const string moved = "https://remote.example/ap/carol";
+        _db.RemoteActors.Add(new RemoteActor { Uri = Carol, Username = "carol", Domain = "remote.example", Inbox = $"{Carol}/inbox" });
+        await _db.SaveChangesAsync();
+        var old = await StoredAsync(await CreateAsync("@carol@remote.example"));
+        await ClearAsync();
+        await RemoteActorIds.MoveAsync(_db, Carol, new RemoteActor { Uri = moved, Username = "carol", Domain = "remote.example", Inbox = $"{moved}/inbox" }, new ActivityPubService(InteractionKit.Options()), null, []);
+        Assert.Equal([moved], (await StoredAsync(old)).Mentions.Select(x => x.Uri));
+
+        await _posting.UpdatePostAsync(Request(), old, new PostEdits(Caption: "Hello @carol@remote.example"));
+
+        var mention = Assert.Single((await StoredAsync(old)).Mentions);
+        Assert.Equal((moved, $"{moved}/inbox"), (mention.Uri, mention.Inbox));
+        Assert.Equal([("Update", $"{moved}/inbox")], await SummaryAsync());
+        Assert.Equal(moved, (await SentAsync())[0].RecipientActorId);
+    }
+
+    [Fact]
+    public async Task Edit_UsesAMentionsNewInbox_AndNamesThemInTheDelete()
+    {
+        var post = await CreateAsync("@carol@remote.example");
+        await ClearAsync();
+        _db.RemoteActors.Add(new RemoteActor { Uri = Carol, Username = "carol", Domain = "remote.example", Inbox = "https://remote.example/new/carol" });
+        await _db.SaveChangesAsync();
+
+        await _posting.UpdatePostAsync(Request(), await StoredAsync(post), new PostEdits(Caption: "Hello @carol@remote.example"));
+
+        Assert.Equal("https://remote.example/new/carol", Assert.Single((await StoredAsync(post)).Mentions).Inbox);
+        Assert.Equal([("Update", "https://remote.example/new/carol")], await SummaryAsync());
+        await ClearAsync();
+
+        await _posting.UpdatePostAsync(Request(), await StoredAsync(post), new PostEdits(Visibility: PostVisibility.Private));
+
+        var delete = Assert.Single(await SentAsync());
+        Assert.Equal(("Delete", "https://remote.example/new/carol", Carol), (delete.Type, delete.DestinationInbox, delete.RecipientActorId));
+    }
+
+    // Nobody is asked about a private post's mentions, but it was made public after this edit's copy was read.
+    [Fact]
+    public async Task Edit_LooksUpMentions_WhenThePostTurnsOutToBeVisible()
+    {
+        var post = await CreateAsync("Hello", PostVisibility.Private);
+        var old = await StoredAsync(post);
+        await _posting.UpdatePostAsync(Request(), await StoredAsync(post), new PostEdits(Visibility: PostVisibility.Public));
+        await ClearAsync();
+
+        var saved = await _posting.UpdatePostAsync(Request(), old, new PostEdits(Caption: "Hello @carol@remote.example"));
+
+        Assert.Equal(Carol, Assert.Single(saved!.Mentions).Uri);
+        Assert.Equal([("Create", $"{Carol}/inbox")], await SummaryAsync());
+    }
+
+    [Fact]
+    public async Task Delete_GoesToAMentionsNewInbox()
+    {
+        var post = await CreateAsync("@carol@remote.example");
+        await ClearAsync();
+        _db.RemoteActors.Add(new RemoteActor { Uri = Carol, Username = "carol", Domain = "remote.example", Inbox = "https://remote.example/new/carol" });
+        await _db.SaveChangesAsync();
+
+        await _posting.DeletePostAsync(Request(), await StoredAsync(post));
+
+        Assert.Equal([("Delete", "https://remote.example/new/carol")], await SummaryAsync());
+    }
+
+    // The same for a caption someone else changed while those it mentions couldn't see the post.
+    [Theory]
+    [InlineData(PostVisibility.Private)]
+    [InlineData(PostVisibility.FollowersOnly)]
+    public async Task Edit_ThatMakesAPostPublic_LooksUpMentionsAddedMeanwhile(PostVisibility before)
+    {
+        var post = await CreateAsync("Hello", before);
+        var old = await StoredAsync(post);
+        await _posting.UpdatePostAsync(Request(), await StoredAsync(post), new PostEdits(Caption: "Hello @carol@remote.example"));
+
+        var saved = await _posting.UpdatePostAsync(Request(), old, new PostEdits(Visibility: PostVisibility.Public));
+
+        Assert.Equal(("Hello @carol@remote.example", Carol), (saved!.Caption, Assert.Single(saved.Mentions).Uri));
+        Assert.Equal([("Create", $"{Carol}/inbox")], await SummaryAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AMentionStaysText_WhenTheDatabaseGivesUpOnIt(bool wrapped)
+    {
+        var error = new Npgsql.PostgresException("deadlock detected", "ERROR", "ERROR", "40P01");
+        var mentions = new Mentions(_db, new FailingRemoteActors(wrapped ? new InvalidOperationException("Likely transient.", error) : error),
+            new PublicUrls(InteractionKit.Options()), NullLogger<Mentions>.Instance);
+
+        Assert.Empty(await mentions.ResolveAsync(Request(), "@carol@remote.example", []));
+    }
+
+    private sealed class FailingRemoteActors(Exception error) : IRemoteActors
+    {
+        public Task<RemoteActor?> ResolveHandleAsync(string username, string domain, CancellationToken cancellationToken = default) => throw error;
+        public Task<RemoteActor?> GetAsync(string actorUri, bool refresh = false, CancellationToken cancellationToken = default) => throw error;
+        public Task<RemoteActor?> GetByKeyIdAsync(string keyId, bool refresh = false, CancellationToken cancellationToken = default) => throw error;
+        public Task<System.Text.Json.JsonDocument?> FetchObjectAsync(string uri, CancellationToken cancellationToken = default) => throw error;
+    }
+
+    // Or it would follow that person to their next inbox, away from the relay.
+    [Fact]
+    public async Task ADeliveryToARelay_NamesNobody_WhoeverSaysItsTheirInbox()
+    {
+        var posting = Posting(new OneRelay($"{Carol}/inbox"));
+
+        var post = await posting.CreatePostAsync(Request(), "alice", "@carol@remote.example @dave@other.example", [new NewMedia(File())], PostVisibility.Public);
+        await posting.DeletePostAsync(Request(), await StoredAsync(post));
+
+        Assert.Equal([$"{Carol}/inbox", $"{Carol}/inbox"], (await SentAsync()).Where(x => x.RecipientActorId is null).Select(x => x.DestinationInbox));
+        Assert.Equal([$"{Dave}/inbox", $"{Dave}/inbox"], (await SentAsync()).Where(x => x.RecipientActorId == Dave).Select(x => x.DestinationInbox));
+    }
+
+    private sealed class OneRelay(string inbox) : IRelayService
+    {
+        public Task<IReadOnlyList<string>> ListRelayInboxesAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<string>>([inbox]);
+        public Task<IReadOnlyList<string>> ListUnusedRelayInboxesAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<string>>([]);
+        public object BuildRelayActor(HttpRequest request, string? publicKeyPem) => throw new NotSupportedException();
+        public Task ProcessRelayInboxAsync(HttpRequest request, string payloadJson, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<RelaySubscription>> ListSubscriptionsAsync(int limit, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("https://remote.example/inbox")]
+    public async Task Edit_ThatMentionsSomeone_WhoseServerHasThePostThroughAComment_SendsItTheEditToo(string? shared)
+    {
+        const string commenter = "https://remote.example/users/erin";
+        var author = shared is null ? Carol : commenter;
+        var post = await CreateAsync("Hello");
+        await ClearAsync();
+        _db.RemoteActors.Add(new RemoteActor { Uri = author, Username = "x", Domain = "remote.example", Inbox = $"{author}/inbox", SharedInbox = shared });
+        _db.Comments.Add(new Comment { PostId = post.Id, RemoteActorId = author, Uri = $"{author}/c", Content = "Nice" });
+        await _db.SaveChangesAsync();
+
+        await _posting.UpdatePostAsync(Request(), await StoredAsync(post), new PostEdits(Caption: "Hello @carol@remote.example"));
+
+        Assert.Equal([("Create", $"{Carol}/inbox"), ("Update", shared ?? $"{Carol}/inbox")], await SummaryAsync());
+    }
+
+    // Its handle's domain isn't its id's, so it can't be found by the handle.
+    [Fact]
+    public async Task Edit_KeepsAMentionsNewId_WhenTheServersHandlesHaveAnotherDomain()
+    {
+        const string before = "https://social.remote.example/users/1", moved = "https://social.remote.example/ap/1";
+        var post = await StoredAsync(await CreateAsync("@carol@remote.example"));
+        var stored = await _db.ImagePosts.SingleAsync(x => x.Id == post.Id);
+        // As read before the move, and as stored after it.
+        post.Mentions = [.. post.Mentions.Select(x => x with { Uri = before, Inbox = $"{before}/inbox" })];
+        stored.Mentions = [.. post.Mentions.Select(x => x with { Uri = moved, Inbox = $"{moved}/inbox" })];
+        _db.RemoteActors.Add(new RemoteActor { Uri = moved, Username = "carol", Domain = "social.remote.example", Inbox = $"{moved}/inbox" });
+        await _db.SaveChangesAsync();
+        await ClearAsync();
+
+        await _posting.UpdatePostAsync(Request(), post, new PostEdits(Caption: "Hello @carol@remote.example"));
+
+        Assert.Equal(moved, Assert.Single((await StoredAsync(post)).Mentions).Uri);
+        Assert.Equal([("Update", $"{moved}/inbox")], await SummaryAsync());
+    }
+
+    [Fact]
+    public async Task ADelivery_NamesAMentionedPerson_UnlessItsForFollowersToo()
+    {
+        Follow(Dave);
+
+        await CreateAsync("@carol@remote.example @dave@other.example");
+
+        Assert.Equal([(Carol, $"{Carol}/inbox"), (null, $"{Dave}/inbox")], (await SentAsync()).OrderBy(x => x.RecipientActorId is null).Select(x => (x.RecipientActorId, x.DestinationInbox)));
     }
 
     private Task<ImagePost> CreateAsync(string caption, PostVisibility visibility = PostVisibility.Public)

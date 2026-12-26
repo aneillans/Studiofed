@@ -1018,7 +1018,7 @@ function ActivityDetail({ id, refreshKey, onClose, onChanged }) {
       error={error}
       actions={(
         <div className="admin-actions">
-          {activity && <DeliveryActions activity={activity} onChanged={onChanged} onError={setError} />}
+          {activity && <DeliveryActions activity={activity} refusal={data.requeueRefusal} onChanged={onChanged} onError={setError} />}
           <button className="btn btn--sm" type="button" onClick={onClose}>Close</button>
         </div>
       )}
@@ -1026,6 +1026,7 @@ function ActivityDetail({ id, refreshKey, onClose, onChanged }) {
       {!data && !error && <p className="admin-empty">Loading…</p>}
       {data && (
         <div className="stack stack--md">
+          {data.requeueRefusal && <p className="muted">{data.requeueRefusal}</p>}
           <dl className="admin-detail">
             <dt>Type</dt><dd>{activity.type} ({data.direction.toLowerCase()})</dd>
             <dt>Status</dt><dd><StateBadge state={activity.state} detail={activity.detail} /></dd>
@@ -1066,9 +1067,10 @@ function ActivityDetail({ id, refreshKey, onClose, onChanged }) {
   );
 }
 
-function DeliveryActions({ activity, onChanged, onError }) {
+function DeliveryActions({ activity, refusal, onChanged, onError }) {
   const ops = useOps();
-  const canRetry = ['Retrying', 'DeadLetter', 'Cancelled'].includes(activity.state);
+  // Not once what it's about has been changed, taken back or deleted.
+  const canRetry = ['Retrying', 'DeadLetter', 'Cancelled'].includes(activity.state) && !activity.withdrawn && !refusal;
   const canCancel = ['Queued', 'Retrying', 'DeadLetter'].includes(activity.state);
 
   async function run(action) {

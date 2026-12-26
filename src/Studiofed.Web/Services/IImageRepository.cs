@@ -15,11 +15,19 @@ public interface IImageRepository
     Task<IReadOnlyList<ImagePost>> ListForUserAsync(string username, int limit, PostAudience audience = PostAudience.Anyone, DateTimeOffset? before = null, CancellationToken cancellationToken = default);
     Task<ImagePost?> FindAsync(Guid id, CancellationToken cancellationToken = default);
 
-    /// <summary>Saves the owner-editable fields: caption, each image's alt text, tags, visibility and the edit time.</summary>
-    Task UpdateAsync(ImagePost post, Func<Task>? queue = null, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Changes the owner-editable fields: caption, each image's alt text, tags, mentions, visibility, licence, sensitivity
+    /// and the edit time. <paramref name="edit"/> is given the post as it's stored now, and nobody else can change it until
+    /// it's saved, so of two edits at once neither undoes the other. <paramref name="first"/> runs in the same transaction,
+    /// before the post is held. Gives the post as saved, or null if there's no such post.
+    /// </summary>
+    Task<ImagePost?> UpdateAsync(Guid id, Func<ImagePost, Task> edit, Func<ImagePost, Task>? queue = null, Func<Task>? first = null, CancellationToken cancellationToken = default);
 
-    /// <summary>Removes the post and the likes and shares recorded against it. False if it didn't exist.</summary>
-    Task<bool> DeleteAsync(Guid id, Func<Task>? queue = null, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Removes the post and the likes and shares recorded against it, which are still there when <paramref name="queue"/> is
+    /// given the post as it's stored now. False if it didn't exist.
+    /// </summary>
+    Task<bool> DeleteAsync(Guid id, Func<ImagePost, Task>? queue = null, CancellationToken cancellationToken = default);
 
     /// <summary>Images whose EXIF hasn't been checked yet, oldest post first.</summary>
     Task<IReadOnlyList<PostMedia>> ListMissingExifAsync(int limit, CancellationToken cancellationToken = default);

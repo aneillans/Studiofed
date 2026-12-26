@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, getAuthBase } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { MAX_ALT_TEXT_LENGTH, MAX_CAPTION_LENGTH } from '../config/postOptions';
@@ -18,6 +18,17 @@ function formatUploadLimit(bytes) {
 const PUBLISHED_PAUSE_MS = 2200;
 
 let nextItemId = 0;
+
+// The images of one of the person's own posts as they uploaded them, for posting it anew.
+async function fetchOriginals(copy, token, signal) {
+  return Promise.all(copy.images.map(async (image, i) => {
+    const res = await fetch(`${getAuthBase()}/media/${copy.postId}/${image.id}/original`, { headers: { Authorization: `Bearer ${token}` }, signal });
+    if (!res.ok) throw new Error(`Could not fetch image ${i + 1} (${res.status})`);
+    const blob = await res.blob();
+    const extension = blob.type.split('/')[1]?.replace('jpeg', 'jpg') || 'jpg';
+    return { file: new File([blob], `image-${i + 1}.${extension}`, { type: blob.type }), altText: image.altText };
+  }));
+}
 
 export function UploadPage() {
   const { user, sessionPending } = useAuth();
@@ -46,6 +57,11 @@ function UploadForm() {
   const { user, token } = useAuth();
   const showToast = useToast();
   const navigate = useNavigate();
+  // A post to start from, when it's being posted anew (PostEditForm). As it was when the page opened: following a link to
+  // this page again keeps the draft.
+  const location = useLocation();
+  const [copy] = useState(() => location.state?.copy);
+  const [copying, setCopying] = useState(Boolean(copy));
 
   // The images in post order; the first is the cover. Each keeps its own preview URL and alt text.
   const [items, setItems] = useState([]);
@@ -53,14 +69,14 @@ function UploadForm() {
   const [limits, setLimits] = useState(DEFAULT_POST_LIMITS);
   const [isDrag, setIsDrag] = useState(false);
   const [dragFrom, setDragFrom] = useState(null);
-  const [caption, setCaption] = useState('');
-  const [tags, setTags] = useState([]);
-  const [visibility, setVisibility] = useState('Public');
+  const [caption, setCaption] = useState(copy?.caption || '');
+  const [tags, setTags] = useState(copy?.tags || []);
+  const [visibility, setVisibility] = useState(copy?.visibility || 'Public');
   // Starts from the account's "mark sensitive by default" setting, as Mastodon's composer does.
-  const [sensitive, setSensitive] = useState(Boolean(user.markSensitiveByDefault));
-  const [contentWarning, setContentWarning] = useState('');
+  const [sensitive, setSensitive] = useState(copy ? Boolean(copy.sensitive) : Boolean(user.markSensitiveByDefault));
+  const [contentWarning, setContentWarning] = useState(copy?.contentWarning || '');
   // Starts from the account's default licence (Settings).
-  const [license, setLicense] = useState(user.defaultLicense || DEFAULT_LICENSE);
+  const [license, setLicense] = useState(copy?.license || user.defaultLicense || DEFAULT_LICENSE);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   // The new post's page, once published. The form stays closed from then until that page opens.
@@ -79,6 +95,25 @@ function UploadForm() {
     fetchPostLimits().then(value => { if (mounted) setLimits(value); });
     return () => { mounted = false; };
   }, []);
+
+  useEffect(() => {
+    if (!copy) return undefined;
+    const controller = new AbortController();
+    fetchOriginals(copy, token, controller.signal)
+      .then(originals => {
+        if (controller.signal.aborted) return;
+        setItems(originals.map(({ file, altText }) => ({ key: nextItemId++, file, previewUrl: URL.createObjectURL(file), altText })));
+        setCopying(false);
+      })
+      .catch(err => {
+        if (controller.signal.aborted) return;
+        setError(`${err.message || 'The images couldn’t be fetched'}. Add them again, or go back and retry.`);
+        setCopying(false);
+      });
+    return () => controller.abort();
+    // Once: a renewed token doesn't change what's fetched.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [copy]);
 
   // Preview URLs hold the file in memory until revoked; the latest list is revoked when the page closes.
   useEffect(() => { itemsRef.current = items; }, [items]);
@@ -233,7 +268,7 @@ function UploadForm() {
     }
   }
 
-  const canPublish = caption.trim() && items.length > 0 && !submitting && !published;
+  const canPublish = caption.trim() && items.length > 0 && !copying && !submitting && !published;
 
   return (
     <main>
@@ -271,7 +306,7 @@ function UploadForm() {
         <div className="upload-grid">
           {/* Left: media */}
           <div className="upload-media">
-            {items.length === 0 ? (
+            {copying ? <p className="muted" role="status">Fetching the post’s images…</p> : items.length === 0 ? (
               <label
                 className={`dropzone${isDrag ? ' is-drag' : ''}`}
                 htmlFor="file-input"

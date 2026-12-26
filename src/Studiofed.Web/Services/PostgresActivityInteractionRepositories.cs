@@ -39,17 +39,22 @@ public sealed class PostgresAnnounceActivityRepository(AppDbContext dbContext) :
         return true;
     }
 
-    public async Task<IReadOnlyList<FollowerInbox>> ListInteractingInboxesAsync(Guid postId, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<FollowerInbox>> ListInteractingInboxesAsync(Guid postId, bool includeBlocked = true, CancellationToken cancellationToken = default)
     {
         var actors = dbContext.AnnounceActivities.Where(x => x.PostId == postId && x.RemoteActorId != null).Select(x => x.RemoteActorId!)
             .Union(dbContext.LikeActivities.Where(x => x.PostId == postId && x.RemoteActorId != null).Select(x => x.RemoteActorId!))
             .Union(dbContext.Comments.Where(x => x.PostId == postId && x.RemoteActorId != null).Select(x => x.RemoteActorId!));
         var inboxes = await dbContext.RemoteActors.AsNoTracking()
             .Where(x => actors.Contains(x.Uri) && x.Inbox != "")
-            .Select(x => new { x.Inbox, x.SharedInbox })
-            .Distinct()
+            .Select(x => new { x.Uri, x.Inbox, x.SharedInbox })
             .ToListAsync(cancellationToken);
-        return [.. inboxes.Select(x => FollowerInbox.For(x.Inbox, x.SharedInbox))];
+        if (!includeBlocked)
+        {
+            var (blocked, _) = await InboundChecks.RestrictedAsync(dbContext, [.. inboxes.Select(x => x.Uri)], cancellationToken);
+            inboxes.RemoveAll(x => blocked.Contains(x.Uri));
+        }
+
+        return [.. inboxes.Select(x => FollowerInbox.For(x.Inbox, x.SharedInbox)).Distinct()];
     }
 }
 

@@ -199,17 +199,19 @@ public sealed class RepositoryQueryTests
         var (db, owner) = await NewDb();
         var post = await AddPost(db, owner, PostVisibility.Public, "old", tags: ["a"]);
         db.ChangeTracker.Clear();
-        var edited = await new PostgresImageRepository(db).FindAsync(post.Id);
-        edited!.Caption = "new";
-        edited.Cover!.AltText = "alt";
-        edited.Tags = ["b", "c"];
-        edited.Visibility = PostVisibility.FollowersOnly;
-        edited.UpdatedUtc = DateTimeOffset.UnixEpoch;
-        edited.Cover.ObjectKey = "elsewhere.png";
-        edited.Media.Add(new PostMedia { PostId = post.Id, Position = 1, ObjectKey = "added.png" });
-        edited.Owner!.Username = "mallory";
 
-        await new PostgresImageRepository(db).UpdateAsync(edited);
+        await new PostgresImageRepository(db).UpdateAsync(post.Id, edited =>
+        {
+            edited.Caption = "new";
+            edited.Cover!.AltText = "alt";
+            edited.Tags = ["b", "c"];
+            edited.Visibility = PostVisibility.FollowersOnly;
+            edited.UpdatedUtc = DateTimeOffset.UnixEpoch;
+            edited.Cover.ObjectKey = "elsewhere.png";
+            edited.Media.Add(new PostMedia { PostId = post.Id, Position = 1, ObjectKey = "added.png" });
+            edited.Owner!.Username = "mallory";
+            return Task.CompletedTask;
+        });
 
         db.ChangeTracker.Clear();
         var stored = await db.ImagePosts.Include(x => x.Owner).Include(x => x.Media).SingleAsync(x => x.Id == post.Id);
@@ -286,15 +288,16 @@ public sealed class RepositoryQueryTests
     {
         var (db, owner) = await NewDb();
         var post = await AddPost(db, owner, PostVisibility.Public, "before");
-        var edited = await db.ImagePosts.AsNoTracking().Include(x => x.Media).SingleAsync(x => x.Id == post.Id);
-        edited.Caption = "after";
-        edited.Tags = ["sea"];
-        edited.Visibility = PostVisibility.Unlisted;
-        edited.License = PhotoLicense.CcByNcNd;
-        edited.SetSensitivity(true, "Spiders");
-        edited.Media[0].AltText = "A web";
-
-        await new PostgresImageRepository(db).UpdateAsync(edited);
+        await new PostgresImageRepository(db).UpdateAsync(post.Id, edited =>
+        {
+            edited.Caption = "after";
+            edited.Tags = ["sea"];
+            edited.Visibility = PostVisibility.Unlisted;
+            edited.License = PhotoLicense.CcByNcNd;
+            edited.SetSensitivity(true, "Spiders");
+            edited.Media[0].AltText = "A web";
+            return Task.CompletedTask;
+        });
         db.ChangeTracker.Clear();
 
         var stored = await db.ImagePosts.Include(x => x.Media).SingleAsync(x => x.Id == post.Id);

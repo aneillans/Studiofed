@@ -575,7 +575,7 @@ public sealed class HardeningTests
             return Task.FromResult(new ImagePost());
         }
 
-        public Task<ImagePost> UpdatePostAsync(HttpRequest request, ImagePost post, PostEdits edits, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<ImagePost?> UpdatePostAsync(HttpRequest request, ImagePost post, PostEdits edits, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task DeletePostAsync(HttpRequest request, ImagePost post, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 

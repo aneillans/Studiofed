@@ -221,6 +221,7 @@ public sealed class Comments(
     private async Task QueueAsync(HttpRequest request, string username, Guid authorId, Comment comment, CommentParent parent, bool delete, CancellationToken cancellationToken)
     {
         var inboxes = new List<string>();
+        IReadOnlyList<FollowerInbox> followers = [];
         if (!string.IsNullOrWhiteSpace(parent.AuthorInbox))
         {
             inboxes.Add(parent.AuthorInbox);
@@ -231,7 +232,7 @@ public sealed class Comments(
         if (comment.Visibility != PostVisibility.Private)
         {
             // Followers are reached through their server's shared inbox, if it has one.
-            var followers = await followRequests.ListFollowerInboxesAsync([authorId], cancellationToken);
+            followers = await followRequests.ListFollowerInboxesAsync([authorId], cancellationToken);
             inboxes.RemoveAll(x => followers.Any(f => f.Inbox == x));
             inboxes.AddRange(followers.Select(x => x.Destination));
         }
@@ -251,6 +252,7 @@ public sealed class Comments(
             ? activityPub.BuildDeleteCommentActivity(request, username, comment, parent)
             : activityPub.BuildCreateCommentActivity(request, username, comment, parent));
 
+        var recipients = Recipients.Of([(parent.AuthorUri, parent.AuthorInbox), .. comment.Mentions.Select(x => (x.Uri, x.Inbox))], followers);
         foreach (var inbox in inboxes.Distinct())
         {
             activities.QueueOutbound(new FederatedActivity
@@ -261,7 +263,8 @@ public sealed class Comments(
                 PayloadJson = payload,
                 Direction = ActivityDirection.Outbound,
                 DestinationInbox = inbox,
-                ObjectKey = comment.Uri
+                ObjectKey = comment.Uri,
+                RecipientActorId = recipients.GetValueOrDefault(inbox)
             });
         }
     }

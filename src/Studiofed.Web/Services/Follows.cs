@@ -239,7 +239,8 @@ public sealed class Follows(
             PayloadJson = JsonSerializer.Serialize(activityPub.BuildFollowActivity(request, viewer, actor.Uri, follow.FollowActivityId)),
             Direction = ActivityDirection.Outbound,
             DestinationInbox = actor.Inbox,
-            ObjectKey = follow.ObjectKey()
+            ObjectKey = follow.ObjectKey(),
+            RecipientActorId = actor.Uri
         };
         db.RemoteFollows.Add(follow);
         activities.QueueOutbound(activity);
@@ -327,7 +328,8 @@ public sealed class Follows(
                 })),
                 Direction = ActivityDirection.Outbound,
                 DestinationInbox = actor.Inbox,
-                ObjectKey = follow.ObjectKey()
+                ObjectKey = follow.ObjectKey(),
+                RecipientActorId = actor.Uri
             });
             db.RemoteFollows.Remove(follow);
             await db.SaveChangesAsync(cancellationToken);

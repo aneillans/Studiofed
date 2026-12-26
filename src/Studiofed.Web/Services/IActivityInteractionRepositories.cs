@@ -11,9 +11,11 @@ public interface IAnnounceActivityRepository
 
     /// <summary>
     /// The inboxes of the people elsewhere who boosted, liked or commented on a post, whose servers hold it whether or
-    /// not anyone there follows its owner. The default (for test doubles) knows of none.
+    /// not anyone there follows its owner. Accounts blocked here, and those on suspended servers, are left out unless
+    /// <paramref name="includeBlocked"/>: like Mastodon, they're told of deletions only. The default (for test doubles)
+    /// knows of none.
     /// </summary>
-    Task<IReadOnlyList<FollowerInbox>> ListInteractingInboxesAsync(Guid postId, CancellationToken cancellationToken = default)
+    Task<IReadOnlyList<FollowerInbox>> ListInteractingInboxesAsync(Guid postId, bool includeBlocked = true, CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyList<FollowerInbox>>([]);
 }
 

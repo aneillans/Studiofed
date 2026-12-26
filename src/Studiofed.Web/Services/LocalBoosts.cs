@@ -70,7 +70,7 @@ public sealed class LocalBoosts(
             var boost = new AnnounceActivity { PostId = post.Id, LocalUserId = viewer.Id, ActivityId = NewActivityId(request, viewer) };
             db.AnnounceActivities.Add(boost);
             var announce = Announce(request, viewer, boost.ActivityId, urls.PostId(request, post), ActorUrl(request, post.Owner!.Username), post.Visibility == PostVisibility.Unlisted, boost.CreatedUtc);
-            await QueueAsync(viewer, "Announce", boost.ActivityId, boost.ActivityId, announce, extraInbox: null, cancellationToken);
+            await QueueAsync(viewer, "Announce", boost.ActivityId, boost.ActivityId, announce, author: null, cancellationToken);
 
             // The boost and its activities are saved together. If a second click raced this one, neither is: that one's went.
             await SaveIgnoringDuplicateAsync(cancellationToken);
@@ -86,7 +86,7 @@ public sealed class LocalBoosts(
         {
             db.AnnounceActivities.Remove(boost);
             await activities.CancelWaitingAsync(boost.ActivityId, cancellationToken: cancellationToken);
-            await QueueAsync(viewer, "Undo", boost.ActivityId, $"{boost.ActivityId}/undo", Undo(request, viewer, boost.ActivityId, urls.PostId(request, post)), extraInbox: null, cancellationToken);
+            await QueueAsync(viewer, "Undo", boost.ActivityId, $"{boost.ActivityId}/undo", Undo(request, viewer, boost.ActivityId, urls.PostId(request, post)), author: null, cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
         }
 
@@ -100,7 +100,7 @@ public sealed class LocalBoosts(
             var boost = new RemotePostBoost { RemotePostId = post.Id, LocalUserId = viewer.Id, ActivityId = NewActivityId(request, viewer) };
             db.RemotePostBoosts.Add(boost);
             var announce = Announce(request, viewer, boost.ActivityId, post.Uri, post.RemoteActor!.Uri, post.Visibility == RemotePostVisibility.Unlisted, boost.CreatedUtc);
-            await QueueAsync(viewer, "Announce", boost.ActivityId, boost.ActivityId, announce, post.RemoteActor.Inbox, cancellationToken);
+            await QueueAsync(viewer, "Announce", boost.ActivityId, boost.ActivityId, announce, post.RemoteActor, cancellationToken);
             await SaveIgnoringDuplicateAsync(cancellationToken);
         }
 
@@ -114,7 +114,7 @@ public sealed class LocalBoosts(
         {
             db.RemotePostBoosts.Remove(boost);
             await activities.CancelWaitingAsync(boost.ActivityId, cancellationToken: cancellationToken);
-            await QueueAsync(viewer, "Undo", boost.ActivityId, $"{boost.ActivityId}/undo", Undo(request, viewer, boost.ActivityId, post.Uri), post.RemoteActor!.Inbox, cancellationToken);
+            await QueueAsync(viewer, "Undo", boost.ActivityId, $"{boost.ActivityId}/undo", Undo(request, viewer, boost.ActivityId, post.Uri), post.RemoteActor, cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
             await RemotePosts.DropUnkeptAsync(db, [post.Id], cancellationToken);
         }
@@ -232,13 +232,13 @@ public sealed class LocalBoosts(
 
     // One delivery to each server followers are on, and to the remote author's inbox when there is one. Saved with the
     // boost they're about; an Undo waits for an Announce that's being sent.
-    private async Task QueueAsync(AuthUser viewer, string type, string boostId, string activityId, object activity, string? extraInbox, CancellationToken cancellationToken)
+    private async Task QueueAsync(AuthUser viewer, string type, string boostId, string activityId, object activity, RemoteActor? author, CancellationToken cancellationToken)
     {
         var followers = await followRequests.ListFollowerInboxesAsync([viewer.Id], cancellationToken);
         var inboxes = followers.Select(x => x.Destination).ToHashSet(StringComparer.Ordinal);
-        if (!string.IsNullOrWhiteSpace(extraInbox) && followers.All(x => x.Inbox != extraInbox))
+        if (!string.IsNullOrWhiteSpace(author?.Inbox) && followers.All(x => x.Inbox != author.Inbox))
         {
-            inboxes.Add(extraInbox);
+            inboxes.Add(author.Inbox);
         }
 
         if (type == "Undo")
@@ -247,6 +247,7 @@ public sealed class LocalBoosts(
         }
 
         var payload = JsonSerializer.Serialize(activity);
+        var recipients = author is null ? [] : Recipients.Of([(author.Uri, author.Inbox)], followers);
         foreach (var inbox in inboxes)
         {
             activities.QueueOutbound(new FederatedActivity
@@ -257,7 +258,8 @@ public sealed class LocalBoosts(
                 PayloadJson = payload,
                 Direction = ActivityDirection.Outbound,
                 DestinationInbox = inbox,
-                ObjectKey = boostId
+                ObjectKey = boostId,
+                RecipientActorId = recipients.GetValueOrDefault(inbox)
             });
         }
     }

@@ -51,6 +51,26 @@ public sealed class MediaController(
     public Task<IActionResult> GetItem(Guid postId, Guid mediaId, [FromQuery] int? w, [FromQuery] bool animated, CancellationToken cancellationToken)
         => GetMediaAsync(postId, mediaId, w, animated, cancellationToken);
 
+    /// <summary>
+    /// The file as it was uploaded, for its owner to post anew. Anyone else gets 404. Not for apps: it's never watermarked,
+    /// and has whatever the file says about where it was taken.
+    /// </summary>
+    [HttpGet("/api/media/{postId:guid}/{mediaId:guid}/original")]
+    public async Task<IActionResult> GetOriginal(Guid postId, Guid mediaId, CancellationToken cancellationToken)
+    {
+        var authorization = Request.Headers.Authorization.ToString();
+        if (AppAuthorizations.IsAppToken(authorization))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Apps can't use this part of the API." });
+        }
+
+        var viewer = await authService.GetUserFromBearerTokenAsync(authorization, cancellationToken);
+        var post = viewer is null ? null : await imageRepository.FindAsync(postId, cancellationToken);
+        return post?.OwnerId == viewer?.Id && post?.Media.FirstOrDefault(x => x.Id == mediaId) is { } media
+            ? await StreamAsync(media.ObjectKey, media.ContentType, PrivateCacheControl, cancellationToken)
+            : NotFound();
+    }
+
     private async Task<IActionResult> GetMediaAsync(Guid postId, Guid? mediaId, int? w, bool animated, CancellationToken cancellationToken)
     {
         var post = await imageRepository.FindAsync(postId, cancellationToken);

@@ -349,14 +349,17 @@ public sealed class MastodonStatusesController(
         }
 
         // Tags written in the old caption go with it; tags given beside it stay.
-        var written = PostTags.InText(post.Caption).Select(PostTags.Clean).ToHashSet();
         var edits = new PostEdits(
             Caption: caption,
-            Tags: caption is null ? null : [.. post.Tags.Where(t => !written.Contains(PostTags.Clean(t)))],
             MediaAltTexts: altTexts.Count == 0 ? null : altTexts,
             Sensitive: parameters.Flag("sensitive"),
-            ContentWarning: warning);
-        await posting.UpdatePostAsync(Request, post, edits, cancellationToken);
+            ContentWarning: warning,
+            DropWrittenTags: true);
+        if (await posting.UpdatePostAsync(Request, post, edits, cancellationToken) is null)
+        {
+            return MastodonErrors.NotFound();
+        }
+
         var edited = await images.FindAsync(id, cancellationToken);
         return Ok(await entities.StatusAsync(Request, new StatusSource(edited), viewer.Id, cancellationToken));
     }

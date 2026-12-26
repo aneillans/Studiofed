@@ -74,7 +74,7 @@ public sealed class PostVisibilityAndTagsTests
         post.Owner = new LocalUser { Id = Alice.Id, Username = "alice" };
         post.Tags = ["film"];
 
-        await harness.Service.UpdatePostAsync(NewRequest(), post, new PostEdits(Caption: "Now with #Grain"));
+        await harness.With(post).UpdatePostAsync(NewRequest(), post, new PostEdits(Caption: "Now with #Grain"));
 
         Assert.Equal(["film", "grain"], post.Tags);
         var note = JsonDocument.Parse(harness.Activities.Outbound.Last(a => a.DestinationInbox is null).PayloadJson).RootElement.GetProperty("object");
@@ -158,16 +158,16 @@ public sealed class PostVisibilityAndTagsTests
         var post = OwnedPost(PostVisibility.Public);
         post.Owner = new LocalUser { Id = Alice.Id, Username = "alice" };
 
-        await harness.Service.UpdatePostAsync(NewRequest(), post, new PostEdits(ContentWarning: "Blood"));
+        await harness.With(post).UpdatePostAsync(NewRequest(), post, new PostEdits(ContentWarning: "Blood"));
         Assert.Equal((true, "Blood"), (post.Sensitive, post.ContentWarning));
 
-        await harness.Service.UpdatePostAsync(NewRequest(), post, new PostEdits(Sensitive: false));
+        await harness.With(post).UpdatePostAsync(NewRequest(), post, new PostEdits(Sensitive: false));
         Assert.Equal((true, "Blood"), (post.Sensitive, post.ContentWarning));
 
-        await harness.Service.UpdatePostAsync(NewRequest(), post, new PostEdits(Sensitive: false, ContentWarning: ""));
+        await harness.With(post).UpdatePostAsync(NewRequest(), post, new PostEdits(Sensitive: false, ContentWarning: ""));
         Assert.Equal((false, (string?)null), (post.Sensitive, post.ContentWarning));
 
-        await harness.Service.UpdatePostAsync(NewRequest(), post, new PostEdits(Caption: "only the caption"));
+        await harness.With(post).UpdatePostAsync(NewRequest(), post, new PostEdits(Caption: "only the caption"));
         Assert.False(post.Sensitive);
     }
 
@@ -228,7 +228,7 @@ public sealed class PostVisibilityAndTagsTests
         var second = new PostMedia { Position = 1, ObjectKey = "k2.png", AltText = "keep?" };
         post.Media.Add(second);
 
-        await harness.Service.UpdatePostAsync(NewRequest(), post, new PostEdits(MediaAltTexts: new Dictionary<Guid, string> { [second.Id] = " second ", [Guid.NewGuid()] = "x" }));
+        await harness.With(post).UpdatePostAsync(NewRequest(), post, new PostEdits(MediaAltTexts: new Dictionary<Guid, string> { [second.Id] = " second ", [Guid.NewGuid()] = "x" }));
 
         Assert.Null(post.Cover!.AltText);
         Assert.Equal("second", second.AltText);
@@ -242,7 +242,7 @@ public sealed class PostVisibilityAndTagsTests
         post.Media.Add(new PostMedia { Position = 1, ObjectKey = "k2.png" });
         harness.Images.Post = post;
 
-        await harness.Service.DeletePostAsync(NewRequest(), post);
+        await harness.With(post).DeletePostAsync(NewRequest(), post);
 
         Assert.Contains("k.png", harness.Storage.Deleted);
         Assert.Contains("k2.png", harness.Storage.Deleted);
@@ -525,7 +525,7 @@ public sealed class PostVisibilityAndTagsTests
         var post = OwnedPost(PostVisibility.Private);
         post.Cover!.AltText = "old alt";
 
-        await harness.Service.UpdatePostAsync(NewRequest(), post, new PostEdits(Caption: "  new  ", AltText: "", Tags: ["#Sea", "sea", "Sky"]));
+        await harness.With(post).UpdatePostAsync(NewRequest(), post, new PostEdits(Caption: "  new  ", AltText: "", Tags: ["#Sea", "sea", "Sky"]));
 
         var saved = Assert.Single(harness.Images.Updated);
         Assert.Equal(("new", null, PostVisibility.Private), (saved.Caption, saved.Cover!.AltText, saved.Visibility));
@@ -547,7 +547,7 @@ public sealed class PostVisibilityAndTagsTests
         var harness = new PostingHarness();
         var post = OwnedPost(from);
 
-        await harness.Service.UpdatePostAsync(NewRequest(), post, new PostEdits(Visibility: to));
+        await harness.With(post).UpdatePostAsync(NewRequest(), post, new PostEdits(Visibility: to));
 
         Assert.Equal(expected, Describe(harness.Activities.Outbound));
         Assert.Equal([$"{post.Id}:create"], harness.Activities.Removed);
@@ -559,7 +559,7 @@ public sealed class PostVisibilityAndTagsTests
         var harness = new PostingHarness();
         var post = OwnedPost(PostVisibility.Public);
 
-        await harness.Service.UpdatePostAsync(NewRequest(), post, new PostEdits(Caption: "edited"));
+        await harness.With(post).UpdatePostAsync(NewRequest(), post, new PostEdits(Caption: "edited"));
 
         var update = JsonDocument.Parse(harness.Activities.Outbound.First(a => a.Type == "Update").PayloadJson).RootElement;
         Assert.Equal("Update", update.GetProperty("type").GetString());
@@ -573,7 +573,7 @@ public sealed class PostVisibilityAndTagsTests
         var harness = new PostingHarness();
         var post = OwnedPost(PostVisibility.Public);
 
-        await harness.Service.UpdatePostAsync(NewRequest(), post, new PostEdits(Visibility: PostVisibility.Private));
+        await harness.With(post).UpdatePostAsync(NewRequest(), post, new PostEdits(Visibility: PostVisibility.Private));
 
         var delete = JsonDocument.Parse(harness.Activities.Outbound.First().PayloadJson).RootElement;
         Assert.Contains("https://www.w3.org/ns/activitystreams#Public", delete.GetProperty("to").EnumerateArray().Select(x => x.GetString()));
@@ -588,7 +588,7 @@ public sealed class PostVisibilityAndTagsTests
         var post = OwnedPost(PostVisibility.Public);
         harness.Images.Post = post;
 
-        await harness.Service.DeletePostAsync(NewRequest(), post);
+        await harness.With(post).DeletePostAsync(NewRequest(), post);
 
         Assert.Equal([post.Id], harness.Images.Deleted);
         Assert.Equal("Delete@follower Delete@relay", Describe(harness.Activities.Outbound));
@@ -603,7 +603,7 @@ public sealed class PostVisibilityAndTagsTests
         var post = OwnedPost(PostVisibility.Private);
         harness.Images.Post = post;
 
-        await harness.Service.DeletePostAsync(NewRequest(), post);
+        await harness.With(post).DeletePostAsync(NewRequest(), post);
 
         Assert.Empty(harness.Activities.Outbound);
         Assert.Equal(5, harness.Storage.Deleted.Count);
@@ -828,6 +828,13 @@ public sealed class PostVisibilityAndTagsTests
                 new FakeAnnounces(),
                 new NoMentions());
         }
+
+        /// <summary>The service, with <paramref name="post"/> as the one that's stored.</summary>
+        public ImagePostingService With(ImagePost post)
+        {
+            Images.Post = post;
+            return Service;
+        }
     }
 
     private sealed class ApiHarness
@@ -851,13 +858,21 @@ public sealed class PostVisibilityAndTagsTests
         public List<ImagePost> Updated { get; } = [];
         public List<Guid> Deleted { get; } = [];
 
-        public Task UpdateAsync(ImagePost post, Func<Task>? queue = null, CancellationToken cancellationToken = default)
+        public async Task<ImagePost?> UpdateAsync(Guid id, Func<ImagePost, Task> edit, Func<ImagePost, Task>? queue = null, Func<Task>? first = null, CancellationToken cancellationToken = default)
         {
-            Updated.Add(post);
-            return queue?.Invoke() ?? Task.CompletedTask;
+            await (first?.Invoke() ?? Task.CompletedTask);
+            if (Post?.Id != id)
+            {
+                return null;
+            }
+
+            await edit(Post);
+            Updated.Add(Post);
+            await (queue?.Invoke(Post) ?? Task.CompletedTask);
+            return Post;
         }
 
-        public async Task<bool> DeleteAsync(Guid id, Func<Task>? queue = null, CancellationToken cancellationToken = default)
+        public async Task<bool> DeleteAsync(Guid id, Func<ImagePost, Task>? queue = null, CancellationToken cancellationToken = default)
         {
             Deleted.Add(id);
             if (Post?.Id != id)
@@ -865,7 +880,7 @@ public sealed class PostVisibilityAndTagsTests
                 return false;
             }
 
-            await (queue?.Invoke() ?? Task.CompletedTask);
+            await (queue?.Invoke(Post) ?? Task.CompletedTask);
             return true;
         }
 
@@ -923,10 +938,10 @@ public sealed class PostVisibilityAndTagsTests
         public PostEdits? LastEdits { get; private set; }
         public ImagePost? DeletedPost { get; private set; }
 
-        public Task<ImagePost> UpdatePostAsync(HttpRequest request, ImagePost post, PostEdits edits, CancellationToken cancellationToken = default)
+        public Task<ImagePost?> UpdatePostAsync(HttpRequest request, ImagePost post, PostEdits edits, CancellationToken cancellationToken = default)
         {
             LastEdits = edits;
-            return Task.FromResult(post);
+            return Task.FromResult<ImagePost?>(post);
         }
 
         public Task DeletePostAsync(HttpRequest request, ImagePost post, CancellationToken cancellationToken = default)

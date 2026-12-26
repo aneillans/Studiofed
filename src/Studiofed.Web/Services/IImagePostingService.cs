@@ -22,11 +22,21 @@ public interface IImagePostingService
         Action<Guid>? saving = null,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Applies the owner's edits and federates them to the servers that hold, lose or gain the post.</summary>
-    Task<ImagePost> UpdatePostAsync(HttpRequest request, ImagePost post, PostEdits edits, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Applies the owner's edits to the post as it's stored now, which can be newer than <paramref name="post"/>, and
+    /// federates them to the servers that hold, lose or gain it. Fields the edits don't name are left as they are. Gives the
+    /// post as saved, or null if it has been deleted.
+    /// </summary>
+    Task<ImagePost?> UpdatePostAsync(HttpRequest request, ImagePost post, PostEdits edits, CancellationToken cancellationToken = default);
 
     /// <summary>Removes the post, its likes, shares and stored images, and sends a Delete to the servers that held it.</summary>
     Task DeletePostAsync(HttpRequest request, ImagePost post, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Whether the post has been sent to another server, even if it's been taken back since. Such a server may refuse it
+    /// when it's made visible again. The default (for test doubles) says no.
+    /// </summary>
+    Task<bool> IsFederatedAsync(ImagePost post, CancellationToken cancellationToken = default) => Task.FromResult(false);
 }
 
 /// <summary>
@@ -44,7 +54,9 @@ public sealed class UnreadableImageException(string fileName) : Exception(Messag
 
 /// <summary>
 /// Owner edits to a post. Null leaves a field unchanged; an empty alt text clears it. <paramref name="AltText"/>
-/// is the first image's; <paramref name="MediaAltTexts"/> sets any image's by id.
+/// is the first image's; <paramref name="MediaAltTexts"/> sets any image's by id. With <paramref name="DropWrittenTags"/>,
+/// the tags written in the old caption go when it's replaced and the others stay; it does nothing when <paramref name="Tags"/>
+/// are given.
 /// </summary>
 public sealed record PostEdits(
     string? Caption = null,
@@ -54,7 +66,8 @@ public sealed record PostEdits(
     IReadOnlyDictionary<Guid, string>? MediaAltTexts = null,
     bool? Sensitive = null,
     string? ContentWarning = null,
-    PhotoLicense? License = null);
+    PhotoLicense? License = null,
+    bool DropWrittenTags = false);
 
 /// <summary>A new post's sensitive flag and content warning (see <see cref="ImagePost.SetSensitivity"/>).</summary>
 public sealed record PostSensitivity(bool Sensitive, string? ContentWarning = null);

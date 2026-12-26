@@ -122,6 +122,72 @@ public sealed class AccountMovesTests
         Assert.StartsWith("You moved recently.", await kit.Moves.MoveAsync(Request(), alice.Id, "@alice@other.example", "correct horse battery"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Move_ThatFailsForAFollowerHere_MovesTheRest_AndThemWhenItsMadeAgain(bool here)
+    {
+        var kit = new Kit();
+        var alice = kit.User("alice");
+        var people = new[] { "bob", "dan", "eve" }.Select(x => kit.User(x)).ToList();
+        people.ForEach(x => kit.LocalFollow(x, alice));
+        AddRemoteFollower(kit.Db, alice, Carol);
+        var target = here ? "@alice2" : "@alice@new.example";
+        if (here)
+        {
+            kit.User("alice2").AlsoKnownAs = [$"{Base}/users/alice"];
+        }
+
+        kit.Db.SaveChanges();
+        kit.Remote.Aliases[NewHome] = [$"{Base}/users/alice"];
+        kit.Remote.Aliases["https://third.example/users/alice"] = [$"{Base}/users/alice"];
+
+        // Dan's new follow can't be saved.
+        kit.Saves.Refuse = x => x is RemoteFollow follow && follow.LocalUserId == people[1].Id
+            || x is FollowRequest request && request.FollowerUserId == people[1].Id && request.LocalUserId != alice.Id;
+        Assert.Contains("1 person here", await kit.Moves.MoveAsync(Request(), alice.Id, target, null));
+        Assert.Equal([people[1].Id], Left());
+        Assert.Equal(1, (await kit.Moves.StateAsync(Request(), alice.Id))!.FollowersLeft);
+
+        // The same move, and no other, carries on.
+        Assert.StartsWith("You moved recently", await kit.Moves.MoveAsync(Request(), alice.Id, "@alice@third.example", null));
+        kit.Saves.Refuse = null;
+        Assert.Null(await kit.Moves.MoveAsync(Request(), alice.Id, target, null));
+        Assert.Empty(Left());
+        Assert.Equal(0, (await kit.Moves.StateAsync(Request(), alice.Id))!.FollowersLeft);
+        Assert.Equal(3, here
+            ? kit.Db.FollowRequests.AsNoTracking().Count(x => x.LocalUser!.Username == "alice2" && x.Approved)
+            : kit.Db.RemoteFollows.AsNoTracking().Count(x => x.RemoteActor!.Uri == NewHome));
+        // Followers elsewhere were told once.
+        Assert.Single(kit.Db.FederatedActivities.AsNoTracking().Where(x => x.Type == "Move"));
+
+        // Someone who follows the old account after that wasn't left behind.
+        kit.LocalFollow(kit.User("fay"), alice);
+        Assert.Equal(0, (await kit.Moves.StateAsync(Request(), alice.Id))!.FollowersLeft);
+        Assert.Equal("This account has already moved there.", await kit.Moves.MoveAsync(Request(), alice.Id, target, null));
+        Assert.Single(Left());
+
+        Guid[] Left() => [.. kit.Db.FollowRequests.AsNoTracking().Where(x => x.LocalUserId == alice.Id && x.FollowerUserId != null).Select(x => x.FollowerUserId!.Value)];
+    }
+
+    [Fact]
+    public async Task Move_CountsAFollowerWhoseFollowCouldntBeRead()
+    {
+        var reads = new FailingReads();
+        var kit = new Kit(reads: reads);
+        var alice = kit.User("alice");
+        var bob = kit.User("bob");
+        kit.LocalFollow(bob, alice);
+        kit.Remote.Aliases[NewHome] = [$"{Base}/users/alice"];
+        kit.Db.ChangeTracker.Clear();
+
+        reads.Refuse = x => x is FollowRequest;
+        Assert.Contains("1 person here", await kit.Moves.MoveAsync(Request(), alice.Id, "@alice@new.example", null));
+
+        reads.Refuse = null;
+        Assert.Equal(1, (await kit.Moves.StateAsync(Request(), alice.Id))!.FollowersLeft);
+    }
+
     [Fact]
     public async Task Move_ToAnAccountHere_MovesFollowersAtOnce_EvenToALockedAccount()
     {
@@ -394,9 +460,9 @@ public sealed class AccountMovesTests
         public AliasedRemoteActors Remote { get; }
         public AccountMoves Moves { get; }
 
-        public Kit(IReadOnlyList<string>? relays = null)
+        public Kit(IReadOnlyList<string>? relays = null, FailingReads? reads = null)
         {
-            Options = TestInbox.NewOptions(Saves);
+            Options = reads is null ? TestInbox.NewOptions(Saves) : new DbContextOptionsBuilder<AppDbContext>(TestInbox.NewOptions(Saves)).AddInterceptors(reads).Options;
             Db = new AppDbContext(Options);
             Remote = new AliasedRemoteActors(Db);
             var follows = new Follows(Db, Remote, new ActivityPubService(InteractionKit.Options()), new PostgresActivityRepository(Db), new PublicUrls(InteractionKit.Options()));

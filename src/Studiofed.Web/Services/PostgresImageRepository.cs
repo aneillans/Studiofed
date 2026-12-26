@@ -1,6 +1,7 @@
 using Studiofed.Web.Data;
 using Studiofed.Web.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Studiofed.Web.Services;
 
@@ -10,35 +11,55 @@ public sealed class PostgresImageRepository(AppDbContext dbContext) : IImageRepo
     {
         dbContext.ImagePosts.Add(post);
         await CustomEmojis.AttachAsync(dbContext, [post], cancellationToken);
-        await SaveAsync(post.Id, queue, cancellationToken);
+        await using var transaction = await BeginAsync(cancellationToken);
+        await (queue?.Invoke() ?? Task.CompletedTask);
+        await SaveAsync(transaction, cancellationToken);
         return post;
     }
 
-    // Once the save starts it isn't cancelled: whether it went through would be unknown.
-    private async Task SaveAsync(Guid id, Func<Task>? queue, CancellationToken cancellationToken)
-    {
-        // One transaction, as what's queued can lock deliveries that are still to go.
-        await using var transaction = queue is not null && dbContext.Database.IsNpgsql() && dbContext.Database.CurrentTransaction is null
+    // One transaction, as what's queued can lock deliveries that are still to go.
+    private async Task<IDbContextTransaction?> BeginAsync(CancellationToken cancellationToken)
+        => dbContext.Database.IsNpgsql() && dbContext.Database.CurrentTransaction is null
             ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
             : null;
-        if (queue is not null)
-        {
-            if (dbContext.Database.IsNpgsql())
-            {
-                // The post before its deliveries, the order RemoteActorIds.MoveAsync takes them in, or the two could each
-                // wait for the other.
-                await dbContext.Database.ExecuteSqlAsync($"""SELECT 1 FROM "ImagePosts" WHERE "Id" = {id} FOR UPDATE""", cancellationToken);
-            }
 
-            await queue();
-        }
-
+    // Once the save starts it isn't cancelled: whether it went through would be unknown.
+    private async Task SaveAsync(IDbContextTransaction? transaction, CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
         await dbContext.SaveChangesAsync(CancellationToken.None);
         if (transaction is not null)
         {
             await transaction.CommitAsync(CancellationToken.None);
         }
+    }
+
+    // The post as it's stored now, which nobody else can change until the transaction ends. The post before its deliveries,
+    // the order RemoteActorIds.MoveAsync takes them in, or the two could each wait for the other.
+    private async Task<ImagePost?> HoldAsync(Guid id, CancellationToken cancellationToken)
+    {
+        if (dbContext.Database.IsNpgsql())
+        {
+            await dbContext.Database.ExecuteSqlAsync($"""SELECT 1 FROM "ImagePosts" WHERE "Id" = {id} FOR UPDATE""", cancellationToken);
+        }
+
+        return await FindAsync(id, cancellationToken);
+    }
+
+    // The row to change or remove. This context can have read it before it was held, so that's brought up to date.
+    private async Task<ImagePost> TrackedAsync(Guid id, CancellationToken cancellationToken)
+    {
+        var stale = dbContext.ImagePosts.Local.FirstOrDefault(x => x.Id == id);
+        if (stale is not null)
+        {
+            await dbContext.Entry(stale).ReloadAsync(cancellationToken);
+            foreach (var media in stale.Media.ToList())
+            {
+                await dbContext.Entry(media).ReloadAsync(cancellationToken);
+            }
+        }
+
+        return await dbContext.ImagePosts.Include(x => x.Media).FirstAsync(x => x.Id == id, cancellationToken);
     }
 
     public async Task<IReadOnlyList<ImagePost>> ListPublicAsync(int limit, string? tag = null, DateTimeOffset? before = null, CancellationToken cancellationToken = default)
@@ -101,11 +122,19 @@ public sealed class PostgresImageRepository(AppDbContext dbContext) : IImageRepo
         return post;
     }
 
-    public async Task UpdateAsync(ImagePost post, Func<Task>? queue = null, CancellationToken cancellationToken = default)
+    public async Task<ImagePost?> UpdateAsync(Guid id, Func<ImagePost, Task> edit, Func<ImagePost, Task>? queue = null, Func<Task>? first = null, CancellationToken cancellationToken = default)
     {
-        // Copy onto a tracked row rather than attaching the caller's object, which may carry a detached Owner graph.
-        var stored = await dbContext.ImagePosts.Include(x => x.Media).FirstOrDefaultAsync(x => x.Id == post.Id, cancellationToken)
-            ?? throw new InvalidOperationException($"Post {post.Id} does not exist.");
+        await using var transaction = await BeginAsync(cancellationToken);
+        await (first?.Invoke() ?? Task.CompletedTask);
+        if (await HoldAsync(id, cancellationToken) is not { } post)
+        {
+            return null;
+        }
+
+        await edit(post);
+
+        // Copied onto a tracked row rather than attaching the edited one, which has a detached Owner graph.
+        var stored = await TrackedAsync(id, cancellationToken);
         stored.Caption = post.Caption;
         foreach (var media in stored.Media)
         {
@@ -122,22 +151,25 @@ public sealed class PostgresImageRepository(AppDbContext dbContext) : IImageRepo
         stored.SetSensitivity(post.Sensitive, post.ContentWarning);
         stored.UpdatedUtc = post.UpdatedUtc;
         await CustomEmojis.AttachAsync(dbContext, [post], cancellationToken);
-        await SaveAsync(post.Id, queue, cancellationToken);
+        await (queue?.Invoke(post) ?? Task.CompletedTask);
+        await SaveAsync(transaction, cancellationToken);
+        return post;
     }
 
-    public async Task<bool> DeleteAsync(Guid id, Func<Task>? queue = null, CancellationToken cancellationToken = default)
+    public async Task<bool> DeleteAsync(Guid id, Func<ImagePost, Task>? queue = null, CancellationToken cancellationToken = default)
     {
-        var stored = await dbContext.ImagePosts.Include(x => x.Media).FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
-        if (stored is null)
+        await using var transaction = await BeginAsync(cancellationToken);
+        if (await HoldAsync(id, cancellationToken) is not { } post)
         {
             return false;
         }
 
+        await (queue?.Invoke(post) ?? Task.CompletedTask);
         dbContext.LikeActivities.RemoveRange(dbContext.LikeActivities.Where(x => x.PostId == id));
         dbContext.AnnounceActivities.RemoveRange(dbContext.AnnounceActivities.Where(x => x.PostId == id));
         dbContext.Comments.RemoveRange(dbContext.Comments.Where(x => x.PostId == id));
-        dbContext.ImagePosts.Remove(stored);
-        await SaveAsync(id, queue, cancellationToken);
+        dbContext.ImagePosts.Remove(await TrackedAsync(id, cancellationToken));
+        await SaveAsync(transaction, cancellationToken);
         return true;
     }
 
