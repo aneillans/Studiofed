@@ -389,9 +389,9 @@ public sealed class WatermarkTests
         Assert.Empty(queue.Queued);
         Assert.Empty(storage.Deleted);
 
-        await service.UpdatePostAsync(Request(), post, new PostEdits(License: PhotoLicense.CcBy));
+        var edited = await service.UpdatePostAsync(Request(), post, new PostEdits(License: PhotoLicense.CcBy));
 
-        Assert.Equal(PhotoLicense.CcBy, post.License);
+        Assert.Equal(PhotoLicense.CcBy, edited!.License);
         Assert.Equal(["CC BY 4.0"], queue.QueuedWatermarks.Select(x => x?.Text));
         Assert.Equal(current.Concat(stale).Order(), storage.Deleted.Order());
         Assert.True(storage.Objects.ContainsKey("orig.jpg"));

@@ -94,12 +94,15 @@ public sealed class OpsFederationController(
         }
 
         var attempts = await monitor.ListAttemptsAsync(id, cancellationToken);
+        var stopped = activity.Direction == ActivityDirection.Outbound && DeliveryStates.Of(activity.DeliveryStatus) is DeliveryState.DeadLetter or DeliveryState.Cancelled;
         return Ok(new
         {
             activity = Row(activity),
             direction = activity.Direction.ToString(),
             actor = ReadActor(activity.PayloadJson),
             activity.PayloadJson,
+            // Why a dead letter or cancelled delivery can't be requeued; null when it can.
+            requeueRefusal = stopped ? await monitor.WhyNotRequeueAsync(activity, cancellationToken) : null,
             attempts = attempts.Select(x => new { x.AttemptNumber, x.AttemptedUtc, x.Success, x.HttpStatusCode, x.ResponseTimeMs, x.ErrorMessage })
         });
     }
@@ -118,13 +121,14 @@ public sealed class OpsFederationController(
 
     [HttpPost("activities/{id:guid}/retry")]
     public Task<IActionResult> Retry(Guid id, CancellationToken cancellationToken = default)
-        => ChangeAsync(id, monitor.RetryNowAsync, "Only retrying, dead-letter or cancelled deliveries can be retried.", cancellationToken);
+        => ChangeAsync(id, monitor.RetryNowAsync, cancellationToken);
 
     [HttpPost("activities/{id:guid}/cancel")]
     public Task<IActionResult> Cancel(Guid id, CancellationToken cancellationToken = default)
-        => ChangeAsync(id, monitor.CancelAsync, "Delivered or already cancelled deliveries can't be cancelled.", cancellationToken);
+        => ChangeAsync(id, async (x, ct) => await monitor.CancelAsync(x, ct) ? null : "Delivered or already cancelled deliveries can't be cancelled.", cancellationToken);
 
-    private async Task<IActionResult> ChangeAsync(Guid id, Func<Guid, CancellationToken, Task<bool>> change, string conflict, CancellationToken cancellationToken)
+    // change gives why it can't be done, or null once it is.
+    private async Task<IActionResult> ChangeAsync(Guid id, Func<Guid, CancellationToken, Task<string?>> change, CancellationToken cancellationToken)
     {
         if (!await opsAuthService.IsAuthorizedAsync(Request, cancellationToken))
         {
@@ -137,7 +141,7 @@ public sealed class OpsFederationController(
             return NotFound();
         }
 
-        return await change(id, cancellationToken) ? NoContent() : Conflict(new { message = conflict });
+        return await change(id, cancellationToken) is { } conflict ? Conflict(new { message = conflict }) : NoContent();
     }
 
     private static object Row(FederatedActivity x) => new
@@ -150,6 +154,8 @@ public sealed class OpsFederationController(
         destinationHost = x.DestinationInbox is null ? null : PostgresFederationMonitor.HostOf(x.DestinationInbox),
         state = DeliveryStates.Of(x.DeliveryStatus).ToString(),
         detail = DeliveryStates.Detail(x.DeliveryStatus),
+        // Cancelled since what it's about was changed, taken back or deleted, so it can't be requeued.
+        withdrawn = x.DeliveryStatus == DeliveryStates.Withdrawn,
         attempts = x.DeliveryAttempts,
         x.NextRetryUtc,
         x.CreatedUtc,

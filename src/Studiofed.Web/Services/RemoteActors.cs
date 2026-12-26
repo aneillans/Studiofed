@@ -229,6 +229,7 @@ public sealed partial class RemoteActors(
         // Once a day at most, however often it's refreshed.
         var due = actor?.OldIdsDueUtc is not { } next || next <= DateTimeOffset.UtcNow;
         var others = due ? await OthersNamedAsync(parsed, cancellationToken) : [];
+        var (inbox, sharedInbox) = (actor?.Inbox, actor?.SharedInbox);
         if (actor is null)
         {
             db.RemoteActors.Add(parsed);
@@ -244,7 +245,38 @@ public sealed partial class RemoteActors(
             actor.OldIdsDueUtc = NextOldIds(finished: others.Count == 0);
         }
 
-        await db.SaveChangesAsync(cancellationToken);
+        if ((string.IsNullOrEmpty(inbox) || inbox == actor.Inbox) && (string.IsNullOrEmpty(sharedInbox) || sharedInbox == actor.SharedInbox))
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        else
+        {
+            // Both or neither, and the actor before its deliveries, the order RemoteActorIds.MoveAsync takes them in.
+            await using var transaction = db.Database.IsNpgsql() && db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+            var before = db.ChangeTracker.Entries().Select(x => x.Entity).ToHashSet();
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+                await RemoteActorIds.MoveInboxesAsync(db, inbox, sharedInbox, actor, options.Value.RelayInboxes, cancellationToken);
+                await db.SaveChangesAsync(cancellationToken);
+                if (transaction is not null)
+                {
+                    await transaction.CommitAsync(cancellationToken);
+                }
+            }
+            catch
+            {
+                // None of it was saved, and the caller may go on to save something else.
+                foreach (var entry in db.ChangeTracker.Entries().Where(x => !before.Contains(x.Entity)).ToList())
+                {
+                    entry.State = EntityState.Detached;
+                }
+
+                db.Entry(actor).State = EntityState.Detached;
+                throw;
+            }
+        }
+
         await CustomEmojis.KeepAsync(db, parsed.Domain, parsed.EmojiTags, cancellationToken);
         return others.Count == 0 ? actor : await MoveFromOldIdsAsync(actor, others, cancellationToken);
     }

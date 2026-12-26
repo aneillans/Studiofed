@@ -16,13 +16,20 @@ public enum DeliveryState
 
 public static class DeliveryStates
 {
-    public const string Cancelled = "cancelled";
+    /// <summary>
+    /// Cancelled because what it's about was changed, taken back or deleted, so it must not be sent any more. Those an
+    /// administrator cancelled before <see cref="CancelledByAdmin"/> was added have it too.
+    /// </summary>
+    public const string Withdrawn = "cancelled";
 
-    // Statuses are "pending", "delivered", "cancelled", "failed:<reason>" and "dead_letter:<reason>".
+    /// <summary>Cancelled by an administrator, who can put it back.</summary>
+    public const string CancelledByAdmin = "cancelled:admin";
+
+    // Statuses are "pending", "delivered", "cancelled", "cancelled:admin", "failed:<reason>" and "dead_letter:<reason>".
     public static DeliveryState Of(string status) => status switch
     {
         "delivered" => DeliveryState.Delivered,
-        Cancelled => DeliveryState.Cancelled,
+        Withdrawn or CancelledByAdmin => DeliveryState.Cancelled,
         _ when status.StartsWith("failed:", StringComparison.Ordinal) => DeliveryState.Retrying,
         _ when status.StartsWith("dead_letter:", StringComparison.Ordinal) => DeliveryState.DeadLetter,
         _ => DeliveryState.Queued
@@ -93,8 +100,14 @@ public interface IFederationMonitor
     /// <summary>Delivery results per remote server since <paramref name="since"/>, plus what is still waiting for each.</summary>
     Task<IReadOnlyList<DestinationHealth>> ListDestinationsAsync(DateTimeOffset since, CancellationToken cancellationToken = default);
 
-    /// <summary>Sends a retrying delivery now, or puts a dead-letter or cancelled one back in the queue with its attempts reset.</summary>
-    Task<bool> RetryNowAsync(Guid id, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Sends a retrying delivery now, or puts a dead-letter or cancelled one back in the queue with its attempts reset,
+    /// unless it must not be sent any more (<see cref="Requeueing"/>). Null when that's done, otherwise why it isn't.
+    /// </summary>
+    Task<string?> RetryNowAsync(Guid id, CancellationToken cancellationToken = default);
+
+    /// <summary>Why <see cref="RetryNowAsync"/> would refuse a dead-letter or cancelled delivery; null if it wouldn't.</summary>
+    Task<string?> WhyNotRequeueAsync(FederatedActivity activity, CancellationToken cancellationToken = default);
 
     /// <summary>Stops a delivery that hasn't succeeded from being attempted again.</summary>
     Task<bool> CancelAsync(Guid id, CancellationToken cancellationToken = default);
@@ -116,7 +129,7 @@ public sealed class PostgresFederationMonitor(AppDbContext dbContext) : IFederat
         DeliveryState.Retrying => query.Where(x => x.DeliveryStatus.StartsWith("failed:")),
         DeliveryState.DeadLetter => query.Where(x => x.DeliveryStatus.StartsWith("dead_letter:")),
         DeliveryState.Delivered => query.Where(x => x.DeliveryStatus == "delivered"),
-        _ => query.Where(x => x.DeliveryStatus == DeliveryStates.Cancelled)
+        _ => query.Where(x => x.DeliveryStatus == DeliveryStates.Withdrawn || x.DeliveryStatus == DeliveryStates.CancelledByAdmin)
     };
 
     private IQueryable<FederatedActivity> Waiting()
@@ -259,28 +272,48 @@ public sealed class PostgresFederationMonitor(AppDbContext dbContext) : IFederat
             .ToList();
     }
 
-    public async Task<bool> RetryNowAsync(Guid id, CancellationToken cancellationToken = default)
+    public async Task<string?> RetryNowAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        var row = await Deliveries().FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+        const string wrongState = "Only retrying, dead-letter or cancelled deliveries can be retried.";
+        if (!await Deliveries().AnyAsync(x => x.Id == id, cancellationToken))
+        {
+            return wrongState;
+        }
+
+        await using var transaction = await Requeueing.BeginAsync(dbContext, cancellationToken);
+        var row = await Requeueing.HoldAsync(dbContext, id, cancellationToken);
         switch (row is null ? (DeliveryState?)null : DeliveryStates.Of(row.DeliveryStatus))
         {
             case DeliveryState.Retrying:
                 row!.NextRetryUtc = DateTimeOffset.UtcNow;
                 break;
             case DeliveryState.DeadLetter or DeliveryState.Cancelled:
+                if (await WhyNotRequeueAsync(row!, cancellationToken) is { } refusal)
+                {
+                    return refusal;
+                }
+
                 row!.DeliveryStatus = "pending";
                 row.DeliveryAttempts = 0;
                 row.NextRetryUtc = DateTimeOffset.UtcNow;
                 break;
             default:
-                return false;
+                return wrongState;
         }
 
         // Whoever does this thinks the server is back, so it isn't held to its past.
-        await ServerFailures.ForgetAsync(dbContext, row.DestinationInbox, cancellationToken);
+        await ServerFailures.ForgetAsync(dbContext, row!.DestinationInbox, cancellationToken);
         await dbContext.SaveChangesAsync(cancellationToken);
-        return true;
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        return null;
     }
+
+    public Task<string?> WhyNotRequeueAsync(FederatedActivity activity, CancellationToken cancellationToken = default)
+        => Requeueing.WhyNotAsync(dbContext, activity, cancellationToken);
 
     public async Task<bool> CancelAsync(Guid id, CancellationToken cancellationToken = default)
     {
@@ -290,7 +323,7 @@ public sealed class PostgresFederationMonitor(AppDbContext dbContext) : IFederat
             return false;
         }
 
-        row.DeliveryStatus = DeliveryStates.Cancelled;
+        row.DeliveryStatus = DeliveryStates.CancelledByAdmin;
         row.NextRetryUtc = null;
         await dbContext.SaveChangesAsync(cancellationToken);
         return true;

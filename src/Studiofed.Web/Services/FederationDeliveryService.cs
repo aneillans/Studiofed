@@ -57,8 +57,14 @@ public sealed class FederationDeliveryService(
         return worst > MinimumLease ? worst : MinimumLease;
     }
 
-    public async Task<bool> DeliverClaimedAsync(FederatedActivity activity, CancellationToken cancellationToken = default)
+    public async Task<bool> DeliverClaimedAsync(FederatedActivity claimed, CancellationToken cancellationToken = default)
     {
+        // It can have waited for others in its batch, and its post been deleted, restricted or edited meanwhile.
+        if (await activityRepository.StillToSendAsync(claimed, cancellationToken) is not { } activity)
+        {
+            return false;
+        }
+
         var client = httpClientFactory.CreateClient(FederationNetwork.DeliveryClient);
 
         if (string.Equals(activity.Type, "ProfileUpdateFanout", StringComparison.Ordinal))

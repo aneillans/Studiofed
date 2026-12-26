@@ -325,6 +325,29 @@ public sealed class MediaControllerTests
         Assert.Equal("https://elsewhere.example/a.png", MediaUrls.ResolveAvatarUrl("alice", "https://elsewhere.example/a.png"));
     }
 
+    [Fact]
+    public async Task GetOriginal_IsForTheOwnerOnly_AndNotForApps()
+    {
+        var post = NewPost(PostVisibility.Public, "image/png");
+        post.Media[0].Id = Guid.NewGuid();
+        var storage = new FakeMediaStorage { ContentType = "image/png" };
+        AuthUser Someone(Guid id) => new(id, "someone", null, UserRole.User, null);
+
+        Assert.IsType<NotFoundResult>(await BuildController(post, storage: storage).GetOriginal(post.Id, post.Media[0].Id, CancellationToken.None));
+        Assert.IsType<NotFoundResult>(await BuildController(post, storage: storage, viewer: Someone(Guid.NewGuid())).GetOriginal(post.Id, post.Media[0].Id, CancellationToken.None));
+        Assert.IsType<NotFoundResult>(await BuildController(null, storage: storage).GetOriginal(post.Id, post.Media[0].Id, CancellationToken.None));
+        var app = BuildController(post, storage: storage, viewer: Someone(post.OwnerId));
+        app.Request.Headers.Authorization = $"Bearer {AppAuthorizations.AccessPrefix}abc";
+        Assert.Equal(403, Assert.IsType<ObjectResult>(await app.GetOriginal(post.Id, post.Media[0].Id, CancellationToken.None)).StatusCode);
+        Assert.Null(storage.LastKey);
+
+        var controller = BuildController(post, storage: storage, viewer: Someone(post.OwnerId));
+        Assert.IsType<FileStreamResult>(await controller.GetOriginal(post.Id, post.Media[0].Id, CancellationToken.None));
+        Assert.Equal(post.Media[0].ObjectKey, storage.LastKey);
+        Assert.Equal("private, no-store", controller.Response.Headers.CacheControl.ToString());
+        Assert.IsType<NotFoundResult>(await controller.GetOriginal(post.Id, Guid.NewGuid(), CancellationToken.None));
+    }
+
     private static ImagePost NewPost(PostVisibility visibility, string contentType) => new()
     {
         Id = Guid.NewGuid(),
@@ -372,8 +395,8 @@ public sealed class MediaControllerTests
 
     private sealed class FakeImageRepository(ImagePost? post) : IImageRepository
     {
-        public Task UpdateAsync(ImagePost post, Func<Task>? queue = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<bool> DeleteAsync(Guid id, Func<Task>? queue = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<ImagePost?> UpdateAsync(Guid id, Func<ImagePost, Task> edit, Func<ImagePost, Task>? queue = null, Func<Task>? first = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<bool> DeleteAsync(Guid id, Func<ImagePost, Task>? queue = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<PostMedia>> ListMissingExifAsync(int limit, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task SetExifAsync(Guid id, PhotoExif exif, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 

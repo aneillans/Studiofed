@@ -32,7 +32,8 @@ public interface IActivityRepository
     /// <summary>
     /// Cancels what's still to be delivered with this <see cref="FederatedActivity.ObjectKey"/>, to <paramref name="inboxes"/>
     /// or to everyone, with the next save: Creates, Updates, Announces, Likes, Follows and the answers to
-    /// them, but not what takes something back. One a worker is sending now isn't tried again if it fails. The default (for test doubles) does nothing.
+    /// them, but not what takes something back. One a worker is sending now isn't tried again if it fails. Dead letters and
+    /// those an administrator cancelled can't be put back in the queue after it. The default (for test doubles) does nothing.
     /// </summary>
     Task CancelWaitingAsync(string objectKey, IReadOnlyCollection<string>? inboxes = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
@@ -54,6 +55,26 @@ public interface IActivityRepository
     /// </summary>
     Task<IReadOnlySet<string>> RefreshWaitingAsync(string objectKey, string create, string update, CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlySet<string>>(new HashSet<string>());
+
+    /// <summary>
+    /// The inboxes a <c>Create</c> or <c>Update</c> with this <see cref="FederatedActivity.ObjectKey"/> has gone to, or may
+    /// have (a server that didn't answer can have received it), apart from those a later <c>Delete</c> reached and those on
+    /// suspended servers. The default (for test doubles) knows of none.
+    /// </summary>
+    Task<IReadOnlyList<string>> ListSentInboxesAsync(string objectKey, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<string>>([]);
+
+    /// <summary>
+    /// Whether another server has been sent it at any time, whatever followed, or is about to be. The default (for test
+    /// doubles) says no.
+    /// </summary>
+    Task<bool> WasSentAsync(string objectKey, CancellationToken cancellationToken = default) => Task.FromResult(false);
+
+    /// <summary>
+    /// A claimed activity as it's stored just before it's sent: an edit can have given it new content, or a refreshed actor
+    /// a new address, since it was claimed. Null when it's not to be sent: it has been cancelled, and is released, or the claim
+    /// isn't this worker's any more. The default (for test doubles) gives it back as it is.
+    /// </summary>
+    Task<FederatedActivity?> StillToSendAsync(FederatedActivity claimed, CancellationToken cancellationToken = default) => Task.FromResult<FederatedActivity?>(claimed);
 
     /// <summary>Stores the deliveries a fanout job expands into and marks the job done, all or none of it.</summary>
     async Task CompleteFanoutAsync(Guid jobId, IReadOnlyList<FederatedActivity> deliveries, CancellationToken cancellationToken = default)
@@ -79,6 +100,8 @@ public interface IActivityRepository
     Task<IReadOnlyList<FederatedActivity>> ListReadyForRetryAsync(int limit, CancellationToken cancellationToken = default);
     Task ScheduleRetryAsync(Guid id, int attemptNumber, CancellationToken cancellationToken = default);
     Task MarkAsDeadLetterAsync(Guid id, string reason, CancellationToken cancellationToken = default);
+
+    /// <summary>Puts a dead letter back in the queue. False if it isn't one, or must not be sent any more (<see cref="Requeueing"/>).</summary>
     Task<bool> RequeueDeadLetterAsync(Guid id, bool resetAttempts = false, CancellationToken cancellationToken = default);
 
     /// <summary>

@@ -24,7 +24,7 @@ function LinkTo({ account }) {
 // server. Leaving: list this account on the new one, then move here, which takes followers along.
 export function AccountMove() {
   const { token, user, refreshUser } = useAuth();
-  const [state, setState] = useState({ loading: true, aliases: [], movedTo: null, nextMoveUtc: null });
+  const [state, setState] = useState({ loading: true, aliases: [], movedTo: null, nextMoveUtc: null, followersLeft: 0 });
   const [alias, setAlias] = useState('');
   const [move, setMove] = useState({ handle: '', password: '' });
   const [status, setStatus] = useState({ busy: '', error: '', notice: '' });
@@ -52,6 +52,12 @@ export function AccountMove() {
       setStatus({ busy: '', error: '', notice });
       return true;
     } catch (err) {
+      // A move can be made and still have left some followers behind. If that can't be seen now, the error says it.
+      if (kind === 'move') {
+        await load().catch(() => {});
+        await refreshUser();
+      }
+
       setStatus({ busy: '', error: err.message, notice: '' });
       return false;
     }
@@ -74,6 +80,21 @@ export function AccountMove() {
       setMove({ handle: '', password: '' });
     }
   }
+
+  async function finishMove(e) {
+    e.preventDefault();
+    const again = { handle: state.movedTo.uri, password: move.password };
+    if (await run('move', () => call(token, '/profile/move', { method: 'POST', body: JSON.stringify(again) }), 'Everyone here who followed you has been moved.')) {
+      setMove({ handle: '', password: '' });
+    }
+  }
+
+  const passwordField = (
+    <div className="field">
+      <label htmlFor="move-password">Password</label>
+      <input id="move-password" className="input" type="password" autoComplete="current-password" required value={move.password} onChange={e => setMove(m => ({ ...m, password: e.target.value }))} />
+    </div>
+  );
 
   const removeAlias = uri => run('alias', () => call(token, `/profile/aliases?uri=${encodeURIComponent(uri)}`, { method: 'DELETE' }), 'Alias removed.');
   const cancelMove = () => run('cancel', () => call(token, '/profile/move', { method: 'DELETE' }), 'Move cancelled. This account works again.');
@@ -117,6 +138,18 @@ export function AccountMove() {
               This account has moved to <LinkTo account={state.movedTo} />. It can’t post, follow or interact while it
               points there. Cancelling makes it usable again; followers who already moved stay with the new account.
             </p>
+            {state.followersLeft > 0 && (
+              <form className="stack stack--sm" onSubmit={finishMove}>
+                <p>
+                  {state.followersLeft === 1 ? '1 person here still follows' : `${state.followersLeft} people here still follow`} this
+                  account, as they couldn’t be moved with it.
+                </p>
+                {passwordField}
+                <div className="row">
+                  <button className="btn btn--primary" type="submit" disabled={Boolean(status.busy)}>{status.busy === 'move' ? 'Moving…' : 'Move them too'}</button>
+                </div>
+              </form>
+            )}
             <div className="row">
               <button className="btn" type="button" disabled={Boolean(status.busy)} onClick={cancelMove}>{status.busy === 'cancel' ? 'Cancelling…' : 'Cancel the move'}</button>
             </div>
@@ -135,10 +168,7 @@ export function AccountMove() {
                 <label htmlFor="move-handle">New account</label>
                 <input id="move-handle" className="input" placeholder="@you@new.server" required value={move.handle} onChange={e => setMove(m => ({ ...m, handle: e.target.value }))} />
               </div>
-              <div className="field">
-                <label htmlFor="move-password">Password</label>
-                <input id="move-password" className="input" type="password" autoComplete="current-password" required value={move.password} onChange={e => setMove(m => ({ ...m, password: e.target.value }))} />
-              </div>
+              {passwordField}
               <div className="row">
                 <button className="btn btn--danger" type="submit" disabled={Boolean(status.busy)}>{status.busy === 'move' ? 'Moving…' : 'Move my followers'}</button>
               </div>

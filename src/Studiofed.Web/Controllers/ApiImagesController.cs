@@ -401,7 +401,7 @@ public sealed class ApiImagesController : ControllerBase
                 body.ContentWarning,
                 license),
             cancellationToken);
-        return Ok(await ToResponseAsync(updated, await GetViewerAsync(cancellationToken), cancellationToken));
+        return updated is null ? NotFound() : Ok(await ToResponseAsync(updated, await GetViewerAsync(cancellationToken), cancellationToken));
     }
 
     /// <summary>Deletes the caller's own post, its stored images and its likes, shares and comments.</summary>
@@ -601,7 +601,12 @@ public sealed class ApiImagesController : ControllerBase
     }
 
     private async Task<object> ToResponseAsync(ImagePost post, AuthUser? viewer, CancellationToken cancellationToken)
-        => (await ToResponsesAsync([post], viewer, cancellationToken))[0];
+    {
+        var likes = await _likes.ForPostsAsync([post.Id], viewer?.Id, cancellationToken);
+        var boosts = await _boosts.ForPostsAsync([post.Id], viewer?.Id, cancellationToken);
+        bool? federated = post.OwnerId == viewer?.Id ? await _imagePostingService.IsFederatedAsync(post, cancellationToken) : null;
+        return ToResponse(post, likes.GetValueOrDefault(post.Id), Watermarks.HandleDomain(Request), boosts.GetValueOrDefault(post.Id), federated: federated);
+    }
 
     private async Task<List<object>> ToResponsesAsync(IReadOnlyList<ImagePost> posts, AuthUser? viewer, CancellationToken cancellationToken)
     {
@@ -647,8 +652,9 @@ public sealed class ApiImagesController : ControllerBase
     // image in order. likeCount counts likes from here and elsewhere; likedByMe is the viewer's own; boostCount and
     // boostedByMe are the same for boosts. In a feed or profile, a post there because someone boosted it has boostedBy
     // and boostedUtc. Image URLs carry the watermark's tag (?v=), so browsers fetch afresh when the licence or
-    // watermark changes. license is the licence's code, name and link.
-    internal static object ToResponse(ImagePost post, LikeStats likes, string handleDomain, BoostStats boosts = default, BoostedBy? boost = null)
+    // watermark changes. license is the licence's code, name and link. federated is only given to the owner, for a single
+    // post: whether another server has been sent it, so that restricting it can't be fully undone.
+    internal static object ToResponse(ImagePost post, LikeStats likes, string handleDomain, BoostStats boosts = default, BoostedBy? boost = null, bool? federated = null)
     {
         var cover = post.Cover;
         var watermark = Watermarks.For(post, post.Owner, handleDomain);
@@ -683,6 +689,7 @@ public sealed class ApiImagesController : ControllerBase
             boostedByMe = boosts.BoostedByMe,
             boostedBy = boost?.Account(),
             boostedUtc = boost?.BoostedUtc,
+            federated,
             media = post.Ordered.Select(m => new
             {
                 m.Id,

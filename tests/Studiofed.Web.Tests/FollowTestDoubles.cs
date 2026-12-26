@@ -42,7 +42,7 @@ internal class NoEmail : IEmailNotificationService
 /// <summary>An IMentions that finds nobody.</summary>
 internal sealed class NoMentions : IMentions
 {
-    public Task<List<PostMention>> ResolveAsync(HttpRequest request, ImagePost post, IReadOnlyCollection<PostMention> known, CancellationToken cancellationToken = default) => Task.FromResult<List<PostMention>>([]);
+    public Task<List<PostMention>> ResolveAsync(HttpRequest request, ImagePost post, IReadOnlyCollection<PostMention> known, bool lookUp = true, CancellationToken cancellationToken = default) => Task.FromResult<List<PostMention>>([]);
     public Task<List<PostMention>> ResolveAsync(HttpRequest request, string text, IReadOnlyCollection<PostMention> known, CancellationToken cancellationToken = default) => Task.FromResult<List<PostMention>>([]);
 }
 
@@ -228,4 +228,13 @@ internal sealed class FailingSaves : Microsoft.EntityFrameworkCore.Diagnostics.S
         => Refuse is { } refuse && eventData.Context!.ChangeTracker.Entries().Any(x => x.State != EntityState.Unchanged && refuse(x.Entity))
             ? throw new DbUpdateException("No room.")
             : ValueTask.FromResult(result);
+}
+
+/// <summary>Entities that can't be read. EF keeps a service provider for each of these, so only for tests that need one.</summary>
+internal sealed class FailingReads : Microsoft.EntityFrameworkCore.Diagnostics.IMaterializationInterceptor
+{
+    public Func<object, bool>? Refuse { get; set; }
+
+    public object InitializedInstance(Microsoft.EntityFrameworkCore.Diagnostics.MaterializationInterceptionData materializationData, object entity)
+        => Refuse is { } refuse && refuse(entity) ? throw new TimeoutException("Out of time.") : entity;
 }

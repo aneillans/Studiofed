@@ -108,7 +108,7 @@ public sealed class ImagePostingService : IImagePostingService
         post.SetSensitivity(sensitivity?.Sensitive ?? false, sensitivity?.ContentWarning);
         if (visibility != PostVisibility.Private)
         {
-            post.Mentions = await _mentions.ResolveAsync(request, post, [], cancellationToken);
+            post.Mentions = await _mentions.ResolveAsync(request, post, [], cancellationToken: cancellationToken);
         }
 
         var saveStarted = false;
@@ -129,7 +129,7 @@ public sealed class ImagePostingService : IImagePostingService
                     var create = _activityPubService.BuildCreateActivity(request, post);
                     var known = await KnownInboxesAsync(post, audience, cancellationToken);
                     QueueOutboxEntry(post, audience, create);
-                    QueueDeliveries(post, "Create", create, known.Of(audience).Concat(known.OfMentioned(post.Mentions)));
+                    QueueDeliveries(post, "Create", create, known.Of(audience).Concat(known.OfMentioned(post.Mentions)), known);
                 }
             }, cancellationToken);
         }
@@ -236,10 +236,90 @@ public sealed class ImagePostingService : IImagePostingService
         };
     }
 
-    public async Task<ImagePost> UpdatePostAsync(HttpRequest request, ImagePost post, PostEdits edits, CancellationToken cancellationToken = default)
+    public async Task<ImagePost?> UpdatePostAsync(HttpRequest request, ImagePost post, PostEdits edits, CancellationToken cancellationToken = default)
     {
+        // Nobody elsewhere is asked about a private post's mentions, so not unless it turns out to be visible after all.
+        var caption = (edits.Visibility ?? post.Visibility) != PostVisibility.Private ? edits.Caption?.Trim() ?? post.Caption : null;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await UpdatePostAsync(request, post, edits, caption, last: attempt == 3, cancellationToken);
+            }
+            catch (UnaskedCaptionException ex)
+            {
+                caption = ex.Caption;
+            }
+        }
+    }
+
+    // Another edit made the post visible, or changed its caption, after the caller read it. So nobody may have been asked
+    // about the mentions in it yet: someone who couldn't see the post then isn't kept with it.
+    private sealed class UnaskedCaptionException(string caption) : Exception
+    {
+        public string Caption { get; } = caption;
+    }
+
+    // lookedUp is the caption whose mentions are to be looked up, if any.
+    private async Task<ImagePost?> UpdatePostAsync(HttpRequest request, ImagePost post, PostEdits edits, string? lookedUp, bool last, CancellationToken cancellationToken)
+    {
+        // Who's mentioned can take seconds to look up, so that's done before the post is held. Whether they may see it
+        // is decided once it is.
+        List<PostMention> found = [];
+        if (lookedUp is not null)
+        {
+            var draft = new ImagePost { Id = post.Id, OwnerId = post.OwnerId, Caption = lookedUp, Visibility = PostVisibility.Public };
+            found = await _mentions.ResolveAsync(request, draft, post.Mentions, cancellationToken: cancellationToken);
+        }
+
+        // Everything from here goes by the post as it's stored now, not the caller's copy: another edit can have changed it
+        // since that was read, or a mentioned account been given a new id.
         var previousVisibility = post.Visibility;
-        var previousWatermark = Watermarks.For(post, request);
+        Watermark? previousWatermark = null;
+        List<PostMention> held = [];
+        var saved = await _imageRepository.UpdateAsync(
+            post.Id,
+            async stored =>
+            {
+                (previousVisibility, previousWatermark, held) = (stored.Visibility, Watermarks.For(stored, request), stored.Mentions);
+                Apply(stored, edits);
+                if (!last && stored.Visibility != PostVisibility.Private && stored.Caption != lookedUp)
+                {
+                    throw new UnaskedCaptionException(stored.Caption);
+                }
+
+                held = await _mentions.WithInboxesAsync(held, cancellationToken);
+                stored.Mentions = await EditedMentionsAsync(request, stored, held, found, cancellationToken);
+                stored.UpdatedUtc = DateTimeOffset.UtcNow;
+            },
+            stored => QueueEditAsync(request, stored, previousVisibility, held, cancellationToken),
+            async () => found = await _mentions.HoldAsync(found, cancellationToken),
+            cancellationToken);
+        if (saved is null)
+        {
+            return null;
+        }
+
+        // A new licence means a new watermark: render the images with it and drop every other rendition.
+        var watermark = Watermarks.For(saved, request);
+        if (watermark != previousWatermark)
+        {
+            foreach (var image in saved.Media)
+            {
+                _renditionQueue.TryQueue(image.ObjectKey, watermark, image.Animated);
+            }
+
+            // The edit is saved, so this finishes even if the caller has gone.
+            await RemoveRenditionsAsync(saved, watermark, keepCurrent: true, CancellationToken.None);
+        }
+
+        return saved;
+    }
+
+    // Only what the edits name.
+    private static void Apply(ImagePost post, PostEdits edits)
+    {
+        var before = post.Caption;
         if (edits.Caption is not null)
         {
             post.Caption = edits.Caption.Trim();
@@ -261,7 +341,8 @@ public sealed class ImagePostingService : IImagePostingService
         // Hashtags written in the caption are tags too, as on Mastodon and Pixelfed.
         if (edits.Tags is not null || edits.Caption is not null)
         {
-            post.Tags = PostTags.Merge(edits.Tags ?? post.Tags, post.Caption);
+            var written = edits.DropWrittenTags && edits.Caption is not null ? PostTags.InText(before).Select(PostTags.Clean).ToHashSet() : [];
+            post.Tags = PostTags.Merge(edits.Tags ?? post.Tags.Where(x => !written.Contains(PostTags.Clean(x))), post.Caption);
         }
 
         if (edits.Visibility is { } visibility)
@@ -278,26 +359,6 @@ public sealed class ImagePostingService : IImagePostingService
         {
             post.SetSensitivity(edits.Sensitive ?? post.Sensitive, edits.ContentWarning ?? post.ContentWarning);
         }
-
-        var held = post.Mentions;
-        post.Mentions = await EditedMentionsAsync(request, post, held, cancellationToken);
-        post.UpdatedUtc = DateTimeOffset.UtcNow;
-        await _imageRepository.UpdateAsync(post, () => QueueEditAsync(request, post, previousVisibility, held, cancellationToken), cancellationToken);
-
-        // A new licence means a new watermark: render the images with it and drop every other rendition.
-        var watermark = Watermarks.For(post, request);
-        if (watermark != previousWatermark)
-        {
-            foreach (var image in post.Media)
-            {
-                _renditionQueue.TryQueue(image.ObjectKey, watermark, image.Animated);
-            }
-
-            // The edit is saved, so this finishes even if the caller has gone.
-            await RemoveRenditionsAsync(post, watermark, keepCurrent: true, CancellationToken.None);
-        }
-
-        return post;
     }
 
     // Everything about who gets what comes from one list, the inboxes the post is to go to now. Those on it get an
@@ -335,8 +396,10 @@ public sealed class ImagePostingService : IImagePostingService
 
         // A narrower or restricted post is taken from everyone else. What's on its way to them may have been for someone
         // who's to have it and is reached elsewhere now, so it goes to the others on their server again.
+        // While anyone can see it, those holding it for another reason aren't losing it.
         var narrower = (before & ~after) != Audience.None;
-        var losing = (narrower || !after.HasFlag(Audience.Outbox) ? waiting.Concat(dropped) : dropped).Where(x => !has.Contains(x)).ToHashSet(StringComparer.Ordinal);
+        var holding = (before & after).HasFlag(Audience.Outbox) ? await HeldElsewhereAsync(post, toDelete: false, cancellationToken) : [];
+        var losing = (narrower || !after.HasFlag(Audience.Outbox) ? waiting.Concat(dropped) : dropped).Where(x => !has.Contains(x) && !holding.Contains(x)).ToHashSet(StringComparer.Ordinal);
         if (losing.Count > 0)
         {
             await _activityRepository.CancelWaitingAsync(ObjectKey(post), losing, cancellationToken);
@@ -347,31 +410,44 @@ public sealed class ImagePostingService : IImagePostingService
         // A server keeps one copy of a post for everyone on it, and may not take it again after a Delete, so there's none
         // where someone keeps it. A relay passes it on to other servers, which are to lose it whoever is on the relay's.
         // One we no longer send posts to may be any server that once followed us, so it counts as those do.
-        // Once it can't be boosted, servers that have it through a boost, like or comment lose it too.
-        var keeping = has.Select(ServerOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var elsewhere = narrower && !after.HasFlag(Audience.Outbox) ? await HeldElsewhereAsync(post, cancellationToken) : [];
+        // Once it can't be boosted, servers that have it through a boost, like or comment lose it too, as do those it was
+        // ever sent to, such as one whose only follower has left.
+        var keeping = has.Concat(holding).Select(ServerOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var closing = narrower && !after.HasFlag(Audience.Outbox);
+        IEnumerable<string> elsewhere = closing
+            ? (await HeldElsewhereAsync(post, toDelete: true, cancellationToken)).Concat(await _activityRepository.ListSentInboxesAsync(ObjectKey(post), cancellationToken))
+            : [];
         var unused = (before & ~after).HasFlag(Audience.Relays) ? await _relayService.ListUnusedRelayInboxesAsync(cancellationToken) : [];
         var lost = known.Of(before & ~after & Audience.Followers).Concat(losing).Concat(elsewhere).Concat(unused).Where(x => !keeping.Contains(ServerOf(x)))
             .Concat(known.Of(before & ~after & Audience.Relays).Where(x => !has.Contains(x)));
-        QueueDeliveries(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, previousVisibility), lost);
+        QueueDeliveries(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, previousVisibility), lost, known, held, unused);
+
+        // Those get the edit as well, as on Mastodon: only as an Update, since some servers would show a new post to
+        // whoever's inbox it's sent to. Also where someone there is mentioned for the first time, as their server ignores
+        // the Create that brings them.
+        var reached = known.Of(before & after & Audience.Followers).Concat(known.OfMentioned(kept)).Select(ServerOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        updated.UnionWith(holding.Where(x => !reached.Contains(ServerOf(x))));
 
         // The outbox entry is rebuilt so it always shows the post as it is now.
         await _activityRepository.RemoveOutboundAsync(OutboxActivityId(post.Id), cancellationToken);
         QueueOutboxEntry(post, after, create);
-        QueueDeliveries(post, "Create", create, added);
-        QueueDeliveries(post, "Update", update, updated.Except(refreshed));
+        QueueDeliveries(post, "Create", create, added, known);
+        QueueDeliveries(post, "Update", update, updated.Except(refreshed), known);
     }
 
     // Someone edited out of the caption is kept as a former mention, since their server still holds the post. When the
     // post becomes followers-only, people who don't follow the owner lose it instead.
-    private async Task<List<PostMention>> EditedMentionsAsync(HttpRequest request, ImagePost post, List<PostMention> held, CancellationToken cancellationToken)
+    private async Task<List<PostMention>> EditedMentionsAsync(HttpRequest request, ImagePost post, List<PostMention> held, List<PostMention> found, CancellationToken cancellationToken)
     {
         if (post.Visibility == PostVisibility.Private)
         {
             return [];
         }
 
-        var current = await _mentions.ResolveAsync(request, post, held, cancellationToken);
+        // Those just looked at have the actor's inbox as it is now. If the ids differ, the post's own is the newer one: it's
+        // changed along with the actor's.
+        var known = held.Select(x => found.FirstOrDefault(f => f.Written == x.Written && f.Uri == x.Uri) ?? x).Concat(found).ToList();
+        var current = await _mentions.ResolveAsync(request, post, known, lookUp: false, cancellationToken);
         if (post.Visibility != PostVisibility.FollowersOnly)
         {
             current.AddRange(held.Where(x => x.Inbox is not null && current.All(c => c.Uri != x.Uri)).Select(x => x with { Former = true }).ToList());
@@ -382,11 +458,15 @@ public sealed class ImagePostingService : IImagePostingService
 
     public async Task DeletePostAsync(HttpRequest request, ImagePost post, CancellationToken cancellationToken = default)
     {
-        // Read first, as the boosts, likes and comments go with the post. Whoever can see it now, they may hold it from
-        // when more people could.
-        var elsewhere = await HeldElsewhereAsync(post, cancellationToken);
-        var deleted = await _imageRepository.DeleteAsync(post.Id, async () =>
+        var deleted = await _imageRepository.DeleteAsync(post.Id, async stored =>
         {
+            // By the post as it's stored now. Whoever can see it, those with a boost, like or comment of it and those it
+            // was ever sent to may hold it from when more people could.
+            post = stored;
+            post.Mentions = await _mentions.WithInboxesAsync(post.Mentions, cancellationToken);
+            var elsewhere = await HeldElsewhereAsync(post, toDelete: true, cancellationToken);
+            var sent = await _activityRepository.ListSentInboxesAsync(ObjectKey(post), cancellationToken);
+
             // What hasn't gone out yet no longer should; servers may hold the post all the same, so they get a Delete.
             var audience = AudienceFor(post.Visibility);
             var known = await KnownInboxesAsync(post, audience, cancellationToken);
@@ -394,7 +474,7 @@ public sealed class ImagePostingService : IImagePostingService
             await _activityRepository.CancelWaitingAsync(ObjectKey(post), cancellationToken: cancellationToken);
             await _activityRepository.RemoveOutboundAsync(OutboxActivityId(post.Id), cancellationToken);
             var unused = audience.HasFlag(Audience.Relays) ? await _relayService.ListUnusedRelayInboxesAsync(cancellationToken) : [];
-            QueueDeliveries(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, post.Visibility), known.Of(audience).Concat(unused).Concat(known.OfMentioned(post.Mentions)).Concat(waiting).Concat(elsewhere));
+            QueueDeliveries(post, "Delete", _activityPubService.BuildDeleteActivity(request, post, post.Visibility), known.Of(audience).Concat(unused).Concat(known.OfMentioned(post.Mentions)).Concat(waiting).Concat(elsewhere).Concat(sent), known, unusedRelays: unused);
         }, cancellationToken);
         if (deleted)
         {
@@ -402,6 +482,10 @@ public sealed class ImagePostingService : IImagePostingService
             await DeleteObjectsAsync(post, CancellationToken.None);
         }
     }
+
+    public async Task<bool> IsFederatedAsync(ImagePost post, CancellationToken cancellationToken = default)
+        // One imported with its Pixelfed address was sent from there.
+        => (post.LegacyUri is not null && post.Visibility != PostVisibility.Private) || await _activityRepository.WasSentAsync(ObjectKey(post), cancellationToken);
 
     // Each image's original and every rendition it has in storage. The post is already gone from every listing (or
     // never got there); leftover objects only cost storage, so failures are logged.
@@ -458,15 +542,16 @@ public sealed class ImagePostingService : IImagePostingService
         audience.HasFlag(Audience.Relays) ? await _relayService.ListRelayInboxesAsync(cancellationToken) : []);
 
     // Where else a post is held, whoever follows its owner. As on Mastodon, that's by the people elsewhere who boosted,
-    // liked or commented on it, and by the followers of people here who boosted it.
-    private async Task<IReadOnlyList<string>> HeldElsewhereAsync(ImagePost post, CancellationToken cancellationToken)
+    // liked or commented on it, and by the followers of people here who boosted it. Those blocked here are only among them
+    // for a deletion.
+    private async Task<IReadOnlyList<string>> HeldElsewhereAsync(ImagePost post, bool toDelete, CancellationToken cancellationToken)
     {
         var boosters = (await _announces.GetByPostAsync(post.Id, int.MaxValue, cancellationToken))
             .Where(x => x.LocalUserId is { } id && id != post.OwnerId)
             .Select(x => x.LocalUserId!.Value)
             .ToList();
         var followers = boosters.Count > 0 ? await _followRequestRepository.ListFollowerInboxesAsync(boosters, cancellationToken) : [];
-        return [.. followers.Concat(await _announces.ListInteractingInboxesAsync(post.Id, cancellationToken)).Select(x => x.Destination).Distinct(StringComparer.Ordinal)];
+        return [.. followers.Concat(await _announces.ListInteractingInboxesAsync(post.Id, includeBlocked: toDelete, cancellationToken)).Select(x => x.Destination).Distinct(StringComparer.Ordinal)];
     }
 
     private static string ServerOf(string inbox) => PostgresFederationMonitor.HostOf(inbox);
@@ -488,10 +573,12 @@ public sealed class ImagePostingService : IImagePostingService
         }
     }
 
-    // One delivery to each inbox, saved with the change it's about.
-    private void QueueDeliveries(ImagePost post, string type, object activity, IEnumerable<string> inboxes)
+    // One delivery to each inbox, saved with the change it's about. It names who it's for, also someone who was only
+    // mentioned before the change (formerly).
+    private void QueueDeliveries(ImagePost post, string type, object activity, IEnumerable<string> inboxes, KnownInboxes known, IEnumerable<PostMention>? formerly = null, IEnumerable<string>? unusedRelays = null)
     {
         var payload = JsonSerializer.Serialize(activity);
+        var recipients = Recipients.Of(post.Mentions.Concat(formerly ?? []).Select(x => (x.Uri, x.Inbox)), known.Followers, known.Relays.Concat(unusedRelays ?? []));
         foreach (var inbox in inboxes.Distinct(StringComparer.Ordinal))
         {
             _activityRepository.QueueOutbound(new FederatedActivity
@@ -502,6 +589,7 @@ public sealed class ImagePostingService : IImagePostingService
                 PayloadJson = payload,
                 DestinationInbox = inbox,
                 ObjectKey = ObjectKey(post),
+                RecipientActorId = recipients.GetValueOrDefault(inbox),
                 Direction = ActivityDirection.Outbound
             });
         }

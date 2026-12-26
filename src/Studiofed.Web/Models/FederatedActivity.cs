@@ -21,6 +21,12 @@ public sealed class FederatedActivity
     /// time, oldest first: a later one waits until those before it are delivered or given up on.
     /// </summary>
     public string? ObjectKey { get; set; }
+
+    /// <summary>
+    /// The id of the actor elsewhere this is for, when it's for that one alone (a Follow, the answer to one, a mention).
+    /// It can then go to their new inbox if their server gives them another. Null for what goes to a whole server or a relay.
+    /// </summary>
+    public string? RecipientActorId { get; set; }
     public int DeliveryAttempts { get; set; }
     public string DeliveryStatus { get; set; } = "pending";
     public DateTimeOffset? DeliveredUtc { get; set; }

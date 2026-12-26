@@ -103,7 +103,8 @@ public sealed class Likes(
                 PayloadJson = JsonSerializer.Serialize(activityPub.BuildLikeActivity(request, viewer.Username, post.Uri, like.ActivityId)),
                 Direction = ActivityDirection.Outbound,
                 DestinationInbox = post.RemoteActor!.Inbox,
-                ObjectKey = like.ActivityId
+                ObjectKey = like.ActivityId,
+                RecipientActorId = post.RemoteActor.Uri
             });
 
             // The like and its activity are saved together. If a second click raced this one, neither is: that one's went.
@@ -134,7 +135,8 @@ public sealed class Likes(
                 })),
                 Direction = ActivityDirection.Outbound,
                 DestinationInbox = post.RemoteActor!.Inbox,
-                ObjectKey = like.ActivityId
+                ObjectKey = like.ActivityId,
+                RecipientActorId = post.RemoteActor.Uri
             });
             await db.SaveChangesAsync(cancellationToken);
         }

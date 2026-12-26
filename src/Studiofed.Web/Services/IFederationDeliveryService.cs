@@ -14,5 +14,5 @@ public interface IFederationDeliveryService
     Task<IReadOnlyList<FederatedActivity>> ClaimPendingAsync(int batchSize, int perHostConcurrency, CancellationToken cancellationToken = default);
 
     /// <summary>Delivers one claimed activity, recording the outcome. True when the server accepted it.</summary>
-    Task<bool> DeliverClaimedAsync(FederatedActivity activity, CancellationToken cancellationToken = default);
+    Task<bool> DeliverClaimedAsync(FederatedActivity claimed, CancellationToken cancellationToken = default);
 }

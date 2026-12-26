@@ -65,7 +65,7 @@ public sealed class AccountBlocksTests
 
         await Block(db, Carol);
 
-        Assert.Equal(DeliveryStates.Cancelled, (await db.FederatedActivities.SingleAsync(x => x.Type == "Accept")).DeliveryStatus);
+        Assert.Equal(DeliveryStates.Withdrawn, (await db.FederatedActivities.SingleAsync(x => x.Type == "Accept")).DeliveryStatus);
         Assert.Equal("pending", (await db.FederatedActivities.SingleAsync(x => x.Type == "Reject")).DeliveryStatus);
     }
 

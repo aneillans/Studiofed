@@ -409,7 +409,7 @@ public sealed class OpsController(
         var ok = await activityRepository.RequeueDeadLetterAsync(id, requestBody.ResetAttempts, cancellationToken);
         if (!ok)
         {
-            return Conflict(new { message = "Job is no longer eligible for requeue." });
+            return Conflict(new { message = "It can't be requeued: what it's about has been changed, taken back or deleted since." });
         }
 
         return Accepted(new { id, status = "requeued", resetAttempts = requestBody.ResetAttempts });

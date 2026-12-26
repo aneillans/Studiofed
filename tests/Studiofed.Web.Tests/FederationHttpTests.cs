@@ -1143,17 +1143,277 @@ public sealed class FederationHttpTests
     }
 
     [Fact]
+    public async Task AClaimedDelivery_IsReadAgain_JustBeforeItsSent()
+    {
+        var db = TestInbox.NewDb();
+        var web = new Web { [$"{Carol}/inbox"] = () => new StringContent("") };
+        var service = Delivery(db, web).Service;
+        foreach (var _ in Enumerable.Range(0, 4))
+        {
+            Queue(db);
+        }
+
+        var claimed = await new PostgresActivityRepository(db).ClaimOutboundAsync(50, TimeSpan.FromMinutes(5));
+        Assert.Equal(4, claimed.Count);
+        db.ChangeTracker.Clear();
+        var rows = await db.FederatedActivities.ToListAsync();
+        FederatedActivity Row(int i) => rows.Single(x => x.Id == claimed[i].Id);
+        Row(0).DeliveryStatus = DeliveryStates.Withdrawn;
+        // Another worker's by now.
+        Row(1).ClaimedUntilUtc = DateTimeOffset.UtcNow.AddMinutes(30);
+        db.Remove(Row(2));
+        Row(3).PayloadJson = """{"type":"Accept","edited":true}""";
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        foreach (var delivery in claimed)
+        {
+            await service.DeliverClaimedAsync(delivery);
+        }
+
+        Assert.Single(web.Requested);
+        rows = await db.FederatedActivities.AsNoTracking().ToListAsync();
+        Assert.Equal((DeliveryStates.Withdrawn, null, 0), (Row(0).DeliveryStatus, Row(0).ClaimedUntilUtc, Row(0).DeliveryAttempts));
+        Assert.Equal(("pending", 0), (Row(1).DeliveryStatus, Row(1).DeliveryAttempts));
+        Assert.Equal("delivered", Row(3).DeliveryStatus);
+        Assert.Contains("edited", web.Bodies.Single());
+    }
+
+    [Fact]
+    public async Task DeliveriesForTheActorAlone_FollowItsNewId_WhereverItsInboxWas()
+    {
+        const string hosted = "https://hosting.example/inbox";
+        var db = TestInbox.NewDb();
+        db.Add(new RemoteActor { Uri = OldCarol, Username = "carol", Inbox = hosted });
+        foreach (var (id, recipient) in new[] { ("hers", OldCarol), ("another's", "https://remote.example/users/dave"), ("a server's", null) })
+        {
+            db.Add(new FederatedActivity { ActivityId = id, Username = "alice", Type = "Accept", PayloadJson = "{}", Direction = ActivityDirection.Outbound, DestinationInbox = hosted, RecipientActorId = recipient });
+        }
+
+        await db.SaveChangesAsync();
+        var actor = new RemoteActor { Uri = Carol, Username = "carol", Inbox = "https://new-hosting.example/inbox" };
+
+        await RemoteActorIds.MoveAsync(db, OldCarol, actor, new ActivityPubService(InteractionKit.Options()), null, []);
+
+        db.ChangeTracker.Clear();
+        Assert.Equal(
+            [("a server's", hosted, null), ("another's", hosted, "https://remote.example/users/dave"), ("hers", actor.Inbox, Carol)],
+            db.FederatedActivities.OrderBy(x => x.ActivityId).AsEnumerable().Select(x => (x.ActivityId, x.DestinationInbox!, x.RecipientActorId)));
+    }
+
+    [Theory]
+    [InlineData("https://remote.example/shared", "https://remote.example/new", null, true)]
+    [InlineData("https://elsewhere.example/shared", "https://remote.example/new", null, false)]
+    [InlineData("https://remote.example/shared", "https://elsewhere.example/new", null, false)]
+    [InlineData("https://remote.example/shared", null, null, false)]
+    [InlineData("https://remote.example/shared", "https://remote.example/new", "https://remote.example/shared", false)]
+    public async Task DeliveriesWaiting_GoToAServersNewSharedInbox(string from, string? to, string? relay, bool moved)
+    {
+        var db = TestInbox.NewDb();
+        db.Add(new RemoteActor { Uri = Carol, Username = "carol", Domain = "remote.example", Inbox = $"{Carol}/inbox", SharedInbox = from, FetchedUtc = DateTimeOffset.UtcNow.AddDays(-9) });
+        if (relay is not null)
+        {
+            db.Add(new RelaySubscription { RelayActorId = "https://remote.example/relay", RelayInbox = relay });
+        }
+
+        void Add(string id, string inbox, string payload = "{}", string status = "pending", DateTimeOffset? claimed = null, string? recipient = null) => db.Add(new FederatedActivity
+        {
+            ActivityId = id,
+            Username = "alice",
+            Type = "Create",
+            PayloadJson = payload,
+            Direction = ActivityDirection.Outbound,
+            ObjectKey = "post",
+            DestinationInbox = inbox,
+            DeliveryStatus = status,
+            ClaimedUntilUtc = claimed,
+            RecipientActorId = recipient
+        });
+        Add("waiting", from);
+        Add("twice", from, "{\"same\":1}");
+        Add("there", "https://remote.example/new", "{\"same\":1}");
+        Add("held", from, claimed: DateTimeOffset.UtcNow.AddMinutes(5));
+        Add("sent", from, status: "delivered");
+        Add("dave's", from, recipient: "https://remote.example/users/dave");
+        await db.SaveChangesAsync();
+        var shared = to is null ? "" : $$""","endpoints":{"sharedInbox":"{{to}}"}""";
+        var web = new Web().Page(Carol, Actor(Carol, "KEY").Trim()[..^1] + shared + "}", ActivityJson);
+
+        await Actors(db, web).GetAsync(Carol, refresh: true);
+
+        db.ChangeTracker.Clear();
+        Assert.Equal(to, db.RemoteActors.Single().SharedInbox);
+        var rows = db.FederatedActivities.ToDictionary(x => x.ActivityId);
+        Assert.Equal(moved ? to : from, rows["waiting"].DestinationInbox);
+        Assert.Equal((from, moved ? DeliveryStates.Withdrawn : "pending"), (rows["twice"].DestinationInbox, rows["twice"].DeliveryStatus));
+        // A worker that has one now sends it where it was going, and tries the new address if that fails.
+        Assert.Equal((moved ? to : from, true), (rows["held"].DestinationInbox, rows["held"].ClaimedUntilUtc is not null));
+        Assert.All(new[] { "sent", "dave's" }, x => Assert.Equal(from, rows[x].DestinationInbox));
+    }
+
+    [Theory]
+    [InlineData("https://remote.example/new/carol", null, null, true)]
+    [InlineData("https://elsewhere.example/carol", null, null, false)]
+    [InlineData("https://remote.example/new/carol", "https://remote.example/users/dave", null, false)]
+    [InlineData("https://remote.example/new/carol", null, "relay", false)]
+    public async Task DeliveriesWaiting_GoToAPersonsNewInbox(string to, string? alsoHas, string? relay, bool all)
+    {
+        const string from = $"{Carol}/inbox";
+        var db = TestInbox.NewDb();
+        db.Add(new RemoteActor { Uri = Carol, Username = "carol", Domain = "remote.example", Inbox = from, FetchedUtc = DateTimeOffset.UtcNow.AddDays(-9) });
+        if (alsoHas is not null)
+        {
+            db.Add(new RemoteActor { Uri = alsoHas, Username = "dave", Domain = "remote.example", Inbox = from, FetchedUtc = DateTimeOffset.UtcNow });
+        }
+
+        if (relay is not null)
+        {
+            db.Add(new RelaySubscription { RelayActorId = "https://remote.example/relay", RelayInbox = from });
+        }
+
+        void Add(string id, string inbox, string? recipient, string payload = "{}", string status = "pending") => db.Add(new FederatedActivity
+        {
+            ActivityId = id,
+            Username = "alice",
+            Type = "Create",
+            PayloadJson = payload,
+            Direction = ActivityDirection.Outbound,
+            ObjectKey = "post",
+            DestinationInbox = inbox,
+            DeliveryStatus = status,
+            RecipientActorId = recipient
+        });
+        db.Add(new FollowRequest { LocalUserId = InteractionKit.AddUser(db, "alice").Id, RemoteActorId = Carol, RemoteInbox = from, ActivityId = $"{Carol}#follow", Approved = true });
+        Add("hers", from, Carol, status: "failed:HTTP 410");
+        Add("follower's", from, null, "{\"follower\":1}");
+        Add("dave's", from, "https://remote.example/users/dave");
+        Add("sent", from, Carol, status: "delivered");
+        Add("twice", from, Carol, "{\"same\":1}");
+        Add("there", to, Carol, "{\"same\":1}");
+        await db.SaveChangesAsync();
+        var web = new Web().Page(Carol, Actor(Carol, "KEY").Replace($"{Carol}/inbox", to), ActivityJson);
+
+        await Actors(db, web).GetAsync(Carol, refresh: true);
+
+        db.ChangeTracker.Clear();
+        Assert.Equal((to, to), (db.RemoteActors.Single(x => x.Uri == Carol).Inbox, db.FollowRequests.Single().RemoteInbox));
+        var rows = db.FederatedActivities.ToDictionary(x => x.ActivityId);
+        Assert.Equal(to, rows["hers"].DestinationInbox);
+        Assert.Equal(all ? to : from, rows["follower's"].DestinationInbox);
+        Assert.Equal(DeliveryStates.Withdrawn, rows["twice"].DeliveryStatus);
+        Assert.All(new[] { "sent", "dave's" }, x => Assert.Equal(from, rows[x].DestinationInbox));
+    }
+
+    [Fact]
+    public async Task ACopyWithdrawnWhenAServerWentBack_DoesntCountAsSent()
+    {
+        const string a = "https://remote.example/a", b = "https://remote.example/b";
+        var db = TestInbox.NewDb();
+        foreach (var name in new[] { "carol", "dave" })
+        {
+            db.Add(new RemoteActor { Uri = $"https://remote.example/users/{name}", Username = name, Domain = "remote.example", Inbox = $"https://remote.example/users/{name}/inbox", SharedInbox = a });
+        }
+
+        db.Add(new FederatedActivity { ActivityId = "create", Username = "alice", Type = "Create", PayloadJson = "{}", Direction = ActivityDirection.Outbound, ObjectKey = "post", DestinationInbox = a });
+        await db.SaveChangesAsync();
+
+        await MoveAsync("carol", a, b);
+        await MoveAsync("carol", b, a);
+        Assert.Equal([a], Waiting());
+        await MoveAsync("carol", a, b);
+        Assert.Equal([a, b], Waiting());
+        await MoveAsync("carol", b, a);
+        await MoveAsync("carol", a, "https://remote.example/c");
+        await MoveAsync("dave", a, b);
+        Assert.Contains(b, Waiting());
+
+        string[] Waiting() => [.. db.FederatedActivities.Where(x => x.DeliveryStatus == "pending").Select(x => x.DestinationInbox!).OrderBy(x => x)];
+
+        async Task MoveAsync(string name, string from, string to)
+        {
+            var actor = db.RemoteActors.Single(x => x.Username == name);
+            actor.SharedInbox = to;
+            await db.SaveChangesAsync();
+            await RemoteActorIds.MoveInboxesAsync(db, actor.Inbox, from, actor, [], CancellationToken.None);
+            await db.SaveChangesAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ASharedInboxMoveThatFails_LeavesNothingToBeSavedLater()
+    {
+        const string from = "https://remote.example/shared";
+        var hook = new SaveHook();
+        await using var db = Hooked(hook);
+        db.Add(new RemoteActor { Uri = Carol, Username = "carol", Domain = "remote.example", Inbox = $"{Carol}/inbox", SharedInbox = from, FetchedUtc = DateTimeOffset.UtcNow.AddDays(-9) });
+        db.Add(new FederatedActivity { ActivityId = "1", Username = "alice", Type = "Create", PayloadJson = "{}", Direction = ActivityDirection.Outbound, DestinationInbox = from });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        hook.Saving = x =>
+        {
+            if (x.ChangeTracker.Entries<FederatedActivity>().Any(e => e.State != EntityState.Unchanged))
+            {
+                throw new DbUpdateException("Out of time");
+            }
+        };
+        var web = new Web().Page(Carol, Actor(Carol, "KEY").Trim()[..^1] + ""","endpoints":{"sharedInbox":"https://remote.example/new"}}""", ActivityJson);
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => Actors(db, web).GetAsync(Carol, refresh: true));
+
+        hook.Saving = null;
+        Assert.Empty(db.ChangeTracker.Entries());
+        await db.SaveChangesAsync();
+        Assert.Equal(from, db.FederatedActivities.AsNoTracking().Single().DestinationInbox);
+    }
+
+    [Fact]
+    public async Task ASharedInboxOthersStillHave_KeepsItsDeliveries_AndTheNewOneGetsACopy_Once()
+    {
+        const string from = "https://remote.example/shared", to = "https://remote.example/new";
+        var db = TestInbox.NewDb();
+        foreach (var name in new[] { "carol", "dave", "erin" })
+        {
+            db.Add(new RemoteActor { Uri = $"https://remote.example/users/{name}", Username = name, Domain = "remote.example", Inbox = $"https://remote.example/users/{name}/inbox", SharedInbox = from });
+        }
+
+        var created = DateTimeOffset.UtcNow.AddHours(-1);
+        db.Add(new FederatedActivity { ActivityId = "create", Username = "alice", Type = "Create", PayloadJson = "{}", Direction = ActivityDirection.Outbound, ObjectKey = "post", DestinationInbox = from, CreatedUtc = created });
+        await db.SaveChangesAsync();
+
+        // Each of them is fetched again in turn; the copy has arrived by the second time.
+        await MoveAsync("carol");
+        Assert.Equal([from, to], db.FederatedActivities.OrderByDescending(x => x.DestinationInbox).Select(x => x.DestinationInbox));
+        var copy = db.FederatedActivities.Single(x => x.DestinationInbox == to);
+        Assert.Equal(("Create", "post", created, "pending"), (copy.Type, copy.ObjectKey, copy.CreatedUtc, copy.DeliveryStatus));
+        copy.DeliveryStatus = "delivered";
+        await MoveAsync("dave");
+        Assert.Equal(2, db.FederatedActivities.Count());
+        Assert.Equal("pending", db.FederatedActivities.Single(x => x.DestinationInbox == from).DeliveryStatus);
+        await MoveAsync("erin");
+        Assert.Equal(DeliveryStates.Withdrawn, db.FederatedActivities.Single(x => x.DestinationInbox == from).DeliveryStatus);
+
+        async Task MoveAsync(string name)
+        {
+            var actor = db.RemoteActors.Single(x => x.Username == name);
+            actor.SharedInbox = to;
+            await db.SaveChangesAsync();
+            await RemoteActorIds.MoveInboxesAsync(db, actor.Inbox, from, actor, [], CancellationToken.None);
+            await db.SaveChangesAsync();
+        }
+    }
+
+    [Fact]
     public async Task ADeliveryCancelledWhileItsMade_StaysCancelled_WhenItsRefused()
     {
         var db = TestInbox.NewDb();
         var activity = Queue(db);
-        activity.DeliveryStatus = DeliveryStates.Cancelled;
+        activity.DeliveryStatus = DeliveryStates.Withdrawn;
         activity.ClaimedUntilUtc = DateTimeOffset.UtcNow.AddMinutes(5);
         await db.SaveChangesAsync();
 
         await new PostgresActivityRepository(db).MarkAsDeadLetterAsync(activity.Id, "Refused: HTTP 403");
 
-        Assert.Equal((DeliveryStates.Cancelled, null), (activity.DeliveryStatus, activity.ClaimedUntilUtc));
+        Assert.Equal((DeliveryStates.Withdrawn, null), (activity.DeliveryStatus, activity.ClaimedUntilUtc));
     }
 
     [Theory]
@@ -1217,7 +1477,7 @@ public sealed class FederationHttpTests
         db.ServerFailures.Add(new ServerFailure { Host = "remote.example", Days = ServerFailures.MaxDays, LastDay = DateOnly.FromDateTime(DateTime.UtcNow) });
         await db.SaveChangesAsync();
         await new PostgresActivityRepository(db).MarkAsDeadLetterAsync(skipped.Id, "ServerUnavailable");
-        Assert.True(await new PostgresFederationMonitor(db).RetryNowAsync(skipped.Id));
+        Assert.Null(await new PostgresFederationMonitor(db).RetryNowAsync(skipped.Id));
         Assert.Empty(db.ServerFailures);
         db.ServerFailures.Add(new ServerFailure { Host = "remote.example", Days = ServerFailures.MaxDays, LastDay = DateOnly.FromDateTime(DateTime.UtcNow) });
         db.FederatedActivities.RemoveRange(db.FederatedActivities);
@@ -1281,6 +1541,7 @@ public sealed class FederationHttpTests
         public HttpStatusCode Status { get; init; } = HttpStatusCode.OK;
         public List<string> Clients { get; } = [];
         public List<string> Requested { get; } = [];
+        public List<string> Bodies { get; } = [];
         private readonly Dictionary<string, HttpStatusCode> _answers = [];
 
         public Web Answer(string url, HttpStatusCode status)
@@ -1313,6 +1574,10 @@ public sealed class FederationHttpTests
             lock (Requested)
             {
                 Requested.Add(request.RequestUri!.AbsoluteUri);
+                if (request.Content is { } content)
+                {
+                    Bodies.Add(new StreamReader(content.ReadAsStream(cancellationToken)).ReadToEnd());
+                }
             }
 
             if (_answers.TryGetValue(request.RequestUri!.AbsoluteUri, out var status))
