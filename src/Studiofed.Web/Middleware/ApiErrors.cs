@@ -39,7 +39,9 @@ public static class ApiErrors
             >= 500 => new ApiError("The server had a problem. Try again in a moment.", "server_error"),
             _ => null
         };
-        if ((problem.Detail ?? known?.Error) is { } error)
+        // A value that can't be read is explained under its name.
+        var invalid = (problem as ValidationProblemDetails)?.Errors.Values.SelectMany(x => x).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
+        if ((problem.Detail ?? invalid ?? known?.Error) is { } error)
         {
             problem.Extensions.TryAdd("error", error);
         }

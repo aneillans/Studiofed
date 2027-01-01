@@ -36,6 +36,7 @@ builder.Services.AddControllers(options =>
     options.Filters.Add<Studiofed.Web.Middleware.MovedAccountFilter>();
     options.Filters.Add<Studiofed.Web.Middleware.TwoFactorEnrolmentFilter>();
     options.Filters.Add<Studiofed.Web.Middleware.ImagesBusyFilter>();
+    options.ModelBinderProviders.Insert(0, new UtcDateBinderProvider());
 });
 builder.Services.AddScoped<Studiofed.Web.Middleware.MovedAccountFilter>();
 builder.Services.AddScoped<Studiofed.Web.Middleware.AppScopeFilter>();
