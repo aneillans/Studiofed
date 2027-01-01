@@ -1,24 +1,7 @@
-import { getAuthBase } from '../contexts/AuthContext';
+import { request } from './request';
 
 // Two-factor sign-in (/api/auth/two-factor and the sign-in steps under /api/auth), and the WebAuthn calls passkeys need.
-async function call(token, path, body) {
-  const response = await fetch(`${getAuthBase()}${path}`, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  if (response.status === 204) return null;
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = new Error(payload.error || payload.title || `Request failed (${response.status}).`);
-    error.code = payload.code;
-    throw error;
-  }
-  return payload;
-}
+const call = (token, path, body) => request(path, { method: body === undefined ? 'GET' : 'POST', token, body });
 
 export const getTwoFactor = token => call(token, '/auth/two-factor');
 // Changing two-factor settings needs the password and, with two-factor on, a second factor again (stepUp below).
