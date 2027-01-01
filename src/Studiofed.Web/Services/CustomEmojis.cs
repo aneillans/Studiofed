@@ -496,7 +496,13 @@ public sealed partial class CustomEmojis(
 
         // libvips reads only the first frame of an animated PNG, so those are told by their animation chunk.
         var moves = processor.IsAnimated(new MemoryStream(image, writable: false)) || (type == "image/png" && image.AsSpan().IndexOf("acTL"u8) >= 0);
-        var still = moves ? processor.CreateRendition(image, StaticWidth) : null;
+        byte[]? still = null;
+        if (moves)
+        {
+            using var turn = await LargeImages.EnterAsync(processor, image, patience: null, cancellationToken);
+            still = processor.CreateRendition(image, StaticWidth);
+        }
+
         if (moves && still is null)
         {
             return "The image couldn't be read.";

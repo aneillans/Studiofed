@@ -1,6 +1,7 @@
 using Studiofed.Web.Models;
 namespace Studiofed.Web.Services;
 
+/// <summary>Reads and makes images. Large ones take turns: callers that decode take one first, see <see cref="LargeImages"/>.</summary>
 public interface IImageProcessor
 {
     /// <summary>Display width and height after EXIF orientation, read from the header only. Null when the data isn't a decodable image.</summary>

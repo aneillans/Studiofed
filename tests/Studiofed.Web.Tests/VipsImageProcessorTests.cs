@@ -240,9 +240,9 @@ public sealed class VipsImageProcessorTests
         => Assert.Null(_processor.ConvertToJpeg("<svg onload=alert(1)>"u8.ToArray()));
 
     [Fact]
-    public void Avatars_CanBeMadeFromHeic()
+    public async Task Avatars_CanBeMadeFromHeic()
     {
-        var pictures = Avatars.Create(_processor, HeicSample.Bytes);
+        var pictures = await Avatars.CreateAsync(_processor, HeicSample.Bytes, patience: null, CancellationToken.None);
 
         Assert.NotNull(pictures);
         using var large = Image.NewFromBuffer(pictures.Large);

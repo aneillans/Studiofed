@@ -73,6 +73,7 @@ public sealed class BlurHashBackfill(AppDbContext db, IMediaStorage storage, IIm
                 using var buffer = new MemoryStream();
                 await media.Content.CopyToAsync(buffer, cancellationToken);
                 buffer.Position = 0;
+                using var turn = await LargeImages.EnterAsync(processor, buffer, patience: null, cancellationToken);
                 if (processor.ComputeBlurHash(buffer) is { } hash)
                 {
                     image.BlurHash = hash;

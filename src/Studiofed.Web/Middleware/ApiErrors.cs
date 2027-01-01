@@ -17,6 +17,8 @@ public static class ApiErrors
     public static readonly ApiError NotBoostable = new("Only public and unlisted posts can be boosted.", "not_boostable");
     public static readonly ApiError RateLimited = new("Too many requests. Wait a minute, then try again.", "rate_limited");
 
+    public static readonly ApiError ImagesBusy = new("The server is busy with other large images. Try again in a minute.", "server_busy");
+
     public static ApiError NotFound(string error) => new(error, "not_found");
 
     public static IServiceCollection AddApiErrors(this IServiceCollection services) =>

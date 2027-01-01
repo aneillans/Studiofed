@@ -16,9 +16,12 @@ public static class ProfileHeaders
     /// The picture to keep, or null when the upload isn't an image the processor can read. An animation that can't be
     /// kept animated (too many frames, or not decodable as one) is kept as a still.
     /// </summary>
-    public static byte[]? Create(IImageProcessor processor, byte[] image)
-        => (processor.IsAnimated(new MemoryStream(image)) ? processor.CreateAnimatedRendition(image, Width) : null)
+    public static async Task<byte[]?> CreateAsync(IImageProcessor processor, byte[] image, TimeSpan? patience, CancellationToken cancellationToken)
+    {
+        using var turn = await LargeImages.EnterAsync(processor, image, patience, cancellationToken);
+        return (processor.IsAnimated(new MemoryStream(image)) ? processor.CreateAnimatedRendition(image, Width) : null)
             ?? processor.CreateRendition(image, Width);
+    }
 
     /// <summary>Stores the picture and returns the key to keep on the account.</summary>
     public static async Task<string> SaveAsync(IMediaStorage storage, byte[] picture, CancellationToken cancellationToken)

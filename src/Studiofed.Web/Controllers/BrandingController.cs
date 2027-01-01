@@ -82,7 +82,15 @@ public sealed class OpsBrandingController(
         }
 
         // Re-encoded, so what's served is always an image we made (never an uploaded SVG or HTML).
-        if (imageProcessor?.CreateRendition(buffer.ToArray(), LogoWidth) is not { } logo)
+        byte[]? logo = null;
+        if (imageProcessor is not null)
+        {
+            var image = buffer.ToArray();
+            using var turn = await LargeImages.EnterAsync(imageProcessor, image, LargeImages.RequestPatience, cancellationToken);
+            logo = imageProcessor.CreateRendition(image, LogoWidth);
+        }
+
+        if (logo is null)
         {
             return BadRequest(new { message = "The logo must be an image." });
         }

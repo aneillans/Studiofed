@@ -58,7 +58,11 @@ public sealed class MediaUploads(AppDbContext db, IMediaStorage storage, IOption
         if (imageProcessor is not null)
         {
             (media.Width, media.Height) = imageProcessor.ReadDimensions(new MemoryStream(bytes)) is { } size ? (size.Width, size.Height) : ((int?)null, (int?)null);
-            media.BlurHash = imageProcessor.ComputeBlurHash(new MemoryStream(bytes));
+            using (await LargeImages.EnterAsync(imageProcessor, bytes, LargeImages.RequestPatience, cancellationToken))
+            {
+                media.BlurHash = imageProcessor.ComputeBlurHash(new MemoryStream(bytes));
+            }
+
             if (media.BlurHash is null)
             {
                 return (null, UnreadableImageException.MessageFor(media.FileName));

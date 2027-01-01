@@ -357,7 +357,7 @@ public sealed partial class PixelfedImporter(
         }
 
         // Stored as the same pair of squares as an upload; a picture libvips can't read is kept as it is.
-        user.IconUrl = Avatars.Create(processor, bytes) is { } pictures
+        user.IconUrl = await Avatars.CreateAsync(processor, bytes, patience: null, cancellationToken) is { } pictures
             ? await Avatars.SaveAsync(storage, pictures, cancellationToken)
             : (await SaveFileAsync(bytes, path, null, cancellationToken)).Key;
         foreach (var url in new[] { avatar.CdnUrl, StorageUrl(path) })
@@ -500,7 +500,12 @@ public sealed partial class PixelfedImporter(
                 var (key, contentType) = await SaveFileAsync(bytes, source.MediaPath, source.Mime, cancellationToken);
                 stored.Add(key);
                 var size = processor.ReadDimensions(new MemoryStream(bytes, writable: false));
-                var blurHash = processor.ComputeBlurHash(new MemoryStream(bytes, writable: false));
+                string? blurHash;
+                using (await LargeImages.EnterAsync(processor, bytes, patience: null, cancellationToken))
+                {
+                    blurHash = processor.ComputeBlurHash(new MemoryStream(bytes, writable: false));
+                }
+
                 if (blurHash is null)
                 {
                     damaged.Add(source.MediaPath);

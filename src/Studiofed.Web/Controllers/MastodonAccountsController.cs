@@ -99,7 +99,18 @@ public sealed class MastodonAccountsController(
                 return MastodonErrors.Unprocessable($"Validation failed: {name} must be at most 10 MB.");
             }
 
-            var (key, error) = header ? await profile.StoreHeaderAsync(file, cancellationToken) : await profile.StoreAvatarAsync(file, cancellationToken);
+            string? key;
+            string? error;
+            try
+            {
+                (key, error) = header ? await profile.StoreHeaderAsync(file, cancellationToken) : await profile.StoreAvatarAsync(file, cancellationToken);
+            }
+            catch (ImagesBusyException)
+            {
+                await DiscardAsync();
+                throw;
+            }
+
             if (error is not null)
             {
                 await DiscardAsync();

@@ -196,7 +196,7 @@ public sealed class ApiProfileController(
             return (null, tooLarge);
         }
 
-        return Avatars.Create(imageProcessor, buffer.ToArray()) is { } pictures
+        return await Avatars.CreateAsync(imageProcessor, buffer.ToArray(), LargeImages.RequestPatience, cancellationToken) is { } pictures
             ? (await Avatars.SaveAsync(mediaStorage, pictures, cancellationToken), null)
             : (null, "file must be an image.");
     }
@@ -262,7 +262,7 @@ public sealed class ApiProfileController(
             return (null, tooLarge);
         }
 
-        return ProfileHeaders.Create(imageProcessor, buffer.ToArray()) is { } picture
+        return await ProfileHeaders.CreateAsync(imageProcessor, buffer.ToArray(), LargeImages.RequestPatience, cancellationToken) is { } picture
             ? (await ProfileHeaders.SaveAsync(mediaStorage, picture, cancellationToken), null)
             : (null, "file must be an image.");
     }

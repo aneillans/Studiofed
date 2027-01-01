@@ -195,6 +195,7 @@ public sealed class ImagePostingService : IImagePostingService
         string? blurHash;
         await using (var pixels = upload.File.OpenReadStream())
         {
+            using var turn = await LargeImages.EnterAsync(_imageProcessor, pixels, LargeImages.RequestPatience, cancellationToken);
             blurHash = _imageProcessor.ComputeBlurHash(pixels);
         }
 

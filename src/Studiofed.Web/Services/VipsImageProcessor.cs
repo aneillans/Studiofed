@@ -75,7 +75,6 @@ public sealed class VipsImageProcessor : IImageProcessor
     {
         try
         {
-            using var turn = LargeImages.Enter(image, fullSize: true);
             using var loaded = Image.NewFromBuffer(image);
             using var upright = loaded.Autorot();
             // CMYK goes through its own profile (or libvips' default) to sRGB, which replaces the profile. 16-bit and
@@ -99,7 +98,6 @@ public sealed class VipsImageProcessor : IImageProcessor
     {
         try
         {
-            using var turn = LargeImages.Enter(image);
             // A small upright copy is plenty: the hash only keeps 16 colour components.
             using var small = Image.ThumbnailStream(image, 64, height: 64, size: Enums.Size.Down);
             using var srgb = small.Interpretation == Enums.Interpretation.Srgb ? small.Copy() : small.Colourspace(Enums.Interpretation.Srgb);
@@ -162,7 +160,6 @@ public sealed class VipsImageProcessor : IImageProcessor
 
         try
         {
-            using var turn = LargeImages.Enter(image);
             using var scaled = Image.ThumbnailBuffer(image, width, optionString: options, height: Unbounded, size: Enums.Size.Down);
             var page = scaled.PageHeight;
             var frames = scaled.Height / Math.Max(1, page);
@@ -210,7 +207,6 @@ public sealed class VipsImageProcessor : IImageProcessor
     {
         try
         {
-            using var turn = LargeImages.Enter(image);
             var options = Animation.LoadOptions(image);
             int width, frameHeight, frames;
             using (var header = Image.NewFromBuffer(image, options, access: Enums.Access.Sequential))
@@ -260,7 +256,6 @@ public sealed class VipsImageProcessor : IImageProcessor
     {
         try
         {
-            using var turn = LargeImages.Enter(image);
             using var thumbnail = Image.ThumbnailBuffer(image, width, height: MediaRenditionService.MaxHeight, size: Enums.Size.Down);
             if (watermark is null || string.IsNullOrWhiteSpace(watermark.Text))
             {
