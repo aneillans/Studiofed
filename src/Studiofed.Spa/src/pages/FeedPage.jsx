@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { matchesSearch, searchTarget } from '../utils/search';
 import { useAuth } from '../contexts/AuthContext';
@@ -10,7 +10,7 @@ import { Avatar } from '../components/Avatar';
 import { MediaImage } from '../components/MediaImage';
 import { HiddenMedia } from '../components/HiddenMedia';
 import { ImageCount } from '../components/ImageCount';
-import { SensitiveCover, WarningLabel, WarningNotice } from '../components/SensitiveCover';
+import { CoverButton, SensitiveCover, WarningLabel, WarningNotice } from '../components/SensitiveCover';
 import { LikeButton } from '../components/LikeButton';
 import { BoostButton } from '../components/BoostButton';
 import { EmojiText } from '../components/EmojiText';
@@ -37,6 +37,7 @@ function FeedCard({ post, index, token }) {
   const like = useLike(post, token);
   const boost = useBoost(post, token);
   const sensitivity = useSensitive(post);
+  const opener = useRef(null);
   const { playing, hover } = usePlayback(post.animated, { hold: sensitivity.hideMedia });
 
   const postedAgo = post.createdUtc
@@ -69,10 +70,10 @@ function FeedCard({ post, index, token }) {
         </div>
       </div>
 
-      <Link to={postPath(post)} aria-label={`Open image by @${post.username}`} {...hover}>
-        <span className={`photo ${moodForIndex(index)}`} style={{ aspectRatio: '4 / 5', display: 'block' }}>
+      <div className={`photo ${moodForIndex(index)}`} style={{ aspectRatio: '4 / 5' }} {...hover}>
+        <Link ref={opener} className="feed-card__open" to={postPath(post)} aria-label={`Open image by @${post.username}`}>
           {post.mediaHidden ? <HiddenMedia post={post} /> : (
-          <SensitiveCover post={post} state={sensitivity}>
+          <SensitiveCover post={post} state={sensitivity} interactive={false}>
             <MediaImage
               url={post.mediaUrl}
               blurHash={post.blurHash}
@@ -88,8 +89,12 @@ function FeedCard({ post, index, token }) {
           )}
           {post.mediaCount > 1 && <ImageCount count={post.mediaCount} />}
           {post.animated && <AnimatedBadge />}
-        </span>
-      </Link>
+        </Link>
+        {/* Beside the link, not in it. Opening it moves focus to the link, as the button goes. */}
+        {sensitivity.hideMedia && !post.mediaHidden && (
+          <CoverButton warning={sensitivity.warning} emojis={post.emojis} onReveal={() => { sensitivity.reveal(); opener.current.focus(); }} />
+        )}
+      </div>
 
       <div className="feed-card__actions">
         {token && <LikeButton like={like} size="22" />}

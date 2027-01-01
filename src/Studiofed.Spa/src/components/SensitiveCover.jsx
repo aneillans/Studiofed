@@ -4,7 +4,8 @@ import { EmojiText } from './EmojiText';
 
 // Blurs media the author marked sensitive (or put behind a content warning) until someone chooses to see it.
 // Pass state (from useSensitive) to share the reveal with the caption; without it the cover keeps its own.
-// With interactive off (inside a grid link) it only blurs and labels; the post's own page lets people reveal it.
+// With interactive off (inside a link, where a button can't go) it only blurs and labels. The feed puts a CoverButton
+// over the link; from a grid, the post's own page lets people reveal it.
 // When the image has a blurHash (the cover's, unless one is passed), that stands in for it while hidden, so the
 // image itself isn't even downloaded until someone chooses to see it.
 export function SensitiveCover({ post, state, interactive = true, blurHash, children }) {
@@ -19,19 +20,22 @@ export function SensitiveCover({ post, state, interactive = true, blurHash, chil
         : <span className={hideMedia ? 'sensitive is-hidden' : 'sensitive'}>{children}</span>}
       {hideMedia && (
         interactive ? (
-          <button
-            className="sensitive__cover"
-            type="button"
-            onClick={e => { e.preventDefault(); e.stopPropagation(); reveal(); }}
-          >
-            <strong><EmojiText text={warning || 'Sensitive content'} emojis={post?.emojis} /></strong>
-            <span>Show</span>
-          </button>
+          <CoverButton warning={warning} emojis={post?.emojis} onReveal={reveal} />
         ) : (
           <span className="sensitive__cover" aria-hidden="true"><strong>{warning ? 'Content warning' : 'Sensitive'}</strong></span>
         )
       )}
     </>
+  );
+}
+
+// The cover itself, over whatever positioned element it's in, with the means to open it.
+export function CoverButton({ warning, emojis, onReveal }) {
+  return (
+    <button className="sensitive__cover" type="button" onClick={onReveal}>
+      <strong><EmojiText text={warning || 'Sensitive content'} emojis={emojis} /></strong>
+      <span>Show</span>
+    </button>
   );
 }
 
