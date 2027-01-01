@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
-import { useAuth, getAuthBase } from '../contexts/AuthContext';
+import { useAuth } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
+import { request } from '../api/request';
 import { GalleryWall } from '../components/GalleryWall';
 import { LoadMore } from '../components/LoadMore';
 import { usePagedPosts } from '../hooks/usePagedPosts';
@@ -81,7 +82,7 @@ function RemoteAccount({ username, remoteHost, token }) {
 
   // Posts kept here: since someone on this server followed them, or that someone they follow boosted. Reloaded when
   // the viewer's follow changes, since followers see followers-only posts too.
-  const paged = usePagedPosts(`${getAuthBase()}/remote-posts?handle=${encodeURIComponent(`${username}@${remoteHost}`)}`, { token, pageSize: 24, reloadKey: following });
+  const paged = usePagedPosts(`/remote-posts?handle=${encodeURIComponent(`${username}@${remoteHost}`)}`, { token, pageSize: 24, reloadKey: following });
   const shownPosts = paged.loading ? [] : paged.items;
 
   useEffect(() => {
@@ -159,7 +160,6 @@ export function PublicProfilePage() {
   const navigate = useNavigate();
   const { token } = useAuth();
   const { name: siteName } = useBranding();
-  const authBase = useMemo(() => getAuthBase(), []);
   const [username, remoteHost] = handle.replace(/^@/, '').split('@');
   const [result, setResult] = useState({ status: 'loading', profile: null, error: '' });
   const [followOpen, setFollowOpen] = useState(false);
@@ -169,30 +169,24 @@ export function PublicProfilePage() {
   useEffect(() => {
     if (remoteHost) return undefined;
     let mounted = true;
-    const headers = token ? { Authorization: `Bearer ${token}` } : {};
     setResult({ status: 'loading', profile: null, error: '' });
     setFollowOpen(false);
 
-    fetch(`${authBase}/users/${encodeURIComponent(username)}`, { headers })
-      .then(response => {
-        if (response.status === 404) return null;
-        if (!response.ok) throw new Error(`Could not load this profile (${response.status}).`);
-        return response.json();
-      })
-      .then(profile => {
-        if (mounted) setResult(profile ? { status: 'ready', profile, error: '' } : { status: 'missing', profile: null, error: '' });
-      })
-      .catch(error => { if (mounted) setResult({ status: 'error', profile: null, error: error.message }); });
+    request(`/users/${encodeURIComponent(username)}`, { token })
+      .then(profile => { if (mounted) setResult({ status: 'ready', profile, error: '' }); })
+      .catch(error => {
+        if (mounted) setResult(error.status === 404 ? { status: 'missing', profile: null, error: '' } : { status: 'error', profile: null, error: error.message });
+      });
 
     return () => { mounted = false; };
-  }, [authBase, token, username, remoteHost, recovered]);
+  }, [token, username, remoteHost, recovered]);
 
   const profile = result.profile;
   const followState = profile?.viewerFollowState;
 
   // Reloaded when the viewer's follow changes: approved followers also see followers-only works. Their boosts are
   // mixed in, placed by when they boosted.
-  const paged = usePagedPosts(remoteHost ? null : `${authBase}/images/user/${encodeURIComponent(username)}?boosts=true`, { token, pageSize: 30, reloadKey: followState });
+  const paged = usePagedPosts(remoteHost ? null : `/images/user/${encodeURIComponent(username)}?boosts=true`, { token, pageSize: 30, reloadKey: followState });
   const posts = paged.loading ? [] : paged.items;
 
   // One address per person: /devuser and /@DevUser both settle on /@devuser.

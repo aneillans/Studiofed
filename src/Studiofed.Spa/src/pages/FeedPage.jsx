@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { matchesSearch, searchTarget } from '../utils/search';
 import { useAuth } from '../contexts/AuthContext';
-import { getAuthBase, isRestrictedVisibility } from '../contexts/AuthContext';
+import { isRestrictedVisibility } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
+import { request } from '../api/request';
 import { getDecoratorClassByIndex } from '../config/photoPresentation';
 import { Avatar } from '../components/Avatar';
 import { MediaImage } from '../components/MediaImage';
@@ -132,14 +133,13 @@ export function FeedPage() {
   const { name: siteName } = useBranding();
   const [search, setSearch] = useState('');
   // Signed in: your posts and those of people you follow. Signed out: everyone's public posts.
-  const paged = usePagedPosts(token ? `${getAuthBase()}/feed` : `${getAuthBase()}/images`, { token, pageSize: 12 });
+  const paged = usePagedPosts(token ? '/feed' : '/images', { token, pageSize: 12 });
   const { items: images, loading, error } = paged;
 
   const [trending, setTrending] = useState([]);
   useEffect(() => {
     let mounted = true;
-    fetch(`${getAuthBase()}/tags/trending?limit=10`)
-      .then(res => (res.ok ? res.json() : []))
+    request('/tags/trending?limit=10')
       .then(data => { if (mounted) setTrending(data); })
       .catch(() => {});
     return () => { mounted = false; };

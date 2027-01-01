@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getAuthBase, useAuth } from '../contexts/AuthContext';
+import { useAuth } from '../contexts/AuthContext';
+import { request } from '../api/request';
 
 // Deleting your own account: retype the username and give the password, as Mastodon asks.
 export function AccountDeletion() {
@@ -15,15 +16,7 @@ export function AccountDeletion() {
     e.preventDefault();
     setState({ busy: true, error: '' });
     try {
-      const res = await fetch(`${getAuthBase()}/profile/delete`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(form),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => null);
-        throw new Error(data?.error || `Request failed (${res.status})`);
-      }
+      await request('/profile/delete', { method: 'POST', token, body: form });
       logout();
       navigate('/', { replace: true });
     } catch (err) {

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
-import { getAuthBase } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
+import { request } from '../api/request';
 import { GalleryWall } from '../components/GalleryWall';
 import { matchesSearch, searchTarget } from '../utils/search';
 import { LoadMore } from '../components/LoadMore';
@@ -16,7 +16,7 @@ export function ExplorePage() {
   // knows of: from accounts people here follow, and those relays bring.
   const federated = searchParams.get('scope') === 'federated';
   const list = federated ? 'timelines/federated' : 'images';
-  const paged = usePagedPosts(`${getAuthBase()}/${list}${tag ? `?tag=${encodeURIComponent(tag)}` : ''}`, { pageSize: 30 });
+  const paged = usePagedPosts(`/${list}${tag ? `?tag=${encodeURIComponent(tag)}` : ''}`, { pageSize: 30 });
   // Changing the tag keeps the scope, and the other way round.
   const show = next => {
     const params = { ...(federated ? { scope: 'federated' } : {}), ...(tag ? { tag } : {}), ...next };
@@ -28,8 +28,7 @@ export function ExplorePage() {
   const [trending, setTrending] = useState([]);
   useEffect(() => {
     let mounted = true;
-    fetch(`${getAuthBase()}/tags/trending?limit=8`)
-      .then(res => (res.ok ? res.json() : []))
+    request('/tags/trending?limit=8')
       .then(rows => { if (mounted) setTrending(rows); })
       .catch(() => {});
     return () => { mounted = false; };

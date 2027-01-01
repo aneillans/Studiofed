@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { useAuth, getAuthBase } from '../contexts/AuthContext';
+import { useAuth } from '../contexts/AuthContext';
+import { request } from '../api/request';
 import { AccountLoading } from '../components/SessionNotice';
 import { GalleryWall } from '../components/GalleryWall';
 import { ProfileHeader } from '../components/ProfileHeader';
@@ -52,7 +53,6 @@ export function ProfilePage() {
   const { user, token, sessionPending, logout, updateProfile, updateProfileImage, updateProfileHeader } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const authBase = useMemo(() => getAuthBase(), []);
 
   const [activeTab, setActiveTab] = useState(() => TAB_PARAMS[searchParams.get('tab')] || 'Gallery');
   const [publicProfile, setPublicProfile] = useState(null);
@@ -68,19 +68,18 @@ export function ProfilePage() {
   const [followersError, setFollowersError] = useState('');
   const [followActionId, setFollowActionId] = useState('');
 
-  const paged = usePagedPosts(user ? `${authBase}/images/user/${encodeURIComponent(user.username)}` : null, { token, pageSize: 30 });
+  const paged = usePagedPosts(user ? `/images/user/${encodeURIComponent(user.username)}` : null, { token, pageSize: 30 });
   const { items: images, loading } = paged;
 
   // The header shows what visitors see on /@username, counted as the owner (every post).
   useEffect(() => {
     if (!user) return undefined;
     let mounted = true;
-    fetch(`${authBase}/users/${encodeURIComponent(user.username)}`, { headers: { Authorization: `Bearer ${token}` } })
-      .then(response => (response.ok ? response.json() : null))
+    request(`/users/${encodeURIComponent(user.username)}`, { token })
       .then(data => { if (mounted) setPublicProfile(data); })
       .catch(() => {});
     return () => { mounted = false; };
-  }, [user, authBase, token, profileVersion]);
+  }, [user, token, profileVersion]);
 
   // Once per account, not each time its details change, which would replace edits that haven't been saved.
   const userId = user?.id;
@@ -89,8 +88,7 @@ export function ProfilePage() {
   useEffect(() => {
     if (!userId) return undefined;
     let mounted = true;
-    fetch(`${authBase}/profile`, { headers: { Authorization: `Bearer ${token}` } })
-      .then(response => (response.ok ? response.json() : Promise.reject(new Error(`API returned ${response.status}`))))
+    request('/profile', { token })
       .then(data => {
         if (!mounted) return;
         setSettings(settingsFrom(data));
@@ -98,16 +96,9 @@ export function ProfilePage() {
       })
       .catch(() => { if (mounted) setSettingsFailed(true); });
     return () => { mounted = false; };
-  }, [userId, authBase, token, recovered]);
+  }, [userId, token, recovered]);
 
-  const fetchFollowers = useCallback(async () => {
-    const response = await fetch(`${authBase}/profile/followers`, { headers: { Authorization: `Bearer ${token}` } });
-    if (!response.ok) {
-      const payload = await response.json().catch(() => ({}));
-      throw new Error(payload.error || 'Failed to load followers.');
-    }
-    return response.json();
-  }, [authBase, token]);
+  const fetchFollowers = useCallback(() => request('/profile/followers', { token }), [token]);
 
   // Loaded up front so the tab can say how many requests are waiting.
   useEffect(() => {
@@ -230,19 +221,11 @@ export function ProfilePage() {
     setFollowersError('');
 
     try {
-      const response = await fetch(`${authBase}/profile/follows/${id}/${action}`, {
+      await request(`/profile/follows/${id}/${action}`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ reason: action === 'reject' ? 'Declined by user.' : null }),
+        token,
+        body: { reason: action === 'reject' ? 'Declined by user.' : null },
       });
-
-      if (!response.ok) {
-        const payload = await response.json().catch(() => ({}));
-        throw new Error(payload.error || 'Could not update follow request.');
-      }
 
       setFollowers(rows => rows.map(row => {
         if (row.id !== id) return row;

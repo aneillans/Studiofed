@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { getImagesEndpoint, isRestrictedVisibility, useAuth } from '../contexts/AuthContext';
+import { isRestrictedVisibility, useAuth } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
+import { request } from '../api/request';
 import { MediaImage } from '../components/MediaImage';
 import { SensitiveCover } from '../components/SensitiveCover';
 import { AnimatedBadge } from '../components/AnimatedBadge';
@@ -53,8 +54,7 @@ function RecentWork({ wall = false }) {
 
   useEffect(() => {
     let mounted = true;
-    fetch(getImagesEndpoint(wall ? WALL_COUNT : RECENT_COUNT))
-      .then(response => (response.ok ? response.json() : []))
+    request(`/images?limit=${wall ? WALL_COUNT : RECENT_COUNT}`)
       .then(data => { if (mounted) setPosts(Array.isArray(data) ? data : data.items || []); })
       .catch(() => { if (mounted) setPosts([]); });
     return () => { mounted = false; };

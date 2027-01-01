@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { request } from '../api/request';
 import { useReloadOnRecovery } from './useReloadOnRecovery';
 
-// Loads a newest-first post list a page at a time. `url` is the list address without limit or before;
+// Loads a newest-first post list a page at a time. `url` is the list's path under /api, without limit or before;
 // loadMore asks for the posts older than the last one shown (a boost pages by when it was boosted).
 // Change `reloadKey` to start again from the top. A list in another order passes its own cursor: `cursorParam`
 // names the query parameter and `cursorOf` reads it from the last item (keep the function stable).
@@ -16,9 +17,7 @@ export function usePagedPosts(url, { token, pageSize = 30, reloadKey, cursorPara
   const fetchPage = useCallback(async after => {
     const sep = url.includes('?') ? '&' : '?';
     const cursor = after !== null && after !== undefined ? `&${cursorParam}=${encodeURIComponent(after)}` : '';
-    const res = await fetch(`${url}${sep}limit=${pageSize}${cursor}`, token ? { headers: { Authorization: `Bearer ${token}` } } : {});
-    if (!res.ok) throw new Error(`API returned ${res.status}`);
-    return res.json();
+    return request(`${url}${sep}limit=${pageSize}${cursor}`, { token });
   }, [url, token, pageSize, cursorParam]);
 
   useEffect(() => {

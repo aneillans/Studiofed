@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { isRestrictedVisibility, useAuth } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
+import { request } from '../api/request';
 import { albumPostsUrl, deleteAlbum, getAlbum, removeFromAlbum, reorderAlbum, updateAlbum } from '../api/albums';
 import { usePagedPosts } from '../hooks/usePagedPosts';
 import { useReloadOnRecovery } from '../hooks/useReloadOnRecovery';
@@ -153,9 +154,7 @@ function ArrangeAlbum({ album, token, onDone }) {
       const all = [];
       let after = null;
       for (;;) {
-        const res = await fetch(`${albumPostsUrl(album.id)}?limit=100${after !== null ? `&after=${after}` : ''}`, { headers: { Authorization: `Bearer ${token}` } });
-        if (!res.ok) throw new Error(`Request failed (${res.status})`);
-        const rows = await res.json();
+        const rows = await request(`${albumPostsUrl(album.id)}?limit=100${after !== null ? `&after=${after}` : ''}`, { token });
         all.push(...rows);
         if (rows.length < 100) return all;
         after = rows[rows.length - 1].albumPosition;
