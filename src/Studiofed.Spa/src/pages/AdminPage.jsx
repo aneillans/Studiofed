@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { resolveMediaUrl, useAuth } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
 import { request } from '../api/request';
+import { useOps, useOpsList } from '../hooks/useOps';
 import { fetchPolicyPage, POLICY_PAGES } from '../api/policies';
 import { removeLogo, saveBranding, uploadLogo } from '../api/branding';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -44,34 +45,6 @@ function timeAgo(value) {
 
 function When({ value }) {
   return value ? <time dateTime={value} title={formatDate(value)}>{timeAgo(value)}</time> : null;
-}
-
-// Ops endpoints accept an admin's bearer token, so no separate ops token is needed in the browser.
-function useOps() {
-  const { token } = useAuth();
-  return useCallback((path, options) => request(`/ops${path}`, { ...options, token }), [token]);
-}
-
-// Loads a list on mount (and whenever refreshKey changes) and exposes reload plus a shared error/notice channel.
-// A null path loads nothing.
-function useOpsList(path, refreshKey = 0) {
-  const ops = useOps();
-  const [rows, setRows] = useState(null);
-  const [error, setError] = useState('');
-
-  const reload = useCallback(async () => {
-    if (!path) return;
-    try {
-      setRows(await ops(path));
-      setError('');
-    } catch (err) {
-      setError(err.message);
-    }
-  }, [ops, path]);
-
-  useEffect(() => { reload(); }, [reload, refreshKey]);
-
-  return { rows, error, setError, reload };
 }
 
 function Section({ title, error, children, actions }) {
@@ -1162,6 +1135,7 @@ function Federation() {
 
       {selected && (
         <ActivityDetail
+          key={selected}
           id={selected}
           refreshKey={refreshKey}
           onClose={() => setSelected(null)}
