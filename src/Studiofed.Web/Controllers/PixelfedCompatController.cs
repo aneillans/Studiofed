@@ -110,6 +110,13 @@ public sealed class PixelfedCompatController(
         return path.StartsWith("/i/web/", StringComparison.Ordinal) && WantsHtml() ? Redirect("/") : NotFound();
     }
 
+    /// <summary>
+    /// The inbox of Pixelfed's own server actor, which servers that knew this domain as Pixelfed still post to. Pixelfed
+    /// did nothing with what came, and neither does this: it's accepted unread, so that they don't send it again.
+    /// </summary>
+    [HttpPost("/i/actor/inbox")]
+    public IActionResult InstanceActorInbox() => Enabled ? Accepted() : NotFound();
+
     private JsonResult ActivityJson(object value)
         => new(ActivityPubJson.Document(value)) { ContentType = "application/activity+json" };
 
