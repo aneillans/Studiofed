@@ -113,7 +113,7 @@ export function ExplorePage() {
             Loading…
           </div>
         )}
-        {error && <div className="auth-error">{error}</div>}
+        {error && <div className="auth-error">{error.message}</div>}
 
         {!loading && filtered.length > 0 && <GalleryWall posts={filtered} showAuthor />}
         {!loading && <LoadMore paged={paged} />}

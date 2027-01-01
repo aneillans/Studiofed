@@ -186,7 +186,7 @@ export function FeedPage() {
             </div>
           )}
           {error && (
-            <div className="auth-error" style={{ margin: '16px 0' }}>{error}</div>
+            <div className="auth-error" style={{ margin: '16px 0' }}>{error.message}</div>
           )}
           {!loading && filtered.length === 0 && !error && (
             <div style={{ padding: '40px', textAlign: 'center', color: 'var(--muted)' }}>
