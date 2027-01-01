@@ -5,8 +5,9 @@ import { useBranding } from '../contexts/BrandingContext';
 import { request } from '../api/request';
 import { albumPostsUrl, deleteAlbum, getAlbum, removeFromAlbum, reorderAlbum, updateAlbum } from '../api/albums';
 import { usePagedPosts } from '../hooks/usePagedPosts';
-import { useReloadOnRecovery } from '../hooks/useReloadOnRecovery';
+import { useResource } from '../hooks/useResource';
 import { GalleryWall } from '../components/GalleryWall';
+import { LoadError } from '../components/LoadError';
 import { LoadMore } from '../components/LoadMore';
 import { AlbumForm } from '../components/AlbumForm';
 import { MediaImage } from '../components/MediaImage';
@@ -20,22 +21,12 @@ export function AlbumPage() {
   const { token } = useAuth();
   const { name: siteName } = useBranding();
   const navigate = useNavigate();
-  const [result, setResult] = useState({ status: 'loading', album: null, error: '' });
+  const { status, data: album, error, reload, setData: setAlbum } = useResource(`${token} ${id}`, signal => getAlbum(token, id, signal));
   const [mode, setMode] = useState('view');
   const [version, setVersion] = useState(0);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [actionError, setActionError] = useState('');
-  const recovered = useReloadOnRecovery(result.status === 'error');
 
-  useEffect(() => {
-    let mounted = true;
-    getAlbum(token, id)
-      .then(album => { if (mounted) setResult({ status: 'ready', album, error: '' }); })
-      .catch(err => { if (mounted) setResult({ status: 'error', album: null, error: err.message }); });
-    return () => { mounted = false; };
-  }, [token, id, version, recovered]);
-
-  const album = result.album;
   const manual = album?.kind === 'manual';
   const paged = usePagedPosts(album ? albumPostsUrl(album.id) : null, {
     token,
@@ -56,8 +47,17 @@ export function AlbumPage() {
     return () => { document.title = previous; };
   }, [album, siteName]);
 
-  if (result.status === 'loading') {
+  if (status === 'loading') {
     return <main><div className="topbar"><span className="topbar__title">Album</span></div><div className="profile-panel-empty">Loading…</div></main>;
+  }
+
+  if (status === 'failed') {
+    return (
+      <main>
+        <div className="topbar"><span className="topbar__title">Album</span></div>
+        <LoadError error={error} onRetry={reload}>This album couldn’t be loaded.</LoadError>
+      </main>
+    );
   }
 
   if (!album) {
@@ -69,11 +69,17 @@ export function AlbumPage() {
     );
   }
 
+  // The album and its posts again, after a change.
+  function refresh() {
+    setVersion(v => v + 1);
+    reload();
+  }
+
   async function save(changes) {
     const updated = await updateAlbum(token, album.id, changes);
-    setResult(r => ({ ...r, album: updated }));
+    setAlbum(() => updated);
     setMode('view');
-    setVersion(v => v + 1);
+    refresh();
   }
 
   async function remove() {
@@ -125,12 +131,13 @@ export function AlbumPage() {
           <ArrangeAlbum
             album={album}
             token={token}
-            onDone={() => { setMode('view'); setVersion(v => v + 1); }}
+            onDone={() => { setMode('view'); refresh(); }}
           />
         ) : (
           <section aria-label={`${album.title} posts`}>
             {paged.loading && <div className="profile-panel-empty">Loading…</div>}
-            {!paged.loading && paged.items.length === 0 && (
+            {!paged.loading && paged.error && paged.items.length === 0 && <LoadError error={paged.error} onRetry={paged.reload}>The album’s posts couldn’t be loaded.</LoadError>}
+            {!paged.loading && !paged.error && paged.items.length === 0 && (
               <div className="profile-panel-empty">
                 {album.isOwner && manual ? 'Nothing here yet. Open one of your posts and add it from there.' : 'Nothing to show here yet.'}
               </div>

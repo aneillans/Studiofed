@@ -5,8 +5,10 @@ import { useBranding } from '../contexts/BrandingContext';
 import { request } from '../api/request';
 import { getStored, setStored } from '../storage';
 import { GalleryWall } from '../components/GalleryWall';
+import { LoadError } from '../components/LoadError';
 import { LoadMore } from '../components/LoadMore';
 import { usePagedPosts } from '../hooks/usePagedPosts';
+import { useResource } from '../hooks/useResource';
 import { useReloadOnRecovery } from '../hooks/useReloadOnRecovery';
 import { ProfileHeader } from '../components/ProfileHeader';
 import { FollowButton } from '../components/FollowButton';
@@ -78,13 +80,14 @@ function RemoteAccount({ username, remoteHost, token }) {
   const handle = `@${username}@${remoteHost}`;
   const host = serverHost(remoteHost);
   const [result, setResult] = useState({ status: token ? 'loading' : 'signed-out', account: null, error: '' });
+  const [tries, setTries] = useState(0);
   const following = result.account?.state === 'following';
   const recovered = useReloadOnRecovery(result.status === 'error');
 
   // Posts kept here: since someone on this server followed them, or that someone they follow boosted. Reloaded when
   // the viewer's follow changes, since followers see followers-only posts too.
   const paged = usePagedPosts(`/remote-posts?handle=${encodeURIComponent(`${username}@${remoteHost}`)}`, { token, pageSize: 24, reloadKey: following });
-  const shownPosts = paged.loading ? [] : paged.items;
+  const shownPosts = paged.items;
 
   useEffect(() => {
     if (!token) return undefined;
@@ -92,19 +95,21 @@ function RemoteAccount({ username, remoteHost, token }) {
     setResult({ status: 'loading', account: null, error: '' });
     lookupAccount(token, handle)
       .then(account => { if (mounted) setResult({ status: 'ready', account, error: '' }); })
-      .catch(error => { if (mounted) setResult({ status: 'error', account: null, error: error.message }); });
+      .catch(error => { if (mounted) setResult({ status: 'error', account: null, error }); });
     return () => { mounted = false; };
-  }, [token, handle, recovered]);
+  }, [token, handle, recovered, tries]);
 
   // A handle on this server (people sometimes type the full form) belongs on its own page.
   if (result.account?.kind === 'local') {
     return <Navigate to={result.account.profileUrl} replace />;
   }
 
-  const gallery = shownPosts.length > 0 && (
+  const gallery = shownPosts.length === 0 ? paged.error && (
+    <LoadError error={paged.error} onRetry={paged.reload}>The posts kept here couldn’t be loaded.</LoadError>
+  ) : (
     <section className="remote-gallery" aria-label={`Posts from ${handle}`}>
       <GalleryWall posts={shownPosts} token={token} />
-      <LoadMore paged={paged} />
+      {!paged.loading && <LoadMore paged={paged} />}
     </section>
   );
 
@@ -130,7 +135,9 @@ function RemoteAccount({ username, remoteHost, token }) {
           )}
         </div>
       )}
-      {result.status === 'error' && <p className="profile-login-empty__text">{result.error}</p>}
+      {result.status === 'error' && (result.error.status === 404
+        ? <p className="profile-login-empty__text">{result.error.message}</p>
+        : <LoadError error={result.error} onRetry={() => setTries(n => n + 1)}>{handle} couldn’t be looked up.</LoadError>)}
       {result.status === 'signed-out' && (
         <>
           <p className="profile-login-empty__text">
@@ -162,33 +169,20 @@ export function PublicProfilePage() {
   const { token } = useAuth();
   const { name: siteName } = useBranding();
   const [username, remoteHost] = handle.replace(/^@/, '').split('@');
-  const [result, setResult] = useState({ status: 'loading', profile: null, error: '' });
+  const { status, data: profile, error, reload, setData: setProfile } = useResource(
+    remoteHost ? null : `${token} ${username}`,
+    signal => request(`/users/${encodeURIComponent(username)}`, { token, signal }),
+  );
   const [followOpen, setFollowOpen] = useState(false);
   const [tab, setTab] = useState('Posts');
-  const recovered = useReloadOnRecovery(result.status === 'error');
 
-  useEffect(() => {
-    if (remoteHost) return undefined;
-    let mounted = true;
-    setResult({ status: 'loading', profile: null, error: '' });
-    setFollowOpen(false);
+  useEffect(() => { setFollowOpen(false); }, [username]);
 
-    request(`/users/${encodeURIComponent(username)}`, { token })
-      .then(profile => { if (mounted) setResult({ status: 'ready', profile, error: '' }); })
-      .catch(error => {
-        if (mounted) setResult(error.status === 404 ? { status: 'missing', profile: null, error: '' } : { status: 'error', profile: null, error: error.message });
-      });
-
-    return () => { mounted = false; };
-  }, [token, username, remoteHost, recovered]);
-
-  const profile = result.profile;
   const followState = profile?.viewerFollowState;
 
   // Reloaded when the viewer's follow changes: approved followers also see followers-only works. Their boosts are
   // mixed in, placed by when they boosted.
   const paged = usePagedPosts(remoteHost ? null : `/images/user/${encodeURIComponent(username)}?boosts=true`, { token, pageSize: 30, reloadKey: followState });
-  const posts = paged.loading ? [] : paged.items;
 
   // One address per person: /devuser and /@DevUser both settle on /@devuser.
   useEffect(() => {
@@ -206,14 +200,18 @@ export function PublicProfilePage() {
     return <RemoteAccount username={username} remoteHost={remoteHost} token={token} />;
   }
 
-  if (result.status === 'loading') {
+  if (status === 'loading') {
     return <Message title={`@${username}`}><p className="profile-login-empty__text">Loading…</p></Message>;
   }
 
-  if (result.status !== 'ready') {
+  if (status === 'failed') {
+    return <Message title={`@${username}`}><LoadError error={error} onRetry={reload}>This profile couldn’t be loaded.</LoadError></Message>;
+  }
+
+  if (!profile) {
     return (
       <Message title={`@${username}`}>
-        <p className="profile-login-empty__text">{result.error || `There’s no one called @${username} here.`}</p>
+        <p className="profile-login-empty__text">There’s no one called @{username} here.</p>
         <Link className="btn" to="/explore">Explore</Link>
       </Message>
     );
@@ -238,13 +236,10 @@ export function PublicProfilePage() {
               token={token}
               handle={profile.handle}
               state={profile.viewerFollowState || 'none'}
-              onChange={state => setResult(current => ({
+              onChange={state => setProfile(current => ({
                 ...current,
-                profile: {
-                  ...current.profile,
-                  viewerFollowState: state,
-                  followers: current.profile.followers + (state === 'following' ? 1 : 0) - (current.profile.viewerFollowState === 'following' ? 1 : 0),
-                },
+                viewerFollowState: state,
+                followers: current.followers + (state === 'following' ? 1 : 0) - (current.viewerFollowState === 'following' ? 1 : 0),
               }))}
             />
           ) : (
@@ -267,10 +262,14 @@ export function PublicProfilePage() {
 
         {tab === 'Posts' ? (
           <section role="tabpanel" aria-label={`${profile.displayName}’s gallery`}>
-            {posts.length === 0
-              ? <div className="profile-panel-empty">No public images yet.</div>
-              : <GalleryWall posts={posts} token={token} showVisibility={profile.isSelf || followState === 'following'} />}
-            <LoadMore paged={paged} />
+            {paged.items.length > 0
+              ? <GalleryWall posts={paged.items} token={token} showVisibility={profile.isSelf || followState === 'following'} />
+              : paged.loading
+                ? <div className="profile-panel-empty">Loading…</div>
+                : paged.error
+                  ? <LoadError error={paged.error} onRetry={paged.reload}>Their photos couldn’t be loaded.</LoadError>
+                  : <div className="profile-panel-empty">No public images yet.</div>}
+            {!paged.loading && <LoadMore paged={paged} />}
           </section>
         ) : (
           <section role="tabpanel" aria-label={`${profile.displayName}’s albums`}>

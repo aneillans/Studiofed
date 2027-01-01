@@ -1819,6 +1819,9 @@ span.sensitive__cover { cursor: inherit; }
 
 .load-more { display: flex; justify-content: center; padding: 24px 0 32px; }
 
+.load-error { padding: 40px 24px; text-align: center; color: var(--muted); }
+.load-error p { margin: 0 0 16px; }
+
 .account-deletion {
   border-top: 1px solid var(--border);
   padding-top: 24px;
