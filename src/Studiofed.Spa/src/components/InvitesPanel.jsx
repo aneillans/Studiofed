@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { createInvite, expireInvite, fetchInvites } from '../api/registration';
+import { formatDate } from '../utils/dates';
 
 // Mastodon's choices for an invite's uses and lifetime.
 const MAX_USES = [['', 'No limit'], ['1', '1 use'], ['5', '5 uses'], ['10', '10 uses'], ['25', '25 uses'], ['50', '50 uses'], ['100', '100 uses']];
@@ -9,7 +10,7 @@ const EXPIRY = [['', 'Never'], ['30', '30 minutes'], ['60', '1 hour'], ['360', '
 function describe(invite) {
   const uses = invite.maxUses ? `${invite.uses} of ${invite.maxUses} used` : `${invite.uses} used`;
   if (!invite.usable) return `${uses} · expired`;
-  return invite.expiresUtc ? `${uses} · expires ${new Date(invite.expiresUtc).toLocaleString()}` : uses;
+  return invite.expiresUtc ? `${uses} · expires ${formatDate(invite.expiresUtc)}` : uses;
 }
 
 // Invite links people can sign up with, even while registration is closed. Hidden when the server doesn't let

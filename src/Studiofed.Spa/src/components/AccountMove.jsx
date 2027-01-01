@@ -4,6 +4,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { request } from '../api/request';
 import { LoadError } from './LoadError';
 import { StaleNotice } from './StaleNotice';
+import { FormattedDate } from './FormattedDate';
 
 function LinkTo({ account }) {
   return account.profileUrl?.startsWith('/')
@@ -157,7 +158,7 @@ export function AccountMove() {
             </div>
           </>
         ) : state.nextMoveUtc ? (
-          <p className="muted">You moved recently. You can move again after {new Date(state.nextMoveUtc).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}.</p>
+          <p className="muted">You moved recently. You can move again after <FormattedDate value={state.nextMoveUtc} />.</p>
         ) : (
           <>
             <p className="muted">

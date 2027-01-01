@@ -26,6 +26,7 @@ import { AnimatedBadge } from '../components/AnimatedBadge';
 import { useSensitive } from '../hooks/useSensitive';
 import { imageAlt } from '../utils/postText';
 import { useReloadOnRecovery } from '../hooks/useReloadOnRecovery';
+import { FormattedDate } from '../components/FormattedDate';
 import '../styles/profile-page.css';
 import '../styles/photo-page.css';
 
@@ -185,13 +186,6 @@ export function PhotoPage({ remote = false }) {
       setDeleting(false);
     }
   }
-
-  // The date shown, with the full date and time (in the reader's own locale and zone) on hover.
-  const posted = post?.createdUtc ? new Date(post.createdUtc) : null;
-  const postedDate = posted?.toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric' }) ?? '';
-  const postedDetail = posted?.toLocaleString(undefined, {
-    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
-  }) ?? '';
 
   return (
     <main>
@@ -389,11 +383,7 @@ export function PhotoPage({ remote = false }) {
                   </div>
                 )}
 
-                {posted && (
-                  <time className="photo-subline muted" dateTime={post.createdUtc} title={postedDetail}>
-                    {postedDate}
-                  </time>
-                )}
+                <FormattedDate className="photo-subline muted" value={post.createdUtc} />
 
                 {post.remote && post.url && (
                   <a className="photo-origin" href={post.url} target="_blank" rel="noreferrer noopener">
