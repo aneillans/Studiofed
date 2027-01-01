@@ -56,6 +56,7 @@
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
     "build": "npm run clean && tsc -p tsconfig.json && tsc -p tsconfig.cjs.json && node scripts/mark-cjs.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:api": "npm run build && node --test \"../../tests/Studiofed.Client.Tests/integration/*.test.mjs\"",
     "test": "npm run build && tsc -p ../../tests/Studiofed.Client.Tests/tsconfig.json && node --test \"../../tests/Studiofed.Client.Tests/*.test.mjs\"",
     "prepublishOnly": "npm test"
   },
