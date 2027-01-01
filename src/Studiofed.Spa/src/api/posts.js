@@ -1,4 +1,4 @@
-import { getAuthBase } from '../contexts/AuthContext';
+import { request } from './request';
 
 // Used until the server's own limits arrive, and if they can't be fetched. Match PostOptions' defaults.
 export const DEFAULT_POST_LIMITS = { maxImagesPerPost: 10, maxFileBytes: 20_000_000 };
@@ -7,8 +7,7 @@ let limitsRequest = null;
 
 // The server's limits on a new post: how many images and how large each may be. Fetched once per page load.
 export function fetchPostLimits() {
-  limitsRequest ??= fetch(`${getAuthBase()}/images/limits`)
-    .then(res => (res.ok ? res.json() : DEFAULT_POST_LIMITS))
+  limitsRequest ??= request('/images/limits')
     .then(data => ({
       maxImagesPerPost: data.maxImagesPerPost || DEFAULT_POST_LIMITS.maxImagesPerPost,
       maxFileBytes: data.maxFileBytes || DEFAULT_POST_LIMITS.maxFileBytes,

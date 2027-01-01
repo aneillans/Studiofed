@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { useAuth, getAuthBase } from '../contexts/AuthContext';
+import { useAuth } from '../contexts/AuthContext';
+import { request } from '../api/request';
 import { AccountLoading } from '../components/SessionNotice';
 import { GalleryWall } from '../components/GalleryWall';
 import { ProfileHeader } from '../components/ProfileHeader';
@@ -20,8 +21,10 @@ import { ProfileAlbums } from '../components/ProfileAlbums';
 import { Avatar } from '../components/Avatar';
 import { EmojiButton } from '../components/EmojiButton';
 import { EmojiText } from '../components/EmojiText';
+import { LoadError } from '../components/LoadError';
 import { LoadMore } from '../components/LoadMore';
 import { usePagedPosts } from '../hooks/usePagedPosts';
+import { useResource } from '../hooks/useResource';
 import { useReloadOnRecovery } from '../hooks/useReloadOnRecovery';
 import { DEFAULT_LICENSE } from '../config/licenses';
 import '../styles/profile-page.css';
@@ -52,11 +55,8 @@ export function ProfilePage() {
   const { user, token, sessionPending, logout, updateProfile, updateProfileImage, updateProfileHeader } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const authBase = useMemo(() => getAuthBase(), []);
 
   const [activeTab, setActiveTab] = useState(() => TAB_PARAMS[searchParams.get('tab')] || 'Gallery');
-  const [publicProfile, setPublicProfile] = useState(null);
-  const [profileVersion, setProfileVersion] = useState(0);
   const [settings, setSettings] = useState(null);
   const [pendingImage, setPendingImage] = useState(null);
   const [profileSaving, setProfileSaving] = useState(false);
@@ -68,46 +68,32 @@ export function ProfilePage() {
   const [followersError, setFollowersError] = useState('');
   const [followActionId, setFollowActionId] = useState('');
 
-  const paged = usePagedPosts(user ? `${authBase}/images/user/${encodeURIComponent(user.username)}` : null, { token, pageSize: 30 });
+  const paged = usePagedPosts(user ? `/images/user/${encodeURIComponent(user.username)}` : null, { token, pageSize: 30 });
   const { items: images, loading } = paged;
 
   // The header shows what visitors see on /@username, counted as the owner (every post).
-  useEffect(() => {
-    if (!user) return undefined;
-    let mounted = true;
-    fetch(`${authBase}/users/${encodeURIComponent(user.username)}`, { headers: { Authorization: `Bearer ${token}` } })
-      .then(response => (response.ok ? response.json() : null))
-      .then(data => { if (mounted) setPublicProfile(data); })
-      .catch(() => {});
-    return () => { mounted = false; };
-  }, [user, authBase, token, profileVersion]);
+  const header = useResource(user ? `${token} ${user.username}` : null, signal => request(`/users/${encodeURIComponent(user.username)}`, { token, signal }));
+  const { data: publicProfile, reload: reloadHeader } = header;
 
   // Once per account, not each time its details change, which would replace edits that haven't been saved.
   const userId = user?.id;
-  const [settingsFailed, setSettingsFailed] = useState(false);
-  const recovered = useReloadOnRecovery(settingsFailed);
+  const [settingsError, setSettingsError] = useState(null);
+  const [settingsTries, setSettingsTries] = useState(0);
+  const recovered = useReloadOnRecovery(Boolean(settingsError));
   useEffect(() => {
     if (!userId) return undefined;
     let mounted = true;
-    fetch(`${authBase}/profile`, { headers: { Authorization: `Bearer ${token}` } })
-      .then(response => (response.ok ? response.json() : Promise.reject(new Error(`API returned ${response.status}`))))
+    request('/profile', { token })
       .then(data => {
         if (!mounted) return;
         setSettings(settingsFrom(data));
-        setSettingsFailed(false);
+        setSettingsError(null);
       })
-      .catch(() => { if (mounted) setSettingsFailed(true); });
+      .catch(err => { if (mounted) setSettingsError(err); });
     return () => { mounted = false; };
-  }, [userId, authBase, token, recovered]);
+  }, [userId, token, recovered, settingsTries]);
 
-  const fetchFollowers = useCallback(async () => {
-    const response = await fetch(`${authBase}/profile/followers`, { headers: { Authorization: `Bearer ${token}` } });
-    if (!response.ok) {
-      const payload = await response.json().catch(() => ({}));
-      throw new Error(payload.error || 'Failed to load followers.');
-    }
-    return response.json();
-  }, [authBase, token]);
+  const fetchFollowers = useCallback(() => request('/profile/followers', { token }), [token]);
 
   // Loaded up front so the tab can say how many requests are waiting.
   useEffect(() => {
@@ -148,7 +134,7 @@ export function ProfilePage() {
       const saved = settingsFrom(await updateProfile(settings));
       // Shows each field as the server kept it (trimmed, say), except any changed again while saving.
       setSettings(current => Object.fromEntries(Object.entries(current).map(([field, value]) => [field, value === settings[field] ? saved[field] : value])));
-      setProfileVersion(v => v + 1);
+      reloadHeader();
       const requests = n => `${n} waiting ${n === 1 ? 'request' : 'requests'}`;
       let message = 'Profile saved.';
       if (wasManual && !settings.manuallyApprovesFollowers && pendingCount > 0) {
@@ -186,7 +172,7 @@ export function ProfilePage() {
     try {
       await updateProfileImage(pendingImage);
       setPendingImage(null);
-      setProfileVersion(v => v + 1);
+      reloadHeader();
       setProfileMessage('Profile image updated.');
     } catch (error) {
       setProfileError(error.message || 'Could not update image.');
@@ -213,7 +199,7 @@ export function ProfilePage() {
       await updateProfileHeader(remove ? null : pendingHeader);
       setPendingHeader(null);
       event.target.closest('form')?.reset();
-      setProfileVersion(v => v + 1);
+      reloadHeader();
       setProfileMessage(remove ? 'Header removed.' : 'Header updated.');
     } catch (error) {
       setProfileError(error.message || 'Could not update the header.');
@@ -230,19 +216,11 @@ export function ProfilePage() {
     setFollowersError('');
 
     try {
-      const response = await fetch(`${authBase}/profile/follows/${id}/${action}`, {
+      await request(`/profile/follows/${id}/${action}`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ reason: action === 'reject' ? 'Declined by user.' : null }),
+        token,
+        body: { reason: action === 'reject' ? 'Declined by user.' : null },
       });
-
-      if (!response.ok) {
-        const payload = await response.json().catch(() => ({}));
-        throw new Error(payload.error || 'Could not update follow request.');
-      }
 
       setFollowers(rows => rows.map(row => {
         if (row.id !== id) return row;
@@ -308,6 +286,7 @@ export function ProfilePage() {
       </div>
 
       <div className="profile-x-wrap">
+        {!publicProfile && header.error && <LoadError error={header.error} onRetry={reloadHeader}>Your profile couldn’t be loaded.</LoadError>}
         {publicProfile && (
           <ProfileHeader
             profile={publicProfile}
@@ -352,7 +331,8 @@ export function ProfilePage() {
                 Loading…
               </div>
             )}
-            {!loading && images.length === 0 && (
+            {!loading && paged.error && images.length === 0 && <LoadError error={paged.error} onRetry={paged.reload}>Your photos couldn’t be loaded.</LoadError>}
+            {!loading && !paged.error && images.length === 0 && (
               <div className="profile-panel-empty">
                 No images published yet.{' '}
                 <Link className="profile-inline-link" to="/upload">Publish your first.</Link>
@@ -375,7 +355,10 @@ export function ProfilePage() {
               {profileError && <div className="auth-error">{profileError}</div>}
               {profileMessage && <div className="auth-message" role="status">{profileMessage}</div>}
 
-              {!settings && <div className="profile-panel-empty">Loading…</div>}
+              {!settings && !settingsError && <div className="profile-panel-empty">Loading…</div>}
+              {!settings && settingsError && (
+                <LoadError error={settingsError} onRetry={() => { setSettingsError(null); setSettingsTries(n => n + 1); }}>Your settings couldn’t be loaded.</LoadError>
+              )}
               {settings && (
                 <form className="stack stack--md" onSubmit={handleProfileSave}>
                   <span className="eyebrow">Profile</span>
@@ -653,7 +636,7 @@ export function ProfilePage() {
 
         {activeTab === 'Following' && (
           <section role="tabpanel" aria-label="Following">
-            <FollowingPanel token={token} onChange={() => setProfileVersion(version => version + 1)} />
+            <FollowingPanel token={token} onChange={reloadHeader} />
           </section>
         )}
       </div>

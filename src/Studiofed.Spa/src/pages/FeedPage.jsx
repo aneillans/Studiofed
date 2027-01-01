@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { matchesSearch, searchTarget } from '../utils/search';
 import { useAuth } from '../contexts/AuthContext';
-import { getAuthBase, isRestrictedVisibility } from '../contexts/AuthContext';
+import { isRestrictedVisibility } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
+import { request } from '../api/request';
 import { getDecoratorClassByIndex } from '../config/photoPresentation';
 import { Avatar } from '../components/Avatar';
 import { MediaImage } from '../components/MediaImage';
@@ -15,6 +16,7 @@ import { BoostButton } from '../components/BoostButton';
 import { EmojiText } from '../components/EmojiText';
 import { LinkedText } from '../components/LinkedText';
 import { ShareButton } from '../components/ShareButton';
+import { LoadError } from '../components/LoadError';
 import { LoadMore } from '../components/LoadMore';
 import { usePagedPosts } from '../hooks/usePagedPosts';
 import { postPath } from '../api/posts';
@@ -132,20 +134,19 @@ export function FeedPage() {
   const { name: siteName } = useBranding();
   const [search, setSearch] = useState('');
   // Signed in: your posts and those of people you follow. Signed out: everyone's public posts.
-  const paged = usePagedPosts(token ? `${getAuthBase()}/feed` : `${getAuthBase()}/images`, { token, pageSize: 12 });
+  const paged = usePagedPosts(token ? '/feed' : '/images', { token, pageSize: 12 });
   const { items: images, loading, error } = paged;
 
   const [trending, setTrending] = useState([]);
   useEffect(() => {
     let mounted = true;
-    fetch(`${getAuthBase()}/tags/trending?limit=10`)
-      .then(res => (res.ok ? res.json() : []))
+    request('/tags/trending?limit=10')
       .then(data => { if (mounted) setTrending(data); })
       .catch(() => {});
     return () => { mounted = false; };
   }, []);
 
-  const filtered = images.filter(img => matchesSearch(img, search));
+  const filtered = images.filter(img => matchesSearch(img, search, { expandWarnings: Boolean(user?.expandContentWarnings) }));
   const navigate = useNavigate();
   function onSearchKey(e) {
     const target = e.key === 'Enter' ? searchTarget(search) : null;
@@ -164,8 +165,8 @@ export function FeedPage() {
           <input
             type="search"
             data-search
-            placeholder="Search posts, #tags or @people"
-            aria-label="Search posts, #tags or @people"
+            placeholder="Filter loaded photos, or open a #tag or @person"
+            aria-label="Filter loaded photos, or open a #tag or @person"
             value={search}
             onChange={e => setSearch(e.target.value)}
             onKeyDown={onSearchKey}
@@ -185,12 +186,13 @@ export function FeedPage() {
               Loading feed…
             </div>
           )}
-          {error && (
-            <div className="auth-error" style={{ margin: '16px 0' }}>{error}</div>
+          {error && images.length === 0 && <LoadError error={error} onRetry={paged.reload}>The feed couldn’t be loaded.</LoadError>}
+          {error && images.length > 0 && (
+            <div className="auth-error" style={{ margin: '16px 0' }}>{error.message}</div>
           )}
           {!loading && filtered.length === 0 && !error && (
             <div style={{ padding: '40px', textAlign: 'center', color: 'var(--muted)' }}>
-              {search ? 'Nothing matches that search.' : token ? (
+              {search.trim() && images.length > 0 ? 'No matches in the photos loaded so far.' : token ? (
                 <>
                   Your feed shows your work and the people you follow.{' '}
                   <Link to="/explore" style={{ color: 'var(--accent)' }}>Find people on Explore</Link>
@@ -208,7 +210,7 @@ export function FeedPage() {
           {filtered.map((post, i) => (
             <FeedCard key={post.id} post={post} index={i} token={token} />
           ))}
-          {!loading && <LoadMore paged={paged} />}
+          {!loading && <LoadMore paged={paged} paused={Boolean(search.trim())} />}
         </div>
 
         {/* Sidebar */}

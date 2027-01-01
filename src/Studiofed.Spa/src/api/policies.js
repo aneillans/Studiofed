@@ -1,22 +1,16 @@
-import { getAuthBase } from '../contexts/AuthContext';
-
-async function get(path, token) {
-  const res = await fetch(`${getAuthBase()}${path}`, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined);
-  if (!res.ok) throw new Error(`Request failed (${res.status})`);
-  return res.json();
-}
+import { request } from './request';
 
 // The server rules, in order: [{ id, text, hint }].
-export const fetchRules = () => get('/instance/rules');
+export const fetchRules = signal => request('/instance/rules', { signal });
 
 // 'about', 'privacy-policy' or 'terms-of-service': { title, markdown, html, published, updatedUtc, effectiveDate, changelog }.
-export const fetchPolicyPage = slug => get(`/instance/${slug}`);
+export const fetchPolicyPage = (slug, signal) => request(`/instance/${slug}`, { signal });
 
 // The suspended and limited servers, [{ domain, severity, comment }], or null when this server doesn't show them to
 // this visitor (the API answers 404).
 export async function fetchDomainBlocks(token) {
   try {
-    return await get('/instance/domain-blocks', token);
+    return await request('/instance/domain-blocks', { token });
   } catch {
     return null;
   }
@@ -25,7 +19,7 @@ export async function fetchDomainBlocks(token) {
 // The admin's account as the about page shows it, or null when it isn't there (suspended, deleted or renamed).
 export async function fetchContactAccount(username) {
   try {
-    const user = await get(`/users/${encodeURIComponent(username)}`);
+    const user = await request(`/users/${encodeURIComponent(username)}`);
     return { ...user, kind: 'local', profileUrl: `/@${user.username}`, displayName: user.displayName || user.username };
   } catch {
     return null;

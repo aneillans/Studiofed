@@ -2,13 +2,15 @@
 // is ended later: otherwise it would stay valid, for whoever copied the token, until it expired. What's kept for that is
 // the token's SHA-256, which the server takes to end a session and for nothing else.
 
+import { getStored, removeStored, setStored } from '../storage';
+
 const ENDING_KEY = 'studiofed_sessions_ending';
 // The longest a session can last (Auth:SessionDays is at most 30), after which there's nothing left to end.
 const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 
 function read() {
   try {
-    const list = JSON.parse(localStorage.getItem(ENDING_KEY));
+    const list = JSON.parse(getStored(ENDING_KEY));
     return Array.isArray(list) ? list.filter(x => typeof x?.session === 'string' && Date.now() - x.since < KEEP_MS) : [];
   } catch {
     return [];
@@ -16,12 +18,8 @@ function read() {
 }
 
 function write(list) {
-  try {
-    if (list.length > 0) localStorage.setItem(ENDING_KEY, JSON.stringify(list));
-    else localStorage.removeItem(ENDING_KEY);
-  } catch {
-    // Storage is blocked or full: the request still goes out, but can't be repeated later.
-  }
+  if (list.length > 0) setStored(ENDING_KEY, JSON.stringify(list));
+  else removeStored(ENDING_KEY);
 }
 
 // Read again each time: another tab, or another sign-out, may have changed the list meanwhile.

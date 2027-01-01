@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { AccountCard } from '../components/AccountCard';
 import { useAuth } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
+import { useResource } from '../hooks/useResource';
 import { fetchContactAccount, fetchDomainBlocks, fetchPolicyPage, fetchRules } from '../api/policies';
 import '../styles/policy-pages.css';
 import '../styles/profile-page.css';
@@ -80,20 +81,17 @@ function AboutContact() {
 
 // What the server is (the admin's about text) and, if the admin shows them, the servers it blocks.
 export function AboutPage() {
-  const [page, setPage] = useState(null);
+  const { data: page, error } = useResource('about', signal => fetchPolicyPage('about', signal));
   const [blocks, setBlocks] = useState(null);
-  const [error, setError] = useState('');
   const { token } = useAuth();
   const { name: siteName } = useBranding();
 
   useEffect(() => { document.title = `About · ${siteName}`; }, [siteName]);
 
   useEffect(() => {
-    fetchPolicyPage('about').then(setPage).catch(err => setError(err.message));
-  }, []);
-
-  useEffect(() => {
-    fetchDomainBlocks(token).then(setBlocks);
+    let mounted = true;
+    fetchDomainBlocks(token).then(found => { if (mounted) setBlocks(found); });
+    return () => { mounted = false; };
   }, [token]);
 
   const withComments = blocks?.some(b => b.comment);
@@ -101,7 +99,7 @@ export function AboutPage() {
   return (
     <PolicyLayout title={`About ${siteName}`} current="/about">
       <AboutContact />
-      {error && <div className="auth-error">{error}</div>}
+      {error && <div className="auth-error">{error.message}</div>}
       {page === null && !error && <p className="muted">Loading…</p>}
       {page && !page.html && <p className="muted">This server hasn&apos;t written about itself yet.</p>}
       {page?.html && <article className="policy-page__body" dangerouslySetInnerHTML={{ __html: page.html }} />}
@@ -142,19 +140,14 @@ export function AboutPage() {
 }
 
 export function RulesPage() {
-  const [rules, setRules] = useState(null);
-  const [error, setError] = useState('');
+  const { data: rules, error } = useResource('rules', fetchRules);
   const { name: siteName } = useBranding();
 
   useEffect(() => { document.title = `Server rules · ${siteName}`; }, [siteName]);
 
-  useEffect(() => {
-    fetchRules().then(setRules).catch(err => setError(err.message));
-  }, []);
-
   return (
     <PolicyLayout title="Server rules" current="/rules">
-      {error && <div className="auth-error">{error}</div>}
+      {error && <div className="auth-error">{error.message}</div>}
       {rules === null && !error && <p className="muted">Loading…</p>}
       {rules?.length === 0 && <p className="muted">This server hasn&apos;t published any rules.</p>}
       {rules?.length > 0 && (
@@ -174,16 +167,8 @@ export function RulesPage() {
 // The privacy policy or terms of service. The HTML is rendered by the API from the admin's Markdown, with raw HTML
 // escaped and unsafe links removed.
 export function PolicyPage({ slug }) {
-  const [page, setPage] = useState(null);
-  const [error, setError] = useState('');
+  const { data: page, error } = useResource(slug, signal => fetchPolicyPage(slug, signal));
   const { name: siteName } = useBranding();
-
-  useEffect(() => {
-    setPage(null);
-    fetchPolicyPage(slug)
-      .then(setPage)
-      .catch(err => setError(err.message));
-  }, [slug]);
 
   useEffect(() => {
     if (page) document.title = `${page.title} · ${siteName}`;
@@ -194,7 +179,7 @@ export function PolicyPage({ slug }) {
 
   return (
     <PolicyLayout title={title} current={`/${slug}`}>
-      {error && <div className="auth-error">{error}</div>}
+      {error && <div className="auth-error">{error.message}</div>}
       {page === null && !error && <p className="muted">Loading…</p>}
       {page && !page.html && <p className="muted">This server hasn&apos;t published its {title.toLowerCase()}.</p>}
       {page?.html && (

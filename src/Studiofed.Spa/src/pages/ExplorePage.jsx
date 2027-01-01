@@ -1,14 +1,17 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
-import { getAuthBase } from '../contexts/AuthContext';
+import { useAuth } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
+import { request } from '../api/request';
 import { GalleryWall } from '../components/GalleryWall';
 import { matchesSearch, searchTarget } from '../utils/search';
+import { LoadError } from '../components/LoadError';
 import { LoadMore } from '../components/LoadMore';
 import { usePagedPosts } from '../hooks/usePagedPosts';
 
 export function ExplorePage() {
   const { name: siteName } = useBranding();
+  const { user } = useAuth();
   const [search, setSearch] = useState('');
   const [searchParams, setSearchParams] = useSearchParams();
   const tag = searchParams.get('tag') || '';
@@ -16,7 +19,7 @@ export function ExplorePage() {
   // knows of: from accounts people here follow, and those relays bring.
   const federated = searchParams.get('scope') === 'federated';
   const list = federated ? 'timelines/federated' : 'images';
-  const paged = usePagedPosts(`${getAuthBase()}/${list}${tag ? `?tag=${encodeURIComponent(tag)}` : ''}`, { pageSize: 30 });
+  const paged = usePagedPosts(`/${list}${tag ? `?tag=${encodeURIComponent(tag)}` : ''}`, { pageSize: 30 });
   // Changing the tag keeps the scope, and the other way round.
   const show = next => {
     const params = { ...(federated ? { scope: 'federated' } : {}), ...(tag ? { tag } : {}), ...next };
@@ -28,14 +31,14 @@ export function ExplorePage() {
   const [trending, setTrending] = useState([]);
   useEffect(() => {
     let mounted = true;
-    fetch(`${getAuthBase()}/tags/trending?limit=8`)
-      .then(res => (res.ok ? res.json() : []))
+    request('/tags/trending?limit=8')
       .then(rows => { if (mounted) setTrending(rows); })
       .catch(() => {});
     return () => { mounted = false; };
   }, []);
 
-  const filtered = images.filter(img => matchesSearch(img, search));
+  const filtered = images.filter(img => matchesSearch(img, search, { expandWarnings: Boolean(user?.expandContentWarnings) }));
+  const filtering = Boolean(search.trim());
   const navigate = useNavigate();
   function onSearchKey(e) {
     const target = e.key === 'Enter' ? searchTarget(search) : null;
@@ -55,8 +58,8 @@ export function ExplorePage() {
           <input
             type="search"
             data-search
-            placeholder="Search the wall, #tags or @people"
-            aria-label="Search the wall, #tags or @people"
+            placeholder="Filter loaded photos, or open a #tag or @person"
+            aria-label="Filter loaded photos, or open a #tag or @person"
             value={search}
             onChange={e => setSearch(e.target.value)}
             onKeyDown={onSearchKey}
@@ -96,8 +99,6 @@ export function ExplorePage() {
             <h2 className="explore-heading">#{tag}</h2>
             {!loading && !error && (
               <p className="muted">
-                {filtered.length} {filtered.length === 1 ? 'image' : 'images'}
-                {' · '}
                 <Link to={federated ? '/explore?scope=federated' : '/explore'} style={{ color: 'var(--accent)' }}>All images</Link>
               </p>
             )}
@@ -114,14 +115,15 @@ export function ExplorePage() {
             Loading…
           </div>
         )}
-        {error && <div className="auth-error">{error}</div>}
+        {error && images.length === 0 && <LoadError error={error} onRetry={paged.reload}>The photos couldn’t be loaded.</LoadError>}
+        {error && images.length > 0 && <div className="auth-error">{error.message}</div>}
 
         {!loading && filtered.length > 0 && <GalleryWall posts={filtered} showAuthor />}
-        {!loading && <LoadMore paged={paged} />}
-
         {!loading && filtered.length === 0 && !error && (
           <div style={{ padding: '40px', textAlign: 'center', color: 'var(--muted)' }}>
-            {tag ? (
+            {filtering && images.length > 0 ? (
+              <>No matches in the photos loaded so far.</>
+            ) : tag ? (
               <>
                 No public images tagged #{tag}.{' '}
                 <Link to={federated ? '/explore?scope=federated' : '/explore'} style={{ color: 'var(--accent)' }}>See all images.</Link>
@@ -136,6 +138,7 @@ export function ExplorePage() {
             )}
           </div>
         )}
+        {!loading && <LoadMore paged={paged} paused={filtering} />}
       </div>
 
       <style>{`

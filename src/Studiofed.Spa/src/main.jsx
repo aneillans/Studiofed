@@ -1,6 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { initTelemetry, reactErrorHandlers } from './telemetry';
 import { initialSiteName } from './contexts/BrandingContext';
 import '@fontsource/instrument-serif/400.css';
@@ -16,6 +17,8 @@ document.title = `${initialSiteName()} — gallery-first photography`;
 
 createRoot(document.getElementById('root'), reactErrorHandlers).render(
   <React.StrictMode>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </React.StrictMode>
 );

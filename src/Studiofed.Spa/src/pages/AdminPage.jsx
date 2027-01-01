@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { getAuthBase, resolveMediaUrl, useAuth } from '../contexts/AuthContext';
+import { resolveMediaUrl, useAuth } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
+import { request } from '../api/request';
+import { useOps, useOpsList } from '../hooks/useOps';
 import { fetchPolicyPage, POLICY_PAGES } from '../api/policies';
 import { removeLogo, saveBranding, uploadLogo } from '../api/branding';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -43,53 +45,6 @@ function timeAgo(value) {
 
 function When({ value }) {
   return value ? <time dateTime={value} title={formatDate(value)}>{timeAgo(value)}</time> : null;
-}
-
-// Ops endpoints accept an admin's bearer token, so no separate ops token is needed in the browser.
-function useOps() {
-  const { token } = useAuth();
-  const opsBase = useMemo(() => `${getAuthBase()}/ops`, []);
-
-  // body is sent as JSON, or as it is when it's a form (FormData, for uploads).
-  return useCallback(async (path, { method = 'GET', body } = {}) => {
-    const json = body !== undefined && !(body instanceof FormData);
-    const res = await fetch(`${opsBase}${path}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        ...(json ? { 'Content-Type': 'application/json' } : {}),
-      },
-      body: json ? JSON.stringify(body) : body,
-    });
-    const text = await res.text();
-    const data = text ? JSON.parse(text) : null;
-    if (!res.ok) {
-      throw new Error(data?.error || data?.message || data?.detail || data?.title || `Request failed (${res.status})`);
-    }
-    return data;
-  }, [opsBase, token]);
-}
-
-// Loads a list on mount (and whenever refreshKey changes) and exposes reload plus a shared error/notice channel.
-// A null path loads nothing.
-function useOpsList(path, refreshKey = 0) {
-  const ops = useOps();
-  const [rows, setRows] = useState(null);
-  const [error, setError] = useState('');
-
-  const reload = useCallback(async () => {
-    if (!path) return;
-    try {
-      setRows(await ops(path));
-      setError('');
-    } catch (err) {
-      setError(err.message);
-    }
-  }, [ops, path]);
-
-  useEffect(() => { reload(); }, [reload, refreshKey]);
-
-  return { rows, error, setError, reload };
 }
 
 function Section({ title, error, children, actions }) {
@@ -153,12 +108,9 @@ function Overview() {
   useEffect(() => {
     let mounted = true;
     async function load() {
-      try {
-        const res = await fetch(`${getAuthBase()}/health/ready`);
-        if (mounted) setHealth(await res.json());
-      } catch {
-        if (mounted) setHealth({ status: 'unreachable', checks: [] });
-      }
+      // Answers 503 when something is down, with the same details.
+      const found = await request('/health/ready').catch(err => err.payload);
+      if (mounted) setHealth(typeof found?.status === 'string' ? found : { status: 'unreachable', checks: [] });
       ops('/stats')
         .then(data => { if (mounted) setStats(data); })
         .catch(err => { if (mounted) setStatsError(err.message); });
@@ -182,7 +134,7 @@ function Overview() {
             <>
               <p className="muted">Overall: <strong>{health.status}</strong></p>
               <ul className="admin-health">
-                {health.checks.map(c => (
+                {(health.checks ?? []).map(c => (
                   <li key={c.name}>
                     <span className={`admin-dot admin-dot--${c.status}`} aria-hidden="true" />
                     <span>{c.name}</span>
@@ -190,6 +142,7 @@ function Overview() {
                   </li>
                 ))}
               </ul>
+              {!health.checks?.length && <p className="admin-empty">No details were given.</p>}
             </>
           )}
         </Section>
@@ -1182,6 +1135,7 @@ function Federation() {
 
       {selected && (
         <ActivityDetail
+          key={selected}
           id={selected}
           refreshKey={refreshKey}
           onClose={() => setSelected(null)}

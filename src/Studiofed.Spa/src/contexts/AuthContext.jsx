@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { request } from '../api/request';
 import { endLeftoverSessions, endSession } from '../utils/endSession';
+import { getStored, removeStored, setStored } from '../storage';
 
 function getRuntimeApiBase() {
   if (typeof window === 'undefined') return undefined;
@@ -55,13 +57,6 @@ export function animatedSrcSet(url) {
   return ANIMATED_WIDTHS.map(width => `${animatedUrlAt(url, width)} ${width}w`).join(', ');
 }
 
-export function getImagesEndpoint(limit = 30, tag = '') {
-  const trimmed = (apiBase || '').replace(/\/+$/, '');
-  const base = trimmed.endsWith('/api') ? trimmed : `${trimmed}/api`;
-  const tagQuery = tag ? `&tag=${encodeURIComponent(tag)}` : '';
-  return `${base}/images?limit=${limit}${tagQuery}`;
-}
-
 export function isRestrictedVisibility(visibility) {
   return visibility === 'FollowersOnly' || visibility === 'Private';
 }
@@ -81,7 +76,7 @@ const step = (list, failures) => list[Math.min(failures, list.length - 1)];
 const ACCOUNT_FAILED = 'Your account couldn’t be loaded.';
 
 export function AuthProvider({ children }) {
-  const [token, setToken] = useState(() => localStorage.getItem('studiofed_token') || '');
+  const [token, setToken] = useState(() => getStored('studiofed_token') || '');
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(false);
   // The last attempt to load the account failed for a reason other than the session having ended.
@@ -97,21 +92,14 @@ export function AuthProvider({ children }) {
   const authBase = useMemo(() => getAuthBase(), []);
 
   const fetchCurrentUser = useCallback(async (activeToken, failures = 0) => {
-    let status;
     try {
-      const res = await fetch(`${authBase}/auth/me`, {
-        headers: { Authorization: `Bearer ${activeToken}` },
-        signal: AbortSignal.timeout(step(ACCOUNT_TIMEOUTS_MS, failures)),
-      });
-      status = res.status;
-      if (res.ok) return await res.json();
-    } catch {
-      throw new Error(ACCOUNT_FAILED);
+      return await request('/auth/me', { token: activeToken, signal: AbortSignal.timeout(step(ACCOUNT_TIMEOUTS_MS, failures)) });
+    } catch (err) {
+      const error = new Error(err.status === 401 ? 'Session expired' : ACCOUNT_FAILED);
+      error.status = err.status;
+      throw error;
     }
-    const error = new Error(status === 401 ? 'Session expired' : ACCOUNT_FAILED);
-    error.status = status;
-    throw error;
-  }, [authBase]);
+  }, []);
 
   // The account as it is now: asks again if it was updated here while the answer was on its way.
   const fetchLatestUser = useCallback(async (activeToken, failures) => {
@@ -147,8 +135,8 @@ export function AuthProvider({ children }) {
         if (!mounted) return;
         if (err.status === 401) {
           // Another tab may have signed in again since this one read the token: use that session, don't remove it.
-          const saved = localStorage.getItem('studiofed_token') || '';
-          if (saved === token) localStorage.removeItem('studiofed_token');
+          const saved = getStored('studiofed_token') || '';
+          if (saved === token) removeStored('studiofed_token');
           setToken(saved === token ? '' : saved);
           setUser(null);
         } else {
@@ -189,7 +177,7 @@ export function AuthProvider({ children }) {
   const sessionPending = Boolean(token) && !user;
 
   function saveToken(t) {
-    localStorage.setItem('studiofed_token', t);
+    setStored('studiofed_token', t);
     setToken(t);
   }
 
@@ -197,25 +185,21 @@ export function AuthProvider({ children }) {
     // End the session on the server too, so a copied token stops working. Signing out here doesn't wait for it, and
     // it's tried again later if the server can't be reached.
     if (token) endSession(authBase, token);
-    localStorage.removeItem('studiofed_token');
+    removeStored('studiofed_token');
     setToken('');
     setUser(null);
   }
 
   async function login(usernameOrEmail, password) {
-    const res = await fetch(`${authBase}/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ usernameOrEmail, password }),
-    });
-    const payload = await res.json();
-    if (!res.ok) {
+    let payload;
+    try {
+      payload = await request('/auth/login', { method: 'POST', body: { usernameOrEmail, password } });
+    } catch (error) {
       // code says why a sign-up can't sign in yet: email_unconfirmed, pending_approval or awaiting_info; or
       // two_factor_required, with the challenge, methods and passkeyOptions for the second step.
-      const error = new Error(payload.error || 'Login failed');
-      error.code = payload.code;
-      if (payload.code === 'two_factor_required') {
-        error.secondFactor = { challenge: payload.challenge, methods: payload.methods || [], passkeyOptions: payload.passkeyOptions || null };
+      if (error.code === 'two_factor_required') {
+        const { challenge, methods, passkeyOptions } = error.payload;
+        error.secondFactor = { challenge, methods: methods || [], passkeyOptions: passkeyOptions || null };
       }
       throw error;
     }
@@ -226,13 +210,10 @@ export function AuthProvider({ children }) {
 
   // Resolves to the API's status: 'signed-in' (and signs in), 'confirm-email' or 'pending-approval'.
   async function register({ username, email, password, inviteCode, reason, agreement }) {
-    const res = await fetch(`${authBase}/auth/register`, {
+    const payload = await request('/auth/register', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, email, password, inviteCode: inviteCode || null, reason: reason || null, agreement: Boolean(agreement) }),
+      body: { username, email, password, inviteCode: inviteCode || null, reason: reason || null, agreement: Boolean(agreement) },
     });
-    const payload = await res.json();
-    if (!res.ok) throw new Error(payload.error || payload.title || 'Registration failed');
     if (payload.status === 'signed-in') startSession(payload.token, payload.user);
     return payload.status;
   }
@@ -243,27 +224,9 @@ export function AuthProvider({ children }) {
     setUser(newUser);
   }
 
-  async function forgotPassword(usernameOrEmail) {
-    const res = await fetch(`${authBase}/auth/forgot-password`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ usernameOrEmail }),
-    });
-    const payload = await res.json();
-    if (!res.ok) throw new Error(payload.error || 'Request failed');
-    return payload;
-  }
+  const forgotPassword = usernameOrEmail => request('/auth/forgot-password', { method: 'POST', body: { usernameOrEmail } });
 
-  async function resetPassword(resetToken, newPassword) {
-    const res = await fetch(`${authBase}/auth/reset-password`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: resetToken, newPassword }),
-    });
-    const payload = await res.json();
-    if (!res.ok) throw new Error(payload.error || 'Reset failed');
-    return payload;
-  }
+  const resetPassword = (resetToken, newPassword) => request('/auth/reset-password', { method: 'POST', body: { token: resetToken, newPassword } });
 
   // Loads the account again after something about it changed. If that fails the change has still been made, so it
   // isn't reported as an error: the background attempts take over.
@@ -286,17 +249,7 @@ export function AuthProvider({ children }) {
   async function updateProfile(fields) {
     if (!token) throw new Error('Authentication required');
 
-    const res = await fetch(`${authBase}/profile`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(fields),
-    });
-
-    const payload = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(payload.error || payload.detail || 'Profile update failed');
+    const payload = await request('/profile', { method: 'PUT', token, body: fields });
     mergeUser(payload.user);
     return payload.user;
   }
@@ -313,14 +266,7 @@ export function AuthProvider({ children }) {
 
     const body = new FormData();
     body.append('file', file);
-    const res = await fetch(`${authBase}/profile/image`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      body,
-    });
-
-    const payload = await res.json();
-    if (!res.ok) throw new Error(payload.error || 'Profile image update failed');
+    const payload = await request('/profile/image', { method: 'POST', token, body });
     mergeUser(payload.user);
     return payload.user;
   }
@@ -334,14 +280,7 @@ export function AuthProvider({ children }) {
       body = new FormData();
       body.append('file', file);
     }
-    const res = await fetch(`${authBase}/profile/header`, {
-      method: file ? 'POST' : 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
-      body,
-    });
-
-    const payload = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(payload.error || payload.detail || 'Header update failed');
+    const payload = await request('/profile/header', { method: file ? 'POST' : 'DELETE', token, body });
     mergeUser(payload.user);
     return payload.user;
   }

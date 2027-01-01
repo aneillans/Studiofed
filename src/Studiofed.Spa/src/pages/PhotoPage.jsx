@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { useAuth, getAuthBase, formatVisibility, isRestrictedVisibility, mediaUrlAt } from '../contexts/AuthContext';
+import { useAuth, formatVisibility, isRestrictedVisibility, mediaUrlAt } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
+import { request } from '../api/request';
 import { isShown, postImages } from '../api/posts';
 import { listLikers } from '../api/likes';
 import { SensitiveCover, WarningLabel, WarningNotice } from '../components/SensitiveCover';
@@ -106,19 +107,13 @@ export function PhotoPage({ remote = false }) {
     async function load() {
       setLoading(true);
       try {
-        const base = getAuthBase();
-        const res = await fetch(remote ? `${base}/remote-posts/${id}` : `${base}/images/${id}`, {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        });
-        if (res.status === 401 && remote) throw new Error('Sign in to see posts from other servers.');
-        if (!res.ok) throw new Error(`Not found (${res.status})`);
-        const data = await res.json();
+        const data = await request(remote ? `/remote-posts/${id}` : `/images/${id}`, { token });
         if (mounted) {
           setPost(data);
           setError('');
         }
       } catch (err) {
-        if (mounted) setError(err.message || 'Failed to load image');
+        if (mounted) setError(err.status === 401 && remote ? 'Sign in to see posts from other servers.' : err.message);
       } finally {
         if (mounted) setLoading(false);
       }
@@ -130,10 +125,8 @@ export function PhotoPage({ remote = false }) {
   useEffect(() => {
     if (!id || remote) return undefined;
     let mounted = true;
-    fetch(`${getAuthBase()}/images/${id}/adjacent`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    })
-      .then(res => (res.ok ? res.json() : NO_NEIGHBOURS))
+    request(`/images/${id}/adjacent`, { token })
+      .catch(() => NO_NEIGHBOURS)
       .then(data => {
         if (mounted) setAdjacent({ id, previousId: data.previousId ?? null, nextId: data.nextId ?? null });
       })
@@ -182,12 +175,10 @@ export function PhotoPage({ remote = false }) {
     setDeleting(true);
     setDeleteError('');
     try {
-      const res = await fetch(`${getAuthBase()}/images/${post.id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
+      await request(`/images/${post.id}`, { method: 'DELETE', token }).catch(err => {
+        // 404: already gone, which is the outcome asked for.
+        if (err.status !== 404) throw err;
       });
-      // 404: already gone, which is the outcome asked for.
-      if (!res.ok && res.status !== 404) throw new Error(`Could not delete the image (${res.status})`);
       navigate('/profile', { replace: true });
     } catch (err) {
       setDeleteError(err.message || 'Could not delete the image');
@@ -246,6 +237,7 @@ export function PhotoPage({ remote = false }) {
                     width={2400}
                     playing={playback.playing}
                     video={image.kind === 'gif'}
+                    retry={!sensitivity.hideMedia}
                   />
                 </SensitiveCover>
               )}

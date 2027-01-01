@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { dismissAnnouncement, fetchAnnouncements } from '../api/announcements';
+import { getStored, setStored } from '../storage';
 
 // Signed-out visitors' dismissals stay in this browser; signed-in users' are kept by the server.
 const DISMISSED_KEY = 'studiofed_dismissed_announcements';
 
 function locallyDismissed() {
   try {
-    return JSON.parse(localStorage.getItem(DISMISSED_KEY)) || [];
+    return JSON.parse(getStored(DISMISSED_KEY)) || [];
   } catch {
     return [];
   }
@@ -42,7 +43,7 @@ export function AnnouncementBanners() {
     } else {
       // Keep only ids still showing, so the list doesn't grow forever.
       const showing = announcements.map(a => a.id);
-      localStorage.setItem(DISMISSED_KEY, JSON.stringify([...locallyDismissed().filter(x => showing.includes(x)), id]));
+      setStored(DISMISSED_KEY, JSON.stringify([...locallyDismissed().filter(x => showing.includes(x)), id]));
     }
   }
 

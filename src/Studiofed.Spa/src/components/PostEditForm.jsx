@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { formatVisibility, getAuthBase } from '../contexts/AuthContext';
+import { formatVisibility } from '../contexts/AuthContext';
 import { MAX_ALT_TEXT_LENGTH, MAX_CAPTION_LENGTH } from '../config/postOptions';
 import { EmojiButton } from './EmojiButton';
 import { LicensePicker, SensitivityFields, TagInput, VisibilityPicker } from './PostFields';
 import { DEFAULT_LICENSE } from '../config/licenses';
 import { postImages } from '../api/posts';
 import { isRestrictedVisibility } from '../contexts/AuthContext';
+import { request } from '../api/request';
 import { MediaImage } from './MediaImage';
 
 // From the fewest people to the most.
@@ -84,14 +85,7 @@ export function PostEditForm({ post, token, onSaved, onCancel }) {
     setSaving(true);
     setError('');
     try {
-      const res = await fetch(`${getAuthBase()}/images/${post.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(changed),
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) throw new Error(data?.detail || data?.error || `Could not save changes (${res.status})`);
-      onSaved(data);
+      onSaved(await request(`/images/${post.id}`, { method: 'PATCH', token, body: changed }));
     } catch (err) {
       setError(err.message || 'Could not save changes');
       setSaving(false);

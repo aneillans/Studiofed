@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, getAuthBase } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
+import { send } from '../api/request';
 import { MAX_ALT_TEXT_LENGTH, MAX_CAPTION_LENGTH } from '../config/postOptions';
 import { DEFAULT_POST_LIMITS, fetchPostLimits } from '../api/posts';
 import { EmojiButton } from '../components/EmojiButton';
@@ -197,7 +198,6 @@ function UploadForm() {
     const firstTry = !drafts.has(draft);
     drafts.add(draft);
 
-    const base = getAuthBase();
     const formData = new FormData();
     formData.append('caption', caption.trim());
     formData.append('visibility', visibility);
@@ -211,40 +211,16 @@ function UploadForm() {
     });
 
     try {
-      const res = await fetch(`${base}/images`, {
+      const { data: payload, headers } = await send('/images', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': submissionKey },
+        token,
+        headers: { 'Idempotency-Key': submissionKey },
         body: formData,
       });
 
-      const contentType = res.headers.get('content-type') || '';
-      const payload = contentType.includes('json')
-        ? await res.json()
-        : await res.text();
-
-      if (!res.ok) {
-        // Refused, so this try made nothing.
-        if (firstTry && res.status < 500) drafts.delete(draft);
-
-        if (res.status === 413) {
-          throw new Error('These images are too large to send together. Try fewer or smaller images.');
-        }
-
-        if (res.status === 410) {
-          submission.current = null;
-          throw new Error('An earlier try published this, and it has since been deleted. Publish again to post it anew.');
-        }
-
-        if (payload && typeof payload === 'object') {
-          throw new Error(payload.detail || payload.error || payload.title || `Upload failed (${res.status})`);
-        }
-
-        throw new Error(`Upload failed (${res.status})`);
-      }
-
       const postPage = `/photo/${payload.id}`;
       // An earlier try made the post, and may have sent something else. The form keeps what's in it now.
-      if (res.headers.get('Idempotency-Replayed') === 'true' && drafts.size > 1) {
+      if (headers.get('Idempotency-Replayed') === 'true' && drafts.size > 1) {
         submission.current = null;
         if (openRef.current) setEarlierPost(postPage);
         else showToast({ text: 'An earlier try had already published your post, without your latest changes', to: postPage });
@@ -259,7 +235,14 @@ function UploadForm() {
         showToast({ text, to: postPage });
       }
     } catch (err) {
-      const message = err.message || 'Upload failed';
+      // Refused, so this try made nothing. With no answer, or a server error, it may have been published all the same.
+      if (firstTry && err.status >= 400 && err.status < 500) drafts.delete(draft);
+      let message = err.message || 'Upload failed';
+      if (err.status === 413) message = 'These images are too large to send together. Try fewer or smaller images.';
+      if (err.status === 410) {
+        submission.current = null;
+        message = 'An earlier try published this, and it has since been deleted. Publish again to post it anew.';
+      }
       if (openRef.current) setError(message);
       else showToast({ text: `Your post couldn’t be published: ${message}`, failed: true });
     } finally {

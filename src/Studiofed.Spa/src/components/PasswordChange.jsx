@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { getAuthBase, useAuth } from '../contexts/AuthContext';
+import { useAuth } from '../contexts/AuthContext';
+import { request } from '../api/request';
 
 // Change the password while signed in: the current one, then the new one twice.
 export function PasswordChange() {
@@ -16,15 +17,7 @@ export function PasswordChange() {
     }
     setState({ busy: true, error: '', done: false });
     try {
-      const res = await fetch(`${getAuthBase()}/auth/change-password`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ currentPassword: form.current, newPassword: form.next }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => null);
-        throw new Error(data?.error || `Request failed (${res.status})`);
-      }
+      await request('/auth/change-password', { method: 'POST', token, body: { currentPassword: form.current, newPassword: form.next } });
       setForm({ current: '', next: '', repeat: '' });
       setState({ busy: false, error: '', done: true });
     } catch (err) {

@@ -1,18 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { getAuthBase, useAuth } from '../contexts/AuthContext';
+import { useAuth } from '../contexts/AuthContext';
+import { request } from '../api/request';
+import { LoadError } from './LoadError';
 import { StaleNotice } from './StaleNotice';
-
-async function call(token, path, options = {}) {
-  const res = await fetch(`${getAuthBase()}${path}`, {
-    ...options,
-    headers: { Authorization: `Bearer ${token}`, ...(options.body ? { 'Content-Type': 'application/json' } : {}) },
-  });
-  if (res.status === 204) return null;
-  const payload = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(payload.error || `Request failed (${res.status})`);
-  return payload;
-}
 
 function LinkTo({ account }) {
   return account.profileUrl?.startsWith('/')
@@ -33,14 +24,18 @@ export function AccountMove() {
   const [stale, setStale] = useState(false);
 
   const load = useCallback(async () => {
-    const data = await call(token, '/profile/migration');
+    const data = await request('/profile/migration', { token });
     setState({ loading: false, ...data });
     setStale(false);
   }, [token]);
 
-  useEffect(() => {
-    load().catch(err => setStatus(s => ({ ...s, error: err.message })));
+  // Nothing can be shown until the details have loaded once.
+  const [loadError, setLoadError] = useState(null);
+  const start = useCallback(() => {
+    setLoadError(null);
+    load().catch(setLoadError);
   }, [load]);
+  useEffect(start, [start]);
 
   async function run(kind, action, notice) {
     setStatus({ busy: kind, error: '', notice: '' });
@@ -71,12 +66,12 @@ export function AccountMove() {
 
   async function addAlias(e) {
     e.preventDefault();
-    if (await run('alias', () => call(token, '/profile/aliases', { method: 'POST', body: JSON.stringify({ handle: alias }) }), 'Alias added.')) setAlias('');
+    if (await run('alias', () => request('/profile/aliases', { method: 'POST', token, body: { handle: alias } }), 'Alias added.')) setAlias('');
   }
 
   async function submitMove(e) {
     e.preventDefault();
-    if (await run('move', () => call(token, '/profile/move', { method: 'POST', body: JSON.stringify(move) }), 'Moved. Your followers are being told.')) {
+    if (await run('move', () => request('/profile/move', { method: 'POST', token, body: move }), 'Moved. Your followers are being told.')) {
       setMove({ handle: '', password: '' });
     }
   }
@@ -84,7 +79,7 @@ export function AccountMove() {
   async function finishMove(e) {
     e.preventDefault();
     const again = { handle: state.movedTo.uri, password: move.password };
-    if (await run('move', () => call(token, '/profile/move', { method: 'POST', body: JSON.stringify(again) }), 'Everyone here who followed you has been moved.')) {
+    if (await run('move', () => request('/profile/move', { method: 'POST', token, body: again }), 'Everyone here who followed you has been moved.')) {
       setMove({ handle: '', password: '' });
     }
   }
@@ -96,10 +91,17 @@ export function AccountMove() {
     </div>
   );
 
-  const removeAlias = uri => run('alias', () => call(token, `/profile/aliases?uri=${encodeURIComponent(uri)}`, { method: 'DELETE' }), 'Alias removed.');
-  const cancelMove = () => run('cancel', () => call(token, '/profile/move', { method: 'DELETE' }), 'Move cancelled. This account works again.');
+  const removeAlias = uri => run('alias', () => request(`/profile/aliases?uri=${encodeURIComponent(uri)}`, { method: 'DELETE', token }), 'Alias removed.');
+  const cancelMove = () => run('cancel', () => request('/profile/move', { method: 'DELETE', token }), 'Move cancelled. This account works again.');
 
-  if (state.loading) return null;
+  if (state.loading) {
+    return loadError && (
+      <section className="stack stack--md account-move" aria-label="Moving accounts">
+        <span className="eyebrow">Moving accounts</span>
+        <LoadError error={loadError} onRetry={start}>The details of moving accounts couldn’t be loaded.</LoadError>
+      </section>
+    );
+  }
 
   return (
     <section className="stack stack--md account-move" aria-label="Moving accounts">

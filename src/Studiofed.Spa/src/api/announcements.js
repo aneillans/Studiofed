@@ -1,14 +1,7 @@
-import { getAuthBase } from '../contexts/AuthContext';
+import { request } from './request';
 
 // The announcements showing now, newest first: [{ id, html, audience, startsUtc, endsUtc, publishedUtc, read }].
 // Signed out, only public ones; signed in, also those for users, less the ones dismissed.
-export async function fetchAnnouncements(token) {
-  const res = await fetch(`${getAuthBase()}/announcements`, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined);
-  if (!res.ok) throw new Error(`Request failed (${res.status})`);
-  return res.json();
-}
+export const fetchAnnouncements = token => request('/announcements', { token });
 
-export async function dismissAnnouncement(id, token) {
-  const res = await fetch(`${getAuthBase()}/announcements/${id}/dismiss`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
-  if (!res.ok) throw new Error(`Request failed (${res.status})`);
-}
+export const dismissAnnouncement = (id, token) => request(`/announcements/${id}/dismiss`, { method: 'POST', token });

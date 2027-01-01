@@ -1,11 +1,9 @@
-import { getAuthBase } from '../contexts/AuthContext';
+import { request } from './request';
 
 // What the server runs: { software, version, source }. Asked once per page load.
 let versionRequest;
 export function fetchServerVersion() {
-  versionRequest ??= fetch(`${getAuthBase()}/instance/version`)
-    .then(res => (res.ok ? res.json() : null))
-    .catch(() => null);
+  versionRequest ??= request('/instance/version').catch(() => null);
   return versionRequest;
 }
 
