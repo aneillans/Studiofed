@@ -9,11 +9,14 @@ export function searchTarget(query) {
   return null;
 }
 
-// True when a post matches the box: caption, author or one of its tags. A leading # or @ is ignored here.
-export function matchesSearch(post, query) {
+// True when a post matches the box: caption, author or one of its tags. A leading # or @ is ignored here. A caption
+// behind a content warning only counts for viewers who have those open (expandWarnings); for others the warning does.
+export function matchesSearch(post, query, { expandWarnings = false } = {}) {
   const q = query.trim().replace(/^[#@]/, '').toLowerCase();
   if (!q) return true;
-  return (post.caption || '').toLowerCase().includes(q)
+  const caption = post.contentWarning && !expandWarnings ? '' : post.caption;
+  return (caption || '').toLowerCase().includes(q)
+    || (post.contentWarning || '').toLowerCase().includes(q)
     || (post.username || '').toLowerCase().includes(q)
     || (post.displayName || '').toLowerCase().includes(q)
     || (post.tags || []).some(t => t.toLowerCase().includes(q));

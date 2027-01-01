@@ -16,6 +16,7 @@ import { BoostButton } from '../components/BoostButton';
 import { EmojiText } from '../components/EmojiText';
 import { LinkedText } from '../components/LinkedText';
 import { ShareButton } from '../components/ShareButton';
+import { LoadError } from '../components/LoadError';
 import { LoadMore } from '../components/LoadMore';
 import { usePagedPosts } from '../hooks/usePagedPosts';
 import { postPath } from '../api/posts';
@@ -145,7 +146,7 @@ export function FeedPage() {
     return () => { mounted = false; };
   }, []);
 
-  const filtered = images.filter(img => matchesSearch(img, search));
+  const filtered = images.filter(img => matchesSearch(img, search, { expandWarnings: Boolean(user?.expandContentWarnings) }));
   const navigate = useNavigate();
   function onSearchKey(e) {
     const target = e.key === 'Enter' ? searchTarget(search) : null;
@@ -164,8 +165,8 @@ export function FeedPage() {
           <input
             type="search"
             data-search
-            placeholder="Search posts, #tags or @people"
-            aria-label="Search posts, #tags or @people"
+            placeholder="Filter loaded photos, or open a #tag or @person"
+            aria-label="Filter loaded photos, or open a #tag or @person"
             value={search}
             onChange={e => setSearch(e.target.value)}
             onKeyDown={onSearchKey}
@@ -185,12 +186,13 @@ export function FeedPage() {
               Loading feed…
             </div>
           )}
-          {error && (
+          {error && images.length === 0 && <LoadError error={error} onRetry={paged.reload}>The feed couldn’t be loaded.</LoadError>}
+          {error && images.length > 0 && (
             <div className="auth-error" style={{ margin: '16px 0' }}>{error.message}</div>
           )}
           {!loading && filtered.length === 0 && !error && (
             <div style={{ padding: '40px', textAlign: 'center', color: 'var(--muted)' }}>
-              {search ? 'Nothing matches that search.' : token ? (
+              {search.trim() && images.length > 0 ? 'No matches in the photos loaded so far.' : token ? (
                 <>
                   Your feed shows your work and the people you follow.{' '}
                   <Link to="/explore" style={{ color: 'var(--accent)' }}>Find people on Explore</Link>
@@ -208,7 +210,7 @@ export function FeedPage() {
           {filtered.map((post, i) => (
             <FeedCard key={post.id} post={post} index={i} token={token} />
           ))}
-          {!loading && <LoadMore paged={paged} />}
+          {!loading && <LoadMore paged={paged} paused={Boolean(search.trim())} />}
         </div>
 
         {/* Sidebar */}
