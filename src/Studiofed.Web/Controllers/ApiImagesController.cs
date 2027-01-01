@@ -102,7 +102,7 @@ public sealed class ApiImagesController : ControllerBase
     /// <summary>
     /// Creates a post from one or more images. Send them as repeated <c>files</c> parts in display order (the first
     /// is the cover), with an <c>altTexts</c> part for each, in the same order. A single <c>file</c> with
-    /// <c>altText</c> also works. Width, height and blurHash only apply to a single image.
+    /// <c>altText</c> also works. The caption may be left out. Width, height and blurHash only apply to a single image.
     /// Answers 201 with the post, as GET /api/images/{id} gives it. Sent again with the same Idempotency-Key header, it
     /// answers with the post already made, or 410 if that has been deleted (see <see cref="SubmissionKeys"/>).
     /// </summary>
@@ -110,7 +110,7 @@ public sealed class ApiImagesController : ControllerBase
     [RequestSizeLimit(PostOptions.MaxRequestBytes)]
     [RequestFormLimits(MultipartBodyLengthLimit = PostOptions.MaxRequestBytes)]
     public async Task<IActionResult> Upload(
-        [FromForm] string caption,
+        [FromForm] string? caption,
         [FromForm] IFormFile? file,
         [FromForm] List<IFormFile>? files,
         [FromForm] string? altText,
@@ -150,9 +150,10 @@ public sealed class ApiImagesController : ControllerBase
 
         uploads.AddRange(files ?? []);
 
-        if (string.IsNullOrWhiteSpace(caption) || uploads.Count == 0 || uploads.Any(x => x.Length <= 0))
+        caption = caption?.Trim() ?? string.Empty;
+        if (uploads.Count == 0 || uploads.Any(x => x.Length <= 0))
         {
-            return ValidationProblem("caption and at least one non-empty file are required.");
+            return ValidationProblem("At least one non-empty file is required.");
         }
 
         if (uploads.Count > _postOptions.MaxImagesPerPost)
@@ -346,11 +347,6 @@ public sealed class ApiImagesController : ControllerBase
         if (denied is not null)
         {
             return denied;
-        }
-
-        if (body.Caption is not null && string.IsNullOrWhiteSpace(body.Caption))
-        {
-            return ValidationProblem("caption cannot be empty.");
         }
 
         if (ValidateText(body.Caption, body.AltText) is { } textError)

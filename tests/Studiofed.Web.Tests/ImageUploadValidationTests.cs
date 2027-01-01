@@ -10,19 +10,6 @@ public sealed class ImageUploadValidationTests
 {
     private static readonly AuthUser Alice = new(Guid.NewGuid(), "alice", null, UserRole.User, null);
 
-    [Theory]
-    [InlineData("")]
-    [InlineData("   ")]
-    public async Task Upload_RejectsBlankCaption_WithoutSaving(string caption)
-    {
-        var posting = new RecordingPosting();
-
-        var result = await Build(posting).Upload(caption, File(10), null, null, null, null, null, null, null, null, null, null, null, CancellationToken.None);
-
-        Assert.IsType<ObjectResult>(result);
-        Assert.Equal(0, posting.Calls);
-    }
-
     [Fact]
     public async Task Upload_RejectsEmptyFile_WithoutSaving()
     {

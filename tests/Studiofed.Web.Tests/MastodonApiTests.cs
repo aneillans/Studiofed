@@ -281,19 +281,47 @@ public sealed class MastodonApiTests
     }
 
     [Fact]
-    public async Task PhotoPost_IsRefused_WithoutACaption_OrWithSomeoneElsesUpload()
+    public async Task PhotoPost_IsRefused_WithSomeoneElsesUpload()
     {
         var db = TestInbox.NewDb();
         var alice = AddUser(db, "alice");
         var bob = AddUser(db, "bob");
         var media = new Media(db);
         var bobs = Json(await media.Controller(bob).Upload(Photo(), null, default)).GetProperty("id").GetString();
-        var own = Json(await media.Controller(alice).Upload(Photo(), null, default)).GetProperty("id").GetString();
 
         Assert.Equal(StatusCodes.Status422UnprocessableEntity, ((ObjectResult)await Statuses(db, alice, new { status = "Mine now", media_ids = new[] { bobs } }, media).Create(default)).StatusCode);
-        Assert.Equal(StatusCodes.Status422UnprocessableEntity, ((ObjectResult)await Statuses(db, alice, new { status = "", media_ids = new[] { own } }, media).Create(default)).StatusCode);
         Assert.Empty(db.ImagePosts);
-        Assert.Equal(2, db.PendingMedia.Count());
+        Assert.Single(db.PendingMedia);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("  ")]
+    [InlineData(null)]
+    public async Task PhotoPost_NeedsNoCaption(string? text)
+    {
+        var db = TestInbox.NewDb();
+        var alice = AddUser(db, "alice");
+        var media = new Media(db);
+        var own = Json(await media.Controller(alice).Upload(Photo(), null, default)).GetProperty("id").GetString();
+
+        var status = Json(await Statuses(db, alice, new { status = text, media_ids = new[] { own } }, media).Create(default));
+
+        Assert.Equal(string.Empty, status.GetProperty("content").GetString());
+        Assert.Equal(string.Empty, (await db.ImagePosts.SingleAsync()).Caption);
+    }
+
+    [Fact]
+    public async Task Edit_CanTakeTheCaptionAway()
+    {
+        var db = TestInbox.NewDb();
+        var alice = AddUser(db, "alice");
+        var post = AddPost(db, alice);
+
+        var edited = Json(await Statuses(db, alice, new { status = "" }).Edit(post.Id, default));
+
+        Assert.Equal(string.Empty, edited.GetProperty("content").GetString());
+        Assert.Equal(string.Empty, (await db.ImagePosts.AsNoTracking().SingleAsync()).Caption);
     }
 
     [Fact]

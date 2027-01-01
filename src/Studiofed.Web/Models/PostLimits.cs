@@ -15,7 +15,7 @@ public static class PostLimits
 }
 
 /// <summary>
-/// Body of PATCH /api/images/{id}. Omitted fields stay as they are; an empty alt text or content warning clears it.
+/// Body of PATCH /api/images/{id}. Omitted fields stay as they are; an empty caption, alt text or content warning clears it.
 /// <paramref name="AltText"/> is the first image's; <paramref name="Media"/> sets any image's alt text by id.
 /// A content warning keeps the post sensitive whatever <paramref name="Sensitive"/> says. <paramref name="License"/>
 /// is a licence code such as cc-by-nc (see PhotoLicenses).
