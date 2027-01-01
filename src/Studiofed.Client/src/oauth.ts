@@ -1,17 +1,11 @@
-import { errorFrom, StudiofedError } from './errors.js';
+import { StudiofedError } from './errors.js';
+import { exchange, parse, type Transport } from './http.js';
 import type { Scope, Tokens } from './types.js';
 import { normalise } from './urls.js';
 
 /** For apps that can't receive a redirect, such as command-line tools: the person is shown a code to paste. */
 export const OUT_OF_BAND = 'urn:ietf:wg:oauth:2.0:oob';
 
-type Fetch = typeof fetch;
-
-interface Transport {
-  fetch?: Fetch;
-  /** Allows an http:// server other than localhost, for a test or home network. */
-  allowInsecure?: boolean;
-}
 
 export interface RegisteredApp {
   id: string;
@@ -148,13 +142,14 @@ export interface RefreshOptions extends Transport {
 
 /** New tokens from a refresh token. Both change: keep the new refresh token, as the old one soon stops working. */
 export async function refreshTokens(server: string, options: RefreshOptions): Promise<Tokens> {
-  return tokensFrom(await postForm(server, '/oauth/token', {
+  // A server needn't give a new refresh token (RFC 6749 §6): then the old one stays.
+  return { refreshToken: options.refreshToken, ...tokensFrom(await postForm(server, '/oauth/token', {
     grant_type: 'refresh_token',
     client_id: options.clientId,
     refresh_token: options.refreshToken,
     client_secret: options.clientSecret,
     scope: options.scopes?.join(' '),
-  }, options));
+  }, options)) };
 }
 
 export interface RevokeOptions extends Transport {
@@ -176,6 +171,9 @@ export async function revokeToken(server: string, options: RevokeOptions): Promi
 // ---- helpers ----
 
 function tokensFrom(body: Record<string, any>): Tokens {
+  if (typeof body.access_token !== 'string' || !body.access_token) {
+    throw new StudiofedError('The server answered without an access token.', 200, undefined, body);
+  }
   return {
     accessToken: body.access_token,
     ...(body.refresh_token ? { refreshToken: body.refresh_token } : {}),
@@ -184,28 +182,22 @@ function tokensFrom(body: Record<string, any>): Tokens {
   };
 }
 
-async function postJson(server: string, path: string, body: unknown, transport: Transport): Promise<Record<string, any>> {
-  const response = await (transport.fetch ?? globalThis.fetch)(new URL(path, normalise(server, transport.allowInsecure)), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) throw await errorFrom(response);
-  return response.json() as Promise<Record<string, any>>;
+function postJson(server: string, path: string, body: unknown, transport: Transport): Promise<Record<string, any>> {
+  return post(server, path, 'application/json', JSON.stringify(body), transport);
 }
 
-async function postForm(server: string, path: string, fields: Record<string, string | undefined>, transport: Transport): Promise<Record<string, any>> {
+function postForm(server: string, path: string, fields: Record<string, string | undefined>, transport: Transport): Promise<Record<string, any>> {
   const form = new URLSearchParams();
   for (const [key, value] of Object.entries(fields)) {
     if (value !== undefined && value !== '') form.set(key, value);
   }
-  const response = await (transport.fetch ?? globalThis.fetch)(new URL(path, normalise(server, transport.allowInsecure)), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
-    body: form,
-  });
-  if (!response.ok) throw await errorFrom(response);
-  return response.json() as Promise<Record<string, any>>;
+  return post(server, path, 'application/x-www-form-urlencoded', form, transport);
+}
+
+async function post(server: string, path: string, type: string, body: BodyInit, transport: Transport): Promise<Record<string, any>> {
+  const url = new URL(path, normalise(server, transport.allowInsecure));
+  const answer = parse(await exchange(url, { method: 'POST', headers: { 'Content-Type': type, Accept: 'application/json' }, body }, transport));
+  return typeof answer === 'object' && answer !== null ? answer : {};
 }
 
 function base64Url(bytes: Uint8Array): string {

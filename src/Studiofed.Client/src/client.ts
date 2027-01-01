@@ -1,4 +1,5 @@
-import { errorFrom, StudiofedError } from './errors.js';
+import { StudiofedError } from './errors.js';
+import { exchange, parse, TIMEOUT_MS, waitFor, type Answer, type CallOptions } from './http.js';
 import { LICENSES } from './licenses.js';
 import { refreshTokens } from './oauth.js';
 import { normalise, resolve, segment } from './urls.js';
@@ -6,8 +7,6 @@ import type {
   Account, Album, AlbumChanges, AlbumChoice, BoostState, LikeState, Comment, FileData, ImageInput, License, NewAlbum, NewPost, Page, Post, PostChanges,
   PostLimits, ProfileChanges, Tokens, Visibility,
 } from './types.js';
-
-type Fetch = typeof fetch;
 
 export interface ClientOptions {
   /** The server, such as https://photos.example or photos.example. */
@@ -25,12 +24,17 @@ export interface ClientOptions {
   /** Allows an http:// server other than localhost, for a test or home network. Tokens are then sent unencrypted. */
   allowInsecure?: boolean;
   /** A fetch to use instead of the global one. */
-  fetch?: Fetch;
+  fetch?: typeof fetch;
+  /**
+   * Milliseconds to wait for each answer, where a call doesn't say; 0 for no limit. A minute unless given. Uploads
+   * have no limit of their own, as how long they take depends on the connection.
+   */
+  timeout?: number;
   /** Sent as User-Agent where the runtime allows it. */
   userAgent?: string;
 }
 
-interface RequestOptions {
+export interface RequestOptions extends CallOptions {
   method?: string;
   query?: Record<string, string | number | undefined>;
   json?: unknown;
@@ -62,13 +66,11 @@ export class Studiofed {
   #tokens: Tokens;
   #refreshing: Promise<void> | undefined;
   readonly #options: ClientOptions;
-  readonly #fetch: Fetch;
 
   constructor(options: ClientOptions) {
     if (!options.accessToken) throw new TypeError('accessToken is required.');
     this.server = normalise(options.server, options.allowInsecure);
     this.#options = options;
-    this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.#tokens = {
       accessToken: options.accessToken,
       ...(options.refreshToken ? { refreshToken: options.refreshToken } : {}),
@@ -88,18 +90,19 @@ export class Studiofed {
   }
 
   /** The account the token acts for. Needs the `profile` or `read` scope. */
-  me(): Promise<Account> {
-    return this.request('/api/auth/me');
+  me(options: CallOptions = {}): Promise<Account> {
+    return this.request('/api/auth/me', call(options));
   }
 
   /** What a new post may hold on this server. Needs `read` or `write:posts`. */
-  limits(): Promise<PostLimits> {
-    return this.request('/api/images/limits');
+  limits(options: CallOptions = {}): Promise<PostLimits> {
+    return this.request('/api/images/limits', call(options));
   }
 
   /**
    * Sends a request to the API with the token, renewing it first if needed. Answers the parsed JSON body. `path` is on
-   * this server: an address anywhere else is refused, as the token would go with it.
+   * this server: an address anywhere else is refused, as the token would go with it. Throws a {@link StudiofedError} if
+   * there's no answer or the server refuses; a call given up with `signal` rejects with the signal's reason.
    */
   async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
     const url = resolve(path, this.server);
@@ -108,22 +111,19 @@ export class Studiofed {
     }
 
     if (this.#canRefresh() && this.#tokens.expiresAt !== undefined && this.#tokens.expiresAt - REFRESH_MARGIN_MS <= Date.now()) {
-      await this.refresh();
+      await waitFor(this.refresh(), options.signal);
     }
 
     const used = this.#tokens.accessToken;
-    let response = await this.#send(url, options);
-    if (response.status === 401 && this.#canRefresh()) {
+    let answer = await this.#send(url, options);
+    if (answer.response.status === 401 && this.#canRefresh()) {
       // Another request may have renewed the token while this one was on its way. Renewing again would replace the
       // token that request is using. A renewal still running is waited for, so its tokens are stored before they're used.
-      if (this.#refreshing || this.#tokens.accessToken === used) await this.refresh();
-      response = await this.#send(url, options);
+      if (this.#refreshing || this.#tokens.accessToken === used) await waitFor(this.refresh(), options.signal);
+      answer = await this.#send(url, options);
     }
 
-    if (!response.ok) throw await errorFrom(response);
-    if (response.status === 204) return undefined as T;
-    const text = await response.text();
-    return (text ? JSON.parse(text) : undefined) as T;
+    return parse(answer) as T;
   }
 
   /** Renews the access token with the refresh token. Requests do this by themselves when needed. */
@@ -139,7 +139,9 @@ export class Studiofed {
           clientId: this.#options.clientId!,
           refreshToken: this.#tokens.refreshToken!,
           ...(this.#options.clientSecret ? { clientSecret: this.#options.clientSecret } : {}),
-          fetch: this.#fetch,
+          ...(this.#options.fetch ? { fetch: this.#options.fetch } : {}),
+          // Always limited, and by no one call's signal: every request that needs the new token waits for it.
+          timeout: this.#options.timeout || TIMEOUT_MS,
           ...(this.#options.allowInsecure ? { allowInsecure: true } : {}),
         });
         this.#tokens = tokens;
@@ -155,7 +157,7 @@ export class Studiofed {
     return Boolean(this.#tokens.refreshToken && this.#options.clientId);
   }
 
-  #send(url: URL, options: RequestOptions): Promise<Response> {
+  #send(url: URL, options: RequestOptions): Promise<Answer> {
     const headers: Record<string, string> = { Authorization: `Bearer ${this.#tokens.accessToken}`, Accept: 'application/json' };
     if (this.#options.userAgent) headers['User-Agent'] = this.#options.userAgent;
     let body: BodyInit | undefined;
@@ -166,7 +168,11 @@ export class Studiofed {
       body = JSON.stringify(options.json);
     }
 
-    return this.#fetch(url, { method: options.method ?? 'GET', headers, ...(body !== undefined ? { body } : {}) });
+    return exchange(url, { method: options.method ?? 'GET', headers, ...(body !== undefined ? { body } : {}) }, {
+      ...(this.#options.fetch ? { fetch: this.#options.fetch } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+      timeout: options.timeout ?? (options.form ? 0 : this.#options.timeout ?? TIMEOUT_MS),
+    });
   }
 }
 
@@ -178,7 +184,7 @@ export class Posts {
   constructor(private readonly client: Studiofed) {}
 
   /** Publishes a post and answers it as the server stored it. */
-  async create(post: NewPost): Promise<Post> {
+  async create(post: NewPost, options: CallOptions = {}): Promise<Post> {
     if (!post.images?.length) throw new TypeError('A post needs at least one image.');
     const form = new FormData();
     form.set('caption', post.caption ?? '');
@@ -194,57 +200,58 @@ export class Posts {
 
     // The server answers with the post itself, so a token with write:posts but not read can post. Servers before that
     // answered only the id, which needs a read back.
-    const created = await this.client.request<Post | { id: string }>('/api/images', { method: 'POST', form });
-    return 'media' in created ? created : this.get(created.id);
+    const created = await this.client.request<Post | { id: string }>('/api/images', { ...call(options), method: 'POST', form });
+    return 'media' in created ? created : this.get(created.id, options);
   }
 
-  async get(id: string): Promise<Post> {
-    return this.client.request(`/api/images/${segment(id)}`);
+  async get(id: string, options: CallOptions = {}): Promise<Post> {
+    return this.client.request(`/api/images/${segment(id)}`, call(options));
   }
 
   /** Changes a post you own. Fields left out stay as they are. */
-  async update(id: string, changes: PostChanges): Promise<Post> {
-    return this.client.request(`/api/images/${segment(id)}`, { method: 'PATCH', json: changes });
+  async update(id: string, changes: PostChanges, options: CallOptions = {}): Promise<Post> {
+    return this.client.request(`/api/images/${segment(id)}`, { ...call(options), method: 'PATCH', json: changes });
   }
 
-  async delete(id: string): Promise<void> {
-    return this.client.request(`/api/images/${segment(id)}`, { method: 'DELETE' });
+  async delete(id: string, options: CallOptions = {}): Promise<void> {
+    return this.client.request(`/api/images/${segment(id)}`, { ...call(options), method: 'DELETE' });
   }
 
   /** Public posts on this server, newest first, optionally with a tag. */
-  async list(options: Page & { tag?: string } = {}): Promise<Post[]> {
-    return this.client.request('/api/images', { query: { ...page(options), tag: options.tag } });
+  async list(options: CallOptions & Page & { tag?: string } = {}): Promise<Post[]> {
+    return this.client.request('/api/images', { ...call(options), query: { ...page(options), tag: options.tag } });
   }
 
   /**
    * An account's posts that the token's account may see. With `boosts`, the posts they boosted are mixed in, each
    * with `boostedBy`; page on from the last post's `boostedUtc ?? createdUtc`.
    */
-  async byUser(username: string, options: Page & { boosts?: boolean } = {}): Promise<Post[]> {
+  async byUser(username: string, options: CallOptions & Page & { boosts?: boolean } = {}): Promise<Post[]> {
     return this.client.request(`/api/images/user/${segment(username)}`, {
+      ...call(options),
       query: { ...page(options), boosts: options.boosts ? 'true' : undefined },
     });
   }
 
   /** Likes a post. `remote` for a post from another server, whose author's server is told. */
-  async like(id: string, options: { remote?: boolean } = {}): Promise<LikeState> {
-    return this.client.request(`${postPath(id, options.remote)}/like`, { method: 'POST' });
+  async like(id: string, options: { remote?: boolean } & CallOptions = {}): Promise<LikeState> {
+    return this.client.request(`${postPath(id, options.remote)}/like`, { ...call(options), method: 'POST' });
   }
 
-  async unlike(id: string, options: { remote?: boolean } = {}): Promise<LikeState> {
-    return this.client.request(`${postPath(id, options.remote)}/like`, { method: 'DELETE' });
+  async unlike(id: string, options: { remote?: boolean } & CallOptions = {}): Promise<LikeState> {
+    return this.client.request(`${postPath(id, options.remote)}/like`, { ...call(options), method: 'DELETE' });
   }
 
   /**
    * Boosts a public or unlisted post, your own included, to your followers. `remote` for a post from another server,
    * whose author's server is told. Boosting twice keeps one boost; unboost and boost again to put it back at the top.
    */
-  async boost(id: string, options: { remote?: boolean } = {}): Promise<BoostState> {
-    return this.client.request(`${postPath(id, options.remote)}/boost`, { method: 'POST' });
+  async boost(id: string, options: { remote?: boolean } & CallOptions = {}): Promise<BoostState> {
+    return this.client.request(`${postPath(id, options.remote)}/boost`, { ...call(options), method: 'POST' });
   }
 
-  async unboost(id: string, options: { remote?: boolean } = {}): Promise<BoostState> {
-    return this.client.request(`${postPath(id, options.remote)}/boost`, { method: 'DELETE' });
+  async unboost(id: string, options: { remote?: boolean } & CallOptions = {}): Promise<BoostState> {
+    return this.client.request(`${postPath(id, options.remote)}/boost`, { ...call(options), method: 'DELETE' });
   }
 }
 
@@ -253,48 +260,48 @@ export class Albums {
   constructor(private readonly client: Studiofed) {}
 
   /** The token's account's hand-filled albums, for choosing where a post goes. With `postId`, says whether each holds it. */
-  async mine(options: { postId?: string } = {}): Promise<AlbumChoice[]> {
-    return this.client.request('/api/albums/mine', { query: { postId: options.postId } });
+  async mine(options: { postId?: string } & CallOptions = {}): Promise<AlbumChoice[]> {
+    return this.client.request('/api/albums/mine', { ...call(options), query: { postId: options.postId } });
   }
 
-  async byUser(username: string): Promise<Album[]> {
-    return this.client.request(`/api/albums/user/${segment(username)}`);
+  async byUser(username: string, options: CallOptions): Promise<Album[]> {
+    return this.client.request(`/api/albums/user/${segment(username)}`, call(options));
   }
 
-  async get(id: string): Promise<Album> {
-    return this.client.request(`/api/albums/${segment(id)}`);
+  async get(id: string, options: CallOptions = {}): Promise<Album> {
+    return this.client.request(`/api/albums/${segment(id)}`, call(options));
   }
 
   /** The album's posts: a hand-filled album in its order, a tag album newest first. */
-  async posts(id: string, options: Page & { after?: number } = {}): Promise<Post[]> {
-    return this.client.request(`/api/albums/${segment(id)}/posts`, { query: { ...page(options), after: options.after } });
+  async posts(id: string, options: CallOptions & Page & { after?: number } = {}): Promise<Post[]> {
+    return this.client.request(`/api/albums/${segment(id)}/posts`, { ...call(options), query: { ...page(options), after: options.after } });
   }
 
-  async create(album: NewAlbum): Promise<Album> {
-    return this.client.request('/api/albums', { method: 'POST', json: { kind: 'manual', ...album } });
+  async create(album: NewAlbum, options: CallOptions = {}): Promise<Album> {
+    return this.client.request('/api/albums', { ...call(options), method: 'POST', json: { kind: 'manual', ...album } });
   }
 
-  async update(id: string, changes: AlbumChanges): Promise<Album> {
-    return this.client.request(`/api/albums/${segment(id)}`, { method: 'PUT', json: changes });
+  async update(id: string, changes: AlbumChanges, options: CallOptions = {}): Promise<Album> {
+    return this.client.request(`/api/albums/${segment(id)}`, { ...call(options), method: 'PUT', json: changes });
   }
 
   /** Deletes the album. Its posts stay. */
-  async delete(id: string): Promise<void> {
-    return this.client.request(`/api/albums/${segment(id)}`, { method: 'DELETE' });
+  async delete(id: string, options: CallOptions = {}): Promise<void> {
+    return this.client.request(`/api/albums/${segment(id)}`, { ...call(options), method: 'DELETE' });
   }
 
   /** Adds one of your posts to a hand-filled album, at the end. */
-  async addPost(id: string, postId: string): Promise<void> {
-    return this.client.request(`/api/albums/${segment(id)}/posts`, { method: 'POST', json: { postId } });
+  async addPost(id: string, postId: string, options: CallOptions = {}): Promise<void> {
+    return this.client.request(`/api/albums/${segment(id)}/posts`, { ...call(options), method: 'POST', json: { postId } });
   }
 
-  async removePost(id: string, postId: string): Promise<void> {
-    return this.client.request(`/api/albums/${segment(id)}/posts/${segment(postId)}`, { method: 'DELETE' });
+  async removePost(id: string, postId: string, options: CallOptions = {}): Promise<void> {
+    return this.client.request(`/api/albums/${segment(id)}/posts/${segment(postId)}`, { ...call(options), method: 'DELETE' });
   }
 
   /** Puts a hand-filled album's posts in this order. List every post in it. */
-  async reorder(id: string, postIds: string[]): Promise<void> {
-    return this.client.request(`/api/albums/${segment(id)}/order`, { method: 'PUT', json: { postIds } });
+  async reorder(id: string, postIds: string[], options: CallOptions = {}): Promise<void> {
+    return this.client.request(`/api/albums/${segment(id)}/order`, { ...call(options), method: 'PUT', json: { postIds } });
   }
 }
 
@@ -303,8 +310,8 @@ export class Comments {
   constructor(private readonly client: Studiofed) {}
 
   /** A post's comments. `remote` for a post from another server (as timelines mark them). */
-  async list(postId: string, options: { remote?: boolean } = {}): Promise<Comment[]> {
-    return this.client.request(`${postPath(postId, options.remote)}/comments`);
+  async list(postId: string, options: { remote?: boolean } & CallOptions = {}): Promise<Comment[]> {
+    return this.client.request(`${postPath(postId, options.remote)}/comments`, call(options));
   }
 
   /**
@@ -314,9 +321,10 @@ export class Comments {
   async add(
     postId: string,
     content: string,
-    options: { contentWarning?: string; visibility?: Visibility; remote?: boolean } = {},
+    options: { contentWarning?: string; visibility?: Visibility; remote?: boolean } & CallOptions = {},
   ): Promise<Comment> {
     return this.client.request(`${postPath(postId, options.remote)}/comments`, {
+      ...call(options),
       method: 'POST',
       json: {
         content,
@@ -327,8 +335,8 @@ export class Comments {
   }
 
   /** Deletes your comment, or one on your post. */
-  async delete(commentId: string): Promise<void> {
-    return this.client.request(`/api/comments/${segment(commentId)}`, { method: 'DELETE' });
+  async delete(commentId: string, options: CallOptions = {}): Promise<void> {
+    return this.client.request(`/api/comments/${segment(commentId)}`, { ...call(options), method: 'DELETE' });
   }
 }
 
@@ -346,21 +354,21 @@ export class Follows {
   constructor(private readonly client: Studiofed) {}
 
   /** The accounts the token's account follows. */
-  async list(): Promise<AccountCard[]> {
-    return this.client.request('/api/follows');
+  async list(options: CallOptions = {}): Promise<AccountCard[]> {
+    return this.client.request('/api/follows', call(options));
   }
 
   /** Finds an account by handle (@name@server) or URL without following it. */
-  async lookup(handle: string): Promise<AccountCard> {
-    return this.client.request('/api/follows/lookup', { query: { q: handle } });
+  async lookup(handle: string, options: CallOptions = {}): Promise<AccountCard> {
+    return this.client.request('/api/follows/lookup', { ...call(options), query: { q: handle } });
   }
 
-  async follow(handle: string): Promise<AccountCard> {
-    return this.client.request('/api/follows', { method: 'POST', json: { handle } });
+  async follow(handle: string, options: CallOptions = {}): Promise<AccountCard> {
+    return this.client.request('/api/follows', { ...call(options), method: 'POST', json: { handle } });
   }
 
-  async unfollow(handle: string): Promise<void> {
-    return this.client.request('/api/follows', { method: 'DELETE', query: { handle } });
+  async unfollow(handle: string, options: CallOptions = {}): Promise<void> {
+    return this.client.request('/api/follows', { ...call(options), method: 'DELETE', query: { handle } });
   }
 }
 
@@ -369,13 +377,13 @@ export class Timelines {
   constructor(private readonly client: Studiofed) {}
 
   /** The home feed: posts from accounts the token's account follows. */
-  async home(options: Page = {}): Promise<Post[]> {
-    return this.client.request('/api/feed', { query: page(options) });
+  async home(options: CallOptions & Page = {}): Promise<Post[]> {
+    return this.client.request('/api/feed', { ...call(options), query: page(options) });
   }
 
   /** Public posts from this server and others it knows of. */
-  async federated(options: Page & { tag?: string } = {}): Promise<Post[]> {
-    return this.client.request('/api/timelines/federated', { query: { ...page(options), tag: options.tag } });
+  async federated(options: CallOptions & Page & { tag?: string } = {}): Promise<Post[]> {
+    return this.client.request('/api/timelines/federated', { ...call(options), query: { ...page(options), tag: options.tag } });
   }
 }
 
@@ -383,40 +391,47 @@ export class Timelines {
 export class Profile {
   constructor(private readonly client: Studiofed) {}
 
-  async get(): Promise<Record<string, unknown>> {
-    return this.client.request('/api/profile');
+  async get(options: CallOptions = {}): Promise<Record<string, unknown>> {
+    return this.client.request('/api/profile', call(options));
   }
 
-  async update(changes: ProfileChanges): Promise<Record<string, unknown>> {
-    const body = await this.client.request<Record<string, unknown>>('/api/profile', { method: 'PUT', json: changes });
+  async update(changes: ProfileChanges, options: CallOptions = {}): Promise<Record<string, unknown>> {
+    const body = await this.client.request<Record<string, unknown>>('/api/profile', { ...call(options), method: 'PUT', json: changes });
     return (body?.user as Record<string, unknown> | undefined) ?? body;
   }
 
   /** Sets the profile picture. The server keeps it as a square, cropped from the centre. Answers the profile. */
-  async setAvatar(image: ImageInput): Promise<Record<string, unknown>> {
-    return this.#upload('/api/profile/image', image, 'avatar');
+  async setAvatar(image: ImageInput, options: CallOptions = {}): Promise<Record<string, unknown>> {
+    return this.#upload('/api/profile/image', image, 'avatar', options);
   }
 
   /**
    * Sets the wide picture across the top of the profile, also shown in Mastodon apps and on other servers. The
    * server keeps it at most 1500 pixels wide; 3:1 pictures fit best. Answers the profile.
    */
-  async setHeader(image: ImageInput): Promise<Record<string, unknown>> {
-    return this.#upload('/api/profile/header', image, 'header');
+  async setHeader(image: ImageInput, options: CallOptions = {}): Promise<Record<string, unknown>> {
+    return this.#upload('/api/profile/header', image, 'header', options);
   }
 
   /** Removes the profile's header picture. Answers the profile. */
-  async removeHeader(): Promise<Record<string, unknown>> {
-    const body = await this.client.request<Record<string, unknown>>('/api/profile/header', { method: 'DELETE' });
+  async removeHeader(options: CallOptions = {}): Promise<Record<string, unknown>> {
+    const body = await this.client.request<Record<string, unknown>>('/api/profile/header', { ...call(options), method: 'DELETE' });
     return (body?.user as Record<string, unknown> | undefined) ?? body;
   }
 
-  async #upload(path: string, image: ImageInput, name: string): Promise<Record<string, unknown>> {
+  async #upload(path: string, image: ImageInput, name: string, options: CallOptions): Promise<Record<string, unknown>> {
     const form = new FormData();
     form.set('file', toBlob(image), image.filename ?? name);
-    const body = await this.client.request<Record<string, unknown>>(path, { method: 'POST', form });
+    const body = await this.client.request<Record<string, unknown>>(path, { ...call(options), method: 'POST', form });
     return (body?.user as Record<string, unknown> | undefined) ?? body;
   }
+}
+
+function call(options: CallOptions): CallOptions {
+  return {
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.timeout !== undefined ? { timeout: options.timeout } : {}),
+  };
 }
 
 function page(options: Page): Record<string, string | number | undefined> {
