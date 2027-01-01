@@ -68,6 +68,9 @@ export async function app(api: Studiofed) {
   (await api.albums.posts('id'))[0]?.license.name;
   (await api.posts.byUser('alice', { boosts: true })) satisfies Post[];
 
+  for await (const posts of api.timelines.homePages()) posts satisfies Post[];
+  for await (const posts of api.posts.byUserPages('alice')) posts[0]?.license.name;
+
   const visibility: Visibility = 'private';
   await api.posts.create({ images: [], visibility });
   const changes: ProfileChanges = { showSensitiveMedia: true, expandContentWarnings: true, autoPlayAnimations: false, watermarkPosition: 'bottom-left' };

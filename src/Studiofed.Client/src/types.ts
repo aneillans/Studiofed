@@ -304,7 +304,10 @@ export interface AlbumChanges {
 
 export interface Page {
   limit?: number;
-  /** Posts older than this (an ISO time, or a Date), for the next page. */
+  /**
+   * Posts placed before this time. To go on by hand, give the last post's `boostedUtc ?? createdUtc` as the string it
+   * is, as a Date drops its microseconds. The `…Pages` methods do it for you, and skip nothing.
+   */
   before?: string | Date;
 }
 

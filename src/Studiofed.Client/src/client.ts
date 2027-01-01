@@ -113,6 +113,40 @@ export class Studiofed {
    * there's no answer or the server refuses; a call given up with `signal` rejects with the signal's reason.
    */
   async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+    return parse(await this.#answer(path, options)) as T;
+  }
+
+  /**
+   * A list of posts a page at a time, for `for await (const posts of …)`. It goes on from where the server says, so
+   * nothing is skipped, and gives each post once. The resources' `…Pages` methods are this for their lists.
+   */
+  async *pages<T extends Post>(path: string, options: RequestOptions = {}): AsyncGenerator<T[], void, undefined> {
+    const seen = new Set<string>();
+    let linked = false;
+    for (let next: { path: string; options: RequestOptions } | undefined = { path, options }; next;) {
+      const answer = await this.#answer(next.path, next.options);
+      const posts = parse(answer) as T[];
+      const fresh = posts.filter(x => !seen.has(x.id));
+      for (const x of fresh) seen.add(x.id);
+      if (fresh.length > 0) yield fresh;
+
+      const link = /<([^>]*)>\s*;\s*rel="?next"?/.exec(answer.response.headers.get('Link') ?? '')?.[1];
+      const last = posts.at(-1);
+      if (link) {
+        linked = true;
+        next = { path: link, options: call(options) };
+      } else if (linked || !last) {
+        next = undefined;
+      } else {
+        // An older server sends no Link, so its list is over when a page is empty.
+        const position = (last as Partial<LocalPost>).albumPosition;
+        const cursor = typeof position === 'number' ? { after: position } : { before: last.boostedUtc ?? last.createdUtc };
+        next = { path, options: { ...options, query: { ...options.query, ...cursor } } };
+      }
+    }
+  }
+
+  async #answer(path: string, options: RequestOptions): Promise<Answer> {
     const url = resolve(path, this.server);
     for (const [key, value] of Object.entries(options.query ?? {})) {
       if (value !== undefined) url.searchParams.set(key, String(value));
@@ -131,7 +165,7 @@ export class Studiofed {
       answer = await this.#send(url, options);
     }
 
-    return parse(answer) as T;
+    return answer;
   }
 
   /**
@@ -248,14 +282,29 @@ export class Posts {
     return this.client.request('/api/images', { ...call(options), query: { ...page(options), tag: options.tag } });
   }
 
+  /** All of {@link list}, a page at a time. */
+  listPages(options: CallOptions & Page & { tag?: string } = {}): AsyncGenerator<LocalPost[], void, undefined> {
+    return this.client.pages('/api/images', { ...call(options), query: { ...page(options), tag: options.tag } });
+  }
+
   /**
    * An account's posts that the token's account may see. With `boosts`, the posts they boosted are mixed in, each
-   * with `boostedBy`; page on from the last post's `boostedUtc ?? createdUtc`.
+   * with `boostedBy`, placed by when they were boosted.
    */
   async byUser(username: string, options?: CallOptions & Page & { boosts?: false }): Promise<LocalPost[]>;
   async byUser(username: string, options: CallOptions & Page & { boosts?: boolean }): Promise<Post[]>;
   async byUser(username: string, options: CallOptions & Page & { boosts?: boolean } = {}): Promise<Post[]> {
     return this.client.request(`/api/images/user/${segment(username)}`, {
+      ...call(options),
+      query: { ...page(options), boosts: options.boosts ? 'true' : undefined },
+    });
+  }
+
+  /** All of {@link byUser}, a page at a time. */
+  byUserPages(username: string, options?: CallOptions & Page & { boosts?: false }): AsyncGenerator<LocalPost[], void, undefined>;
+  byUserPages(username: string, options: CallOptions & Page & { boosts?: boolean }): AsyncGenerator<Post[], void, undefined>;
+  async *byUserPages(username: string, options: CallOptions & Page & { boosts?: boolean } = {}): AsyncGenerator<Post[], void, undefined> {
+    yield* this.client.pages<Post>(`/api/images/user/${segment(username)}`, {
       ...call(options),
       query: { ...page(options), boosts: options.boosts ? 'true' : undefined },
     });
@@ -295,7 +344,7 @@ export class Albums {
     return this.client.request('/api/albums/mine', { ...call(options), query: { postId: options.postId } });
   }
 
-  async byUser(username: string, options: CallOptions): Promise<Album[]> {
+  async byUser(username: string, options: CallOptions = {}): Promise<Album[]> {
     return this.client.request(`/api/albums/user/${segment(username)}`, call(options));
   }
 
@@ -303,7 +352,15 @@ export class Albums {
     return this.client.request(`/api/albums/${segment(id)}`, call(options));
   }
 
-  /** The album's posts: a hand-filled album in its order, a tag album newest first. */
+  /** All of {@link posts}, a page at a time. */
+  async *postsPages(id: string, options: CallOptions & Page & { after?: number } = {}): AsyncGenerator<LocalPost[], void, undefined> {
+    yield* this.client.pages<LocalPost>(`/api/albums/${segment(id)}/posts`, { ...call(options), query: { ...page(options), after: options.after } });
+  }
+
+  /**
+   * The album's posts: a hand-filled album in its order, a tag album newest first. The next page of a hand-filled one
+   * is `after` the last post's `albumPosition`.
+   */
   async posts(id: string, options: CallOptions & Page & { after?: number } = {}): Promise<LocalPost[]> {
     return this.client.request(`/api/albums/${segment(id)}/posts`, { ...call(options), query: { ...page(options), after: options.after } });
   }
@@ -398,7 +455,20 @@ export class Follows {
 export class Timelines {
   constructor(private readonly client: Studiofed) {}
 
-  /** The home feed: posts from accounts the token's account follows. */
+  /** All of {@link home}, a page at a time. */
+  homePages(options: CallOptions & Page = {}): AsyncGenerator<Post[], void, undefined> {
+    return this.client.pages('/api/feed', { ...call(options), query: page(options) });
+  }
+
+  /** All of {@link federated}, a page at a time. */
+  federatedPages(options: CallOptions & Page & { tag?: string } = {}): AsyncGenerator<Post[], void, undefined> {
+    return this.client.pages('/api/timelines/federated', { ...call(options), query: { ...page(options), tag: options.tag } });
+  }
+
+  /**
+   * The home feed: the token's account's own posts, those of accounts it follows, and what any of them boosted. A
+   * boosted post is placed by when it was boosted, so page with {@link homePages} rather than by the last `createdUtc`.
+   */
   async home(options: CallOptions & Page = {}): Promise<Post[]> {
     return this.client.request('/api/feed', { ...call(options), query: page(options) });
   }

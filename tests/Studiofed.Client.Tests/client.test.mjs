@@ -141,6 +141,58 @@ test('uploads keep a File\'s name, and give a Blob without a type the one passed
   ]);
 });
 
+const ids = async pages => {
+  const all = [];
+  for await (const posts of pages) all.push(posts.map(p => p.id));
+  return all;
+};
+
+test('pages go on from where the server says, give each post once, and stop when it says no more', async () => {
+  const next = (body, link) => new Response(JSON.stringify(body), { headers: link ? { Link: `<${link}>; rel="next"` } : {} });
+  const server = fakeServer([
+    route('GET', '/api/feed', request => (request.url.searchParams.get('before') === 'T1'
+      ? next([post('b'), post('c')])
+      : next([post('a'), post('b')], '/api/feed?limit=2&before=T1'))),
+  ]);
+  assert.deepEqual(await ids(client(server).timelines.homePages({ limit: 2 })), [['a', 'b'], ['c']]);
+  assert.deepEqual(server.requests.map(r => r.url.search), ['?limit=2', '?limit=2&before=T1']);
+  assert.ok(server.requests.every(r => r.headers.get('authorization') === 'Bearer sfa_token'));
+});
+
+test('a next page on another server is refused', async () => {
+  const server = fakeServer([route('GET', '/api/feed', () => new Response(JSON.stringify([post('a')]), { headers: { Link: '<https://evil.example/api/feed>; rel="next"' } }))]);
+  await assert.rejects(ids(client(server).timelines.homePages()), TypeError);
+  assert.equal(server.requests.length, 1);
+});
+
+test('without the header, pages go on from when a post was boosted, or its place in an album', async () => {
+  const feed = { '': [{ ...post('old'), createdUtc: 'T1', boostedUtc: 'T9' }], T9: [{ ...post('new'), createdUtc: 'T8', boostedUtc: null }], T8: [] };
+  const album = { '': [{ ...post('x'), albumPosition: 0 }], 0: [{ ...post('y'), albumPosition: 4 }], 4: [] };
+  const server = fakeServer([
+    route('GET', '/api/images/user/alice', r => json(feed[r.url.searchParams.get('before') ?? ''])),
+    route('GET', '/api/albums/a1/posts', r => json(album[r.url.searchParams.get('after') ?? ''])),
+  ]);
+  const api = client(server);
+  assert.deepEqual(await ids(api.posts.byUserPages('alice', { boosts: true })), [['old'], ['new']]);
+  assert.ok(server.requests.every(r => r.url.searchParams.get('boosts') === 'true'));
+  assert.deepEqual(await ids(api.albums.postsPages('a1')), [['x'], ['y']]);
+});
+
+test('every list has pages, which take a signal', async () => {
+  const server = fakeServer([request => (request.path.startsWith('/api/') ? json([]) : undefined)]);
+  const api = client(server);
+  const lists = [
+    o => api.posts.listPages({ tag: 't', ...o }), o => api.posts.byUserPages('alice', o), o => api.albums.postsPages('a1', o),
+    o => api.timelines.homePages(o), o => api.timelines.federatedPages({ tag: 't', ...o }),
+  ];
+  for (const list of lists) {
+    assert.deepEqual(await ids(list({})), []);
+    await assert.rejects(ids(list({ signal: AbortSignal.abort(new Error('closed')) })), /^Error: closed$/);
+  }
+  assert.deepEqual(server.requests.map(r => r.path + r.url.search), ['/api/images?tag=t', '/api/images/user/alice', '/api/albums/a1/posts', '/api/feed', '/api/timelines/federated?tag=t']);
+  await assert.rejects(ids(api.albums.postsPages('..')), TypeError);
+});
+
 test('albums cover creating, filling, ordering and deleting', async () => {
   const server = fakeServer([
     route('POST', '/api/albums', request => json({ id: 'a1', ...JSON.parse(request.body) }, 201)),
