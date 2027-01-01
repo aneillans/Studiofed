@@ -5,12 +5,9 @@ import { useAuth } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
 import { useResource } from '../hooks/useResource';
 import { fetchContactAccount, fetchDomainBlocks, fetchPolicyPage, fetchRules } from '../api/policies';
+import { DAY, formatDate } from '../utils/dates';
 import '../styles/policy-pages.css';
 import '../styles/profile-page.css';
-
-function formatDay(value) {
-  return new Date(value).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
-}
 
 // Links between the pages, as on Mastodon's about pages.
 function PolicyNav({ current }) {
@@ -185,8 +182,8 @@ export function PolicyPage({ slug }) {
       {page?.html && (
         <>
           <p className="policy-page__meta muted">
-            {page.updatedUtc ? `Last updated ${formatDay(page.updatedUtc)}` : 'The standard Studiofed policy; this server hasn’t written its own.'}
-            {page.effectiveDate && ` · ${upcoming ? 'Takes effect' : 'In effect since'} ${formatDay(page.effectiveDate)}`}
+            {page.updatedUtc ? `Last updated ${formatDate(page.updatedUtc, DAY)}` : 'The standard Studiofed policy; this server hasn’t written its own.'}
+            {page.effectiveDate && ` · ${upcoming ? 'Takes effect' : 'In effect since'} ${formatDate(page.effectiveDate, DAY)}`}
           </p>
           {page.changelog && (
             <aside className="policy-page__changes">

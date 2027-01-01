@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { createPersonalToken, listAuthorisedApps, listPersonalTokens, revokeApp, revokePersonalToken } from '../api/apps';
+import { SHORT_DAY, formatDate } from '../utils/dates';
 
-const dateFormat = { day: 'numeric', month: 'short', year: 'numeric' };
-const formatDate = value => (value ? new Date(value).toLocaleDateString(undefined, dateFormat) : 'never');
+const day = value => formatDate(value, SHORT_DAY) || 'never';
 
 // Settings → Apps: the apps that can act for this account, and personal tokens for its owner's own scripts,
 // as Mastodon's Authorized apps and Development pages.
@@ -69,7 +69,7 @@ export function AuthorisedApps() {
               <li key={app.id} className="spread">
                 <div className="stack stack--xs">
                   {app.website ? <a href={app.website} rel="noreferrer noopener" target="_blank">{app.name}</a> : <span>{app.name}</span>}
-                  <span className="field-hint">{app.scopes.join(', ')} · approved {formatDate(app.authorisedUtc)} · last used {formatDate(app.lastUsedUtc)}</span>
+                  <span className="field-hint">{app.scopes.join(', ')} · approved {day(app.authorisedUtc)} · last used {day(app.lastUsedUtc)}</span>
                 </div>
                 <button className="btn btn--sm" type="button" disabled={Boolean(status.busy)} onClick={() => run('revoke', () => revokeApp(token, app.id))}>Revoke</button>
               </li>
@@ -96,7 +96,7 @@ export function AuthorisedApps() {
               <li key={t.id} className="spread">
                 <div className="stack stack--xs">
                   <span>{t.name}</span>
-                  <span className="field-hint">{t.scopes.join(', ')} · made {formatDate(t.createdUtc)} · last used {formatDate(t.lastUsedUtc)}</span>
+                  <span className="field-hint">{t.scopes.join(', ')} · made {day(t.createdUtc)} · last used {day(t.lastUsedUtc)}</span>
                 </div>
                 <button className="btn btn--sm" type="button" disabled={Boolean(status.busy)} onClick={() => run('revoke', async () => { await revokePersonalToken(token, t.id); if (created?.id === t.id) setCreated(null); })}>Revoke</button>
               </li>

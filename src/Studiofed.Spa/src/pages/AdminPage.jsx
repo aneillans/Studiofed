@@ -9,6 +9,7 @@ import { removeLogo, saveBranding, uploadLogo } from '../api/branding';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DomainBlockImport } from '../components/DomainBlockImport';
 import { AccountLoading } from '../components/SessionNotice';
+import { formatDate } from '../utils/dates';
 import '../styles/admin-page.css';
 
 const TABS = ['Overview', 'Users', 'Sign-ups', 'Follow requests', 'Moderation', 'Federation', 'Rules & policies', 'Announcements', 'Branding', 'Emoji'];
@@ -29,10 +30,6 @@ const LANDINGS = [
   { value: 'custom', label: 'My own headline and text' },
   { value: 'wall', label: 'No intro: just a wall of recent public photos' },
 ];
-
-function formatDate(value) {
-  return value ? new Date(value).toLocaleString() : '';
-}
 
 // "12s ago", "in 5m": short enough for a table cell; the full time is in the cell's title.
 function timeAgo(value) {

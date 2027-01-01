@@ -8,6 +8,7 @@ import { Avatar } from './Avatar';
 import { EmojiButton } from './EmojiButton';
 import { EmojiText } from './EmojiText';
 import { LinkedText } from './LinkedText';
+import { formatDate } from '../utils/dates';
 
 export const COMMENT_INPUT_ID = 'comment-input';
 
@@ -121,7 +122,7 @@ export function PostComments({ post, token, user }) {
                 <AuthorLink comment={comment} />
                 <CommentText comment={comment} />
                 <div className="comment__foot">
-                  <time dateTime={comment.createdUtc} title={new Date(comment.createdUtc).toLocaleString()}>{ago(comment.createdUtc)}</time>
+                  <time dateTime={comment.createdUtc} title={formatDate(comment.createdUtc)}>{ago(comment.createdUtc)}</time>
                   {comment.visibility && comment.visibility !== 'Public' && (
                     <span className="comment__audience" title={COMMENT_AUDIENCES.find(x => x.value === comment.visibility)?.hint}>
                       {COMMENT_AUDIENCES.find(x => x.value === comment.visibility)?.label || comment.visibility}

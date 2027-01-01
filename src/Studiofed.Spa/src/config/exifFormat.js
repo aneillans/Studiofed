@@ -1,3 +1,5 @@
+import { SHORT_DAY, formatDate } from '../utils/dates';
+
 // Camera settings from the API's exif object as [label, value] rows, skipping anything not recorded.
 export function exifRows(exif) {
   if (!exif) return [];
@@ -30,7 +32,5 @@ function shutter(seconds) {
 // EXIF has no time zone, so the API sends the camera's local time without an offset. Parsing it as local time
 // and printing it without conversion shows exactly what the camera recorded.
 function taken(value) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return formatDate(value, { ...SHORT_DAY, hour: '2-digit', minute: '2-digit' });
 }

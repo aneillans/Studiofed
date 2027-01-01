@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { MAX_CONTENT_WARNING_LENGTH, MAX_TAGS, VISIBILITY_HINTS, normalizeTag } from '../config/postOptions';
+import { MAX_CONTENT_WARNING_LENGTH, MAX_TAGS, VISIBILITY_HINTS, normalizeTag, visibilityLabel } from '../config/postOptions';
 import { LICENSES } from '../config/licenses';
+import { isComposing } from '../utils/keyboard';
 import { EmojiButton } from './EmojiButton';
 
 // Tag chips with a text box. A tag is added on Enter, comma or leaving the box, normalized as the server does.
@@ -23,6 +24,7 @@ export function TagInput({ id, tags, onChange }) {
         value={draft}
         onChange={e => setDraft(e.target.value)}
         onKeyDown={e => {
+          if (isComposing(e)) return;
           if (e.key === 'Enter' || e.key === ',') {
             e.preventDefault();
             commit();
@@ -51,7 +53,7 @@ export function TagInput({ id, tags, onChange }) {
   );
 }
 
-// value is one of VISIBILITY_HINTS' keys. A value outside them (a Private post) shows no chip as selected.
+// value is one of VISIBILITY_HINTS' keys.
 export function VisibilityPicker({ value, onChange }) {
   return (
     <>
@@ -64,7 +66,7 @@ export function VisibilityPicker({ value, onChange }) {
             aria-pressed={value === v}
             onClick={() => onChange(v)}
           >
-            {v}
+            {visibilityLabel(v)}
           </button>
         ))}
       </div>

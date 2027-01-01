@@ -4,10 +4,7 @@ import { resolveMediaUrl } from '../contexts/AuthContext';
 import { EmojiText } from './EmojiText';
 import { LinkedText } from './LinkedText';
 import { AVATAR_DECORATOR_CLASSES, getDecoratorClassBySeed } from '../config/photoPresentation';
-
-function joined(value) {
-  return value ? new Date(value).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : '';
-}
+import { MONTH, formatDate } from '../utils/dates';
 
 // The top of a profile: the header picture across the top when there is one, then picture, name, handle, bio and counts. `actions` sit under the counts and
 // `children` below them (the remote-follow panel, for one). `aside` fills the space to the right.
@@ -84,7 +81,7 @@ export function ProfileHeader({ profile, actions, children, aside }) {
           )}
           {profile.createdUtc && (
             <div className="stat">
-              <span className="stat__num stat__num--text">{joined(profile.createdUtc)}</span>
+              <span className="stat__num stat__num--text">{formatDate(profile.createdUtc, MONTH)}</span>
               <span className="stat__label">Joined</span>
             </div>
           )}

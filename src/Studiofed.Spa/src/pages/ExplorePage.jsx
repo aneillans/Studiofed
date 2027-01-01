@@ -8,6 +8,7 @@ import { matchesSearch, searchTarget } from '../utils/search';
 import { LoadError } from '../components/LoadError';
 import { LoadMore } from '../components/LoadMore';
 import { usePagedPosts } from '../hooks/usePagedPosts';
+import { isComposing } from '../utils/keyboard';
 
 export function ExplorePage() {
   const { name: siteName } = useBranding();
@@ -41,7 +42,7 @@ export function ExplorePage() {
   const filtering = Boolean(search.trim());
   const navigate = useNavigate();
   function onSearchKey(e) {
-    const target = e.key === 'Enter' ? searchTarget(search) : null;
+    const target = e.key === 'Enter' && !isComposing(e) ? searchTarget(search) : null;
     if (target) {
       setSearch('');
       navigate(target);

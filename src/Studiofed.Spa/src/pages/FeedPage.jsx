@@ -26,6 +26,7 @@ import { usePlayback } from '../hooks/usePlayback';
 import { AnimatedBadge } from '../components/AnimatedBadge';
 import { useSensitive } from '../hooks/useSensitive';
 import { imageAlt } from '../utils/postText';
+import { isComposing } from '../utils/keyboard';
 import '../styles/feed-page.css';
 
 function moodForIndex(i) {
@@ -149,7 +150,7 @@ export function FeedPage() {
   const filtered = images.filter(img => matchesSearch(img, search, { expandWarnings: Boolean(user?.expandContentWarnings) }));
   const navigate = useNavigate();
   function onSearchKey(e) {
-    const target = e.key === 'Enter' ? searchTarget(search) : null;
+    const target = e.key === 'Enter' && !isComposing(e) ? searchTarget(search) : null;
     if (target) {
       setSearch('');
       navigate(target);

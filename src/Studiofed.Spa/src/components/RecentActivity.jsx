@@ -4,6 +4,7 @@ import { listActivity } from '../api/activity';
 import { Avatar } from './Avatar';
 import { EmojiText } from './EmojiText';
 import { ago } from './PostComments';
+import { formatDate } from '../utils/dates';
 
 const VERBS = {
   follow: 'followed you',
@@ -61,7 +62,7 @@ export function RecentActivity({ token }) {
                   </p>
                 )}
               </div>
-              <time dateTime={item.at} title={new Date(item.at).toLocaleString()}>{ago(item.at)}</time>
+              <time dateTime={item.at} title={formatDate(item.at)}>{ago(item.at)}</time>
             </li>
           ))}
         </ul>

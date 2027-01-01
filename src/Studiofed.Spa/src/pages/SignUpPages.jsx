@@ -4,6 +4,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { confirmEmail, fetchApplication, replyToApplication } from '../api/registration';
 import { confirmNewEmail } from '../api/email';
 import { BrandMark } from '../components/BrandMark';
+import { formatDate } from '../utils/dates';
 
 function AuthCard({ children }) {
   return (
@@ -136,7 +137,7 @@ export function ApplicationReplyPage() {
           <ul className="application-thread">
             {thread.messages.map(m => (
               <li key={m.createdUtc} className={m.fromAdmin ? 'is-admin' : ''}>
-                <small>{m.fromAdmin ? 'From the admins' : 'You'} · {new Date(m.createdUtc).toLocaleString()}</small>
+                <small>{m.fromAdmin ? 'From the admins' : 'You'} · {formatDate(m.createdUtc)}</small>
                 {m.text}
               </li>
             ))}

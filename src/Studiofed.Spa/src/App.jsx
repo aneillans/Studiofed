@@ -1,4 +1,5 @@
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { useState } from 'react';
+import { Navigate, Route, RouterProvider, Routes, createBrowserRouter, useLocation, useRouteError } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { BrandingProvider } from './contexts/BrandingContext';
 import { ToastProvider } from './contexts/ToastContext';
@@ -53,25 +54,34 @@ function ShellRoutes() {
   );
 }
 
-export function App() {
+function Root() {
   return (
-    <BrowserRouter>
-      <AuthProvider>
-        <BrandingProvider>
-          <IconSprite />
-          <ToastProvider>
-            <Routes>
-              <Route path="/auth" element={<AuthPage />} />
-              <Route path="/oauth/authorize" element={<AuthorizePage />} />
-              <Route path="/invite/:code" element={<AuthPage />} />
-              <Route path="/confirm-email" element={<ConfirmEmailPage />} />
-              <Route path="/confirm-new-email" element={<ConfirmNewEmailPage />} />
-              <Route path="/join/reply" element={<ApplicationReplyPage />} />
-              <Route path="/*" element={<ShellRoutes />} />
-            </Routes>
-          </ToastProvider>
-        </BrandingProvider>
-      </AuthProvider>
-    </BrowserRouter>
+    <AuthProvider>
+      <BrandingProvider>
+        <IconSprite />
+        <ToastProvider>
+          <Routes>
+            <Route path="/auth" element={<AuthPage />} />
+            <Route path="/oauth/authorize" element={<AuthorizePage />} />
+            <Route path="/invite/:code" element={<AuthPage />} />
+            <Route path="/confirm-email" element={<ConfirmEmailPage />} />
+            <Route path="/confirm-new-email" element={<ConfirmNewEmailPage />} />
+            <Route path="/join/reply" element={<ApplicationReplyPage />} />
+            <Route path="/*" element={<ShellRoutes />} />
+          </Routes>
+        </ToastProvider>
+      </BrandingProvider>
+    </AuthProvider>
   );
+}
+
+// What no boundary inside the app caught goes on to the one around it (main.jsx), not to the router's own page.
+function PassOn() {
+  throw useRouteError();
+}
+
+export function App() {
+  // The routes are in Root and ShellRoutes. This kind of router is what lets a page hold up leaving it (useBlocker).
+  const [router] = useState(() => createBrowserRouter([{ path: '*', element: <Root />, errorElement: <PassOn /> }]));
+  return <RouterProvider router={router} />;
 }

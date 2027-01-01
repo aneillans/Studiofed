@@ -1,4 +1,5 @@
 import { passkeysSupported } from '../api/twoFactor';
+import { secondFactorInput } from '../utils/secondFactorInput';
 
 // The password, and with two-factor on a code (app or recovery) or a passkey, before a change to how the account signs in.
 // confirming is { label, prompt }, where prompt is the step-up challenge; id prefixes the fields' ids.
@@ -22,7 +23,7 @@ export function ConfirmIdentityForm({ id, confirming, busy, password, setPasswor
       {needsFactor && (
         <div className="field">
           <label htmlFor={`${id}-step-code`}>{hasApp ? 'Code from your authenticator app, or a recovery code' : 'Recovery code'}</label>
-          <input id={`${id}-step-code`} className="input" inputMode={hasApp ? 'numeric' : 'text'} autoComplete="one-time-code" value={stepCode} onChange={e => setStepCode(e.target.value)} />
+          <input id={`${id}-step-code`} className="input" {...secondFactorInput} value={stepCode} onChange={e => setStepCode(e.target.value)} />
         </div>
       )}
       <button className="btn" type="submit" disabled={busy || !ready || (needsFactor && !stepCode.trim())}>Confirm</button>

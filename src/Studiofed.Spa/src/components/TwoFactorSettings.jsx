@@ -14,6 +14,8 @@ import {
   passkeysSupported,
   removePasskey,
 } from '../api/twoFactor';
+import { SHORT_DAY } from '../utils/dates';
+import { FormattedDate } from './FormattedDate';
 
 // Two-factor sign-in: an authenticator app, passkeys, and recovery codes for when both are lost.
 // Setting up an app or passkey, turning things off and new recovery codes ask for the password again and, with
@@ -211,8 +213,8 @@ export function TwoFactorSettings({ onCodesShown }) {
               <span>
                 {passkey.name}
                 <span className="muted" style={{ fontSize: '13px' }}>
-                  {' · added '}{new Date(passkey.createdUtc).toLocaleDateString()}
-                  {passkey.lastUsedUtc && <>{' · last used '}{new Date(passkey.lastUsedUtc).toLocaleDateString()}</>}
+                  {' · added '}<FormattedDate value={passkey.createdUtc} options={SHORT_DAY} />
+                  {passkey.lastUsedUtc && <>{' · last used '}<FormattedDate value={passkey.lastUsedUtc} options={SHORT_DAY} /></>}
                 </span>
               </span>
               <button className="btn" type="button" disabled={busy} onClick={() => ask({ kind: 'remove-passkey', id: passkey.id, label: `Remove ${passkey.name}` })}>
