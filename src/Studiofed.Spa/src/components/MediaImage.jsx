@@ -131,11 +131,12 @@ export function MediaImage({ url, alt, title, restricted = false, token = '', lo
   if (!restricted) {
     // Remote images: no srcset (there's one size), and no referrer sent to the other server.
     if (isExternalUrl(url)) return <img src={url} alt={alt} title={title} loading={loading} decoding="async" referrerPolicy="no-referrer" style={style} onLoad={onLoad} onError={onError} />;
+    // In this order: the placeholder's element gets these one at a time, and Safari fetches what it has after each.
     if (playing) {
       const moving = Math.min(width, ANIMATED_WIDTHS[ANIMATED_WIDTHS.length - 1]);
-      return <img src={animatedUrlAt(url, moving)} srcSet={animatedSrcSet(url)} sizes={sizes} alt={alt} title={title} decoding="async" style={style} onLoad={onLoad} onError={onError} />;
+      return <img sizes={sizes} srcSet={animatedSrcSet(url)} src={animatedUrlAt(url, moving)} alt={alt} title={title} decoding="async" style={style} onLoad={onLoad} onError={onError} />;
     }
-    return <img src={mediaUrlAt(url, width)} srcSet={mediaSrcSet(url)} sizes={sizes} alt={alt} title={title} loading={loading} decoding="async" style={style} onLoad={onLoad} onError={onError} />;
+    return <img loading={loading} sizes={sizes} srcSet={mediaSrcSet(url)} src={mediaUrlAt(url, width)} alt={alt} title={title} decoding="async" style={style} onLoad={onLoad} onError={onError} />;
   }
   if (blobUrl) return <img src={blobUrl} alt={alt} title={title} decoding="async" style={style} onLoad={onLoad} onError={onError} />;
   return <img ref={setElement} src={placeholder || BLANK} alt="" aria-hidden="true" />;
