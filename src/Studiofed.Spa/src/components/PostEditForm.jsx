@@ -9,6 +9,7 @@ import { postImages } from '../api/posts';
 import { isRestrictedVisibility } from '../contexts/AuthContext';
 import { request } from '../api/request';
 import { MediaImage } from './MediaImage';
+import { FormMessage } from './FormMessage';
 
 // From the fewest people to the most.
 const AUDIENCES = ['Private', 'Followers', 'Unlisted', 'Public'];
@@ -136,9 +137,7 @@ export function PostEditForm({ post, token, onSaved, onCancel }) {
         <TagInput id="edit-tags" tags={tags} onChange={setTags} />
       </div>
 
-      <div className="field">
-        <label>Who can see this</label>
-        <VisibilityPicker value={visibility} onChange={setVisibility} />
+      <VisibilityPicker value={visibility} onChange={setVisibility}>
         {post.federated && widened < 0 && (
           <p className="post-edit__notice" role="status">
             Other servers have this post. Those that lose it now may refuse it later, even if you make it public again.
@@ -153,7 +152,7 @@ export function PostEditForm({ post, token, onSaved, onCancel }) {
             <button className="btn btn--sm" type="button" onClick={postAsNew} disabled={saving}>Post as new</button>
           </div>
         )}
-      </div>
+      </VisibilityPicker>
 
       <LicensePicker id="edit-license" value={license} onChange={setLicense} />
 
@@ -165,7 +164,7 @@ export function PostEditForm({ post, token, onSaved, onCancel }) {
         onContentWarningChange={setContentWarning}
       />
 
-      {error && <div className="auth-error" role="alert">{error}</div>}
+      <FormMessage error={error} />
 
       <div className="row">
         <button className="btn btn--primary btn--sm" type="submit" disabled={saving}>

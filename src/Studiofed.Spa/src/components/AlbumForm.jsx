@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { FormMessage } from './FormMessage';
 
 const TITLE_MAX = 50;
 const DESCRIPTION_MAX = 500;
@@ -32,7 +33,7 @@ export function AlbumForm({ album, onSubmit, onCancel, submitLabel = 'Save' }) {
 
   return (
     <form className="album-form stack stack--md" onSubmit={submit}>
-      {state.error && <div className="auth-error">{state.error}</div>}
+      <FormMessage error={state.error} />
       <div className="field">
         <label htmlFor="album-title">Title</label>
         <input id="album-title" className="input" required maxLength={TITLE_MAX} value={form.title} onChange={set('title')} />

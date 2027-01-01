@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fireEvent, screen } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { Route, Routes } from 'react-router-dom';
 import { AlbumPage } from '../../src/Studiofed.Spa/src/pages/AlbumPage';
 import { USER, json, renderPage, serve } from './helpers';
@@ -59,7 +59,7 @@ describe('arranging an album', () => {
     await arrange({ order: json({ error: 'Not now' }, 500) });
     fireEvent.click((await screen.findAllByLabelText('Move later'))[0]);
     fireEvent.click(screen.getByText('Done'));
-    expect((await screen.findByRole('alert')).textContent).toBeTruthy();
+    await waitFor(() => expect(screen.getAllByRole('alert').some(x => x.textContent)).toBe(true));
     expect(captions()).toEqual(['two', 'one', 'three']);
   });
 

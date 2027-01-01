@@ -21,9 +21,6 @@ export function BrandingProvider({ children }) {
       .then(found => {
         if (!mounted) return;
         setBranding(found);
-        // Without the server's <head> tags (a proxy without SSI), the start-up title still has the old name.
-        const startTitle = `${FALLBACK.name} — gallery-first photography`;
-        if (document.title === startTitle) document.title = `${found.name} — gallery-first photography`;
       })
       .catch(() => {})
       .finally(() => { if (mounted) setLoaded(true); });

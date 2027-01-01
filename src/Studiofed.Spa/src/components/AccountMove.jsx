@@ -5,6 +5,7 @@ import { request } from '../api/request';
 import { LoadError } from './LoadError';
 import { StaleNotice } from './StaleNotice';
 import { FormattedDate } from './FormattedDate';
+import { FormMessage } from './FormMessage';
 
 function LinkTo({ account }) {
   return account.profileUrl?.startsWith('/')
@@ -107,8 +108,7 @@ export function AccountMove() {
   return (
     <section className="stack stack--md account-move" aria-label="Moving accounts">
       <span className="eyebrow">Moving accounts</span>
-      {status.error && <div className="auth-error">{status.error}</div>}
-      {status.notice && <div className="auth-message" role="status">{status.notice}</div>}
+      <FormMessage error={status.error} notice={status.notice} />
       {stale && <StaleNotice busy={Boolean(status.busy)} onRefresh={refresh} />}
 
       <div className="stack stack--sm">

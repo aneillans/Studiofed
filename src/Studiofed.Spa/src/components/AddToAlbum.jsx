@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { addToAlbum, albumsForPost, createAlbum, removeFromAlbum } from '../api/albums';
+import { FormMessage } from './FormMessage';
 
 // On the owner's own post: tick the hand-filled albums it should be in, or start a new one with it.
 export function AddToAlbum({ post, token, onClose }) {
@@ -43,7 +44,7 @@ export function AddToAlbum({ post, token, onClose }) {
         <strong>Albums</strong>
         <button className="btn btn--sm" type="button" onClick={onClose}>Done</button>
       </div>
-      {state.error && <div className="auth-error">{state.error}</div>}
+      <FormMessage error={state.error} />
       {state.loading && <span className="muted">Loading…</span>}
       {!state.loading && state.albums.length === 0 && <span className="muted">No albums yet. Name one to start it with this post.</span>}
       {state.albums.map(album => (

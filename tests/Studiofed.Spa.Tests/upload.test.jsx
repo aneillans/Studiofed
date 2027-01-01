@@ -36,7 +36,7 @@ describe('choosing images', () => {
     await open();
     add(file('IMG_1.HEIC', ''), file('notes.pdf', 'application/pdf'), file('mystery', ''));
     expect(screen.getByText('IMG_1.HEIC')).toBeTruthy();
-    expect(screen.getByRole('alert').textContent).toContain('Not added: notes.pdf, mystery.');
+    expect(screen.getAllByRole('alert').map(x => x.textContent).join()).toContain('Not added: notes.pdf, mystery.');
     expect(document.querySelectorAll('.upload-thumb')).toHaveLength(1);
   });
 

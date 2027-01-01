@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { createPersonalToken, listAuthorisedApps, listPersonalTokens, revokeApp, revokePersonalToken } from '../api/apps';
 import { SHORT_DAY, formatDate } from '../utils/dates';
+import { FormMessage } from './FormMessage';
 
 const day = value => formatDate(value, SHORT_DAY) || 'never';
 
@@ -57,7 +58,7 @@ export function AuthorisedApps() {
   return (
     <section className="stack stack--md authorised-apps" aria-label="Apps">
       <span className="eyebrow">Apps</span>
-      {status.error && <div className="auth-error">{status.error}</div>}
+      <FormMessage error={status.error} />
 
       <div className="stack stack--sm">
         <strong>Authorised apps</strong>

@@ -5,17 +5,21 @@ import { confirmEmail, fetchApplication, replyToApplication } from '../api/regis
 import { confirmNewEmail } from '../api/email';
 import { BrandMark } from '../components/BrandMark';
 import { formatDate } from '../utils/dates';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { FormMessage } from '../components/FormMessage';
 
-function AuthCard({ children }) {
+function AuthCard({ title, children }) {
+  useDocumentTitle(title);
   return (
-    <div className="auth-wrap">
+    <main className="auth-wrap">
+      <h1 className="sr-only">{title}</h1>
       <div className="auth-card">
         <div className="auth-card__brand">
           <BrandMark wordClassName="auth-card__brand-word" />
         </div>
         {children}
       </div>
-    </div>
+    </main>
   );
 }
 
@@ -44,17 +48,19 @@ export function ConfirmEmailPage() {
   }, [params, startSession, navigate]);
 
   return (
-    <AuthCard>
-      {state.status === 'working' && <p className="signup-done__text">Confirming your email address…</p>}
-      {state.status === 'pending' && (
-        <div className="stack stack--sm">
-          <h2 className="signup-done__title">Email confirmed</h2>
-          <p className="signup-done__text">An admin will review your account next. You&apos;ll get an email when it&apos;s ready.</p>
-        </div>
-      )}
+    <AuthCard title="Confirm your email">
+      <div role="status">
+        {state.status === 'working' && <p className="signup-done__text">Confirming your email address…</p>}
+        {state.status === 'pending' && (
+          <div className="stack stack--sm">
+            <h2 className="signup-done__title">Email confirmed</h2>
+            <p className="signup-done__text">An admin will review your account next. You&apos;ll get an email when it&apos;s ready.</p>
+          </div>
+        )}
+      </div>
+      <FormMessage error={state.error} />
       {state.status === 'error' && (
         <div className="stack stack--sm">
-          <div className="auth-error">{state.error}</div>
           <p className="signup-done__text">If you signed up a while ago the link may have expired; sign up again to get a new one.</p>
           <Link className="btn" to="/auth">Go to sign in</Link>
         </div>
@@ -79,18 +85,20 @@ export function ConfirmNewEmailPage() {
   }, [params]);
 
   return (
-    <AuthCard>
-      {state.status === 'working' && <p className="signup-done__text">Confirming your email address…</p>}
-      {state.status === 'done' && (
-        <div className="stack stack--sm">
-          <h2 className="signup-done__title">Email address changed</h2>
-          <p className="signup-done__text">Use it to sign in from now on.</p>
-          <Link className="btn" to="/feed">Go to Studiofed</Link>
-        </div>
-      )}
+    <AuthCard title="Confirm your new email">
+      <div role="status">
+        {state.status === 'working' && <p className="signup-done__text">Confirming your email address…</p>}
+        {state.status === 'done' && (
+          <div className="stack stack--sm">
+            <h2 className="signup-done__title">Email address changed</h2>
+            <p className="signup-done__text">Use it to sign in from now on.</p>
+            <Link className="btn" to="/feed">Go to Studiofed</Link>
+          </div>
+        )}
+      </div>
+      <FormMessage error={state.error} />
       {state.status === 'error' && (
         <div className="stack stack--sm">
-          <div className="auth-error">{state.error}</div>
           <p className="signup-done__text">You can ask for a new link in Settings.</p>
           <Link className="btn" to="/profile?tab=settings">Go to Settings</Link>
         </div>
@@ -128,8 +136,8 @@ export function ApplicationReplyPage() {
   }
 
   return (
-    <AuthCard>
-      {error && <div className="auth-error">{error}</div>}
+    <AuthCard title="Your application">
+      <FormMessage error={error} />
       {!thread && !error && <p className="signup-done__text">Loading…</p>}
       {thread && (
         <div className="stack stack--sm">

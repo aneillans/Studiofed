@@ -11,6 +11,8 @@ import { AccountLoading } from '../components/SessionNotice';
 import { LicensePicker, SensitivityFields, TagInput, VisibilityPicker } from '../components/PostFields';
 import { DEFAULT_LICENSE } from '../config/licenses';
 import { newSubmissionKey } from '../utils/submissionKey';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { FormMessage } from '../components/FormMessage';
 
 function formatUploadLimit(bytes) {
   return `${(bytes / 1_000_000).toFixed(0)} MB`;
@@ -42,6 +44,7 @@ function Preview({ item, alt, note }) {
 
 export function UploadPage() {
   const { user, sessionPending } = useAuth();
+  useDocumentTitle('New work');
 
   // The form takes its starting values from the account, so it waits for the account to load.
   if (user) return <UploadForm />;
@@ -306,13 +309,15 @@ function UploadForm() {
       </header>
 
       <div className="upload-wrap">
-        {error && <div className="auth-error" role="alert" style={{ marginBottom: '16px' }}>{error}</div>}
-        {earlierPost && (
-          <div className="auth-error" role="alert">
+        <FormMessage error={error} />
+        <FormMessage
+          error={earlierPost && (
+          <>
             An earlier try had already published this post, so your latest changes may not be in it.{' '}
             <Link to={earlierPost} target="_blank">View that post</Link>, or publish again to post this version as well.
-          </div>
-        )}
+          </>
+          )}
+        />
 
         <div className="upload-grid">
           {/* Left: media */}
@@ -463,10 +468,7 @@ function UploadForm() {
               <TagInput id="tag-input" tags={tags} onChange={setTags} />
             </div>
 
-            <div className="field">
-              <label>Who can see this</label>
-              <VisibilityPicker value={visibility} onChange={setVisibility} />
-            </div>
+            <VisibilityPicker value={visibility} onChange={setVisibility} />
 
             <LicensePicker id="upload-license" value={license} onChange={setLicense} />
 

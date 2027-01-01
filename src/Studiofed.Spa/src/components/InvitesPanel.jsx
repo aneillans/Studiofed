@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { createInvite, expireInvite, fetchInvites } from '../api/registration';
 import { formatDate } from '../utils/dates';
+import { FormMessage } from './FormMessage';
 
 // Mastodon's choices for an invite's uses and lifetime.
 const MAX_USES = [['', 'No limit'], ['1', '1 use'], ['5', '5 uses'], ['10', '10 uses'], ['25', '25 uses'], ['50', '50 uses'], ['100', '100 uses']];
@@ -71,7 +72,7 @@ export function InvitesPanel() {
     <div className="stack stack--md invites-panel">
       <span className="eyebrow">Invites</span>
       <span className="field-hint">Anyone with one of your links can sign up, even while registration is closed.</span>
-      {error && <div className="auth-error">{error}</div>}
+      <FormMessage error={error} />
       {data.canInvite && (
         <form className="invites-form" onSubmit={create}>
           <div className="field">

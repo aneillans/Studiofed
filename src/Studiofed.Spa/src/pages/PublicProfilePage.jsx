@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { useBranding } from '../contexts/BrandingContext';
 import { request } from '../api/request';
 import { getStored, setStored } from '../storage';
 import { GalleryWall } from '../components/GalleryWall';
 import { LoadError } from '../components/LoadError';
 import { LoadMore } from '../components/LoadMore';
+import { SectionNav } from '../components/SectionNav';
+import { useSection } from '../hooks/useSection';
 import { usePagedPosts } from '../hooks/usePagedPosts';
 import { useResource } from '../hooks/useResource';
 import { useReloadOnRecovery } from '../hooks/useReloadOnRecovery';
@@ -16,7 +17,12 @@ import { AccountCard } from '../components/AccountCard';
 import { EmojiText } from '../components/EmojiText';
 import { lookupAccount } from '../api/follows';
 import { ProfileAlbums } from '../components/ProfileAlbums';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { FormMessage } from '../components/FormMessage';
 import '../styles/profile-page.css';
+
+const SECTIONS = [{ id: 'posts', label: 'Posts' }, { id: 'albums', label: 'Albums' }];
+const SECTION_IDS = SECTIONS.map(x => x.id);
 
 const HOME_SERVER_KEY = 'studiofed_home_server';
 
@@ -59,6 +65,8 @@ function RemoteFollowPanel({ profile }) {
       <div className="remote-follow__row">
         <input
           id="remote-follow-server"
+          aria-invalid={Boolean(error)}
+          aria-describedby="remote-follow-error"
           className="input"
           placeholder="mastodon.social"
           autoComplete="off"
@@ -68,7 +76,7 @@ function RemoteFollowPanel({ profile }) {
         />
         <button className="btn btn--primary" type="submit">Continue</button>
       </div>
-      {error && <div className="auth-error">{error}</div>}
+      <FormMessage id="remote-follow-error" error={error} />
       <p className="field-hint">Or search for {profile.handle} in your app.</p>
     </form>
   );
@@ -155,7 +163,7 @@ function RemoteAccount({ username, remoteHost, token }) {
 function Message({ title, children, after }) {
   return (
     <main>
-      <div className="topbar"><span className="topbar__title">{title}</span></div>
+      <div className="topbar"><h1 className="topbar__title">{title}</h1></div>
       <div className="profile-login-empty">{children}</div>
       {after}
     </main>
@@ -167,14 +175,14 @@ export function PublicProfilePage() {
   const { handle = '' } = useParams();
   const navigate = useNavigate();
   const { token } = useAuth();
-  const { name: siteName } = useBranding();
   const [username, remoteHost] = handle.replace(/^@/, '').split('@');
   const { status, data: profile, error, reload, setData: setProfile } = useResource(
     remoteHost ? null : `${token} ${username}`,
     signal => request(`/users/${encodeURIComponent(username)}`, { token, signal }),
   );
   const [followOpen, setFollowOpen] = useState(false);
-  const [tab, setTab] = useState('Posts');
+  const section = useSection(SECTION_IDS);
+  const { search } = useLocation();
 
   useEffect(() => { setFollowOpen(false); }, [username]);
 
@@ -186,15 +194,10 @@ export function PublicProfilePage() {
 
   // One address per person: /devuser and /@DevUser both settle on /@devuser.
   useEffect(() => {
-    if (profile && handle !== `@${profile.username}`) navigate(`/@${profile.username}`, { replace: true });
-  }, [profile, handle, navigate]);
+    if (profile && handle !== `@${profile.username}`) navigate(`/@${profile.username}${search}`, { replace: true });
+  }, [profile, handle, search, navigate]);
 
-  useEffect(() => {
-    if (!profile) return undefined;
-    const previous = document.title;
-    document.title = `${profile.displayName} (${profile.handle}) · ${siteName}`;
-    return () => { document.title = previous; };
-  }, [profile, siteName]);
+  useDocumentTitle(profile ? `${profile.displayName} (${profile.handle})` : `@${handle.replace(/^@/, '')}`);
 
   if (remoteHost) {
     return <RemoteAccount username={username} remoteHost={remoteHost} token={token} />;
@@ -252,16 +255,11 @@ export function PublicProfilePage() {
           {followOpen && !profile.isSelf && <RemoteFollowPanel profile={profile} />}
         </ProfileHeader>
 
-        <div className="profile-tabs" role="tablist" aria-label="Profile sections">
-          {['Posts', 'Albums'].map(name => (
-            <button key={name} type="button" role="tab" className={tab === name ? 'is-active' : ''} aria-selected={tab === name} onClick={() => setTab(name)}>
-              {name}
-            </button>
-          ))}
-        </div>
+        <SectionNav label="Profile sections" current={section} sections={SECTIONS} />
 
-        {tab === 'Posts' ? (
-          <section role="tabpanel" aria-label={`${profile.displayName}’s gallery`}>
+        {section === 'posts' ? (
+          <section>
+            <h2 className="sr-only">Posts</h2>
             {paged.items.length > 0
               ? <GalleryWall posts={paged.items} token={token} showVisibility={profile.isSelf || followState === 'following'} />
               : paged.loading
@@ -272,7 +270,8 @@ export function PublicProfilePage() {
             {!paged.loading && <LoadMore paged={paged} />}
           </section>
         ) : (
-          <section role="tabpanel" aria-label={`${profile.displayName}’s albums`}>
+          <section>
+            <h2 className="sr-only">Albums</h2>
             <ProfileAlbums key={followState} username={profile.username} token={token} isSelf={profile.isSelf} />
           </section>
         )}

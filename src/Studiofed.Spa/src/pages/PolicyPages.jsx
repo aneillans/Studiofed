@@ -6,6 +6,8 @@ import { useBranding } from '../contexts/BrandingContext';
 import { useResource } from '../hooks/useResource';
 import { fetchContactAccount, fetchDomainBlocks, fetchPolicyPage, fetchRules } from '../api/policies';
 import { DAY, formatDate } from '../utils/dates';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { FormMessage } from '../components/FormMessage';
 import '../styles/policy-pages.css';
 import '../styles/profile-page.css';
 
@@ -83,7 +85,7 @@ export function AboutPage() {
   const { token } = useAuth();
   const { name: siteName } = useBranding();
 
-  useEffect(() => { document.title = `About · ${siteName}`; }, [siteName]);
+  useDocumentTitle('About');
 
   useEffect(() => {
     let mounted = true;
@@ -96,7 +98,7 @@ export function AboutPage() {
   return (
     <PolicyLayout title={`About ${siteName}`} current="/about">
       <AboutContact />
-      {error && <div className="auth-error">{error.message}</div>}
+      <FormMessage error={error?.message} />
       {page === null && !error && <p className="muted">Loading…</p>}
       {page && !page.html && <p className="muted">This server hasn&apos;t written about itself yet.</p>}
       {page?.html && <article className="policy-page__body" dangerouslySetInnerHTML={{ __html: page.html }} />}
@@ -138,13 +140,11 @@ export function AboutPage() {
 
 export function RulesPage() {
   const { data: rules, error } = useResource('rules', fetchRules);
-  const { name: siteName } = useBranding();
-
-  useEffect(() => { document.title = `Server rules · ${siteName}`; }, [siteName]);
+  useDocumentTitle('Server rules');
 
   return (
     <PolicyLayout title="Server rules" current="/rules">
-      {error && <div className="auth-error">{error.message}</div>}
+      <FormMessage error={error?.message} />
       {rules === null && !error && <p className="muted">Loading…</p>}
       {rules?.length === 0 && <p className="muted">This server hasn&apos;t published any rules.</p>}
       {rules?.length > 0 && (
@@ -165,18 +165,13 @@ export function RulesPage() {
 // escaped and unsafe links removed.
 export function PolicyPage({ slug }) {
   const { data: page, error } = useResource(slug, signal => fetchPolicyPage(slug, signal));
-  const { name: siteName } = useBranding();
-
-  useEffect(() => {
-    if (page) document.title = `${page.title} · ${siteName}`;
-  }, [page, siteName]);
-
   const title = page?.title ?? (slug === 'terms-of-service' ? 'Terms of Service' : 'Privacy Policy');
+  useDocumentTitle(title);
   const upcoming = page?.effectiveDate && new Date(page.effectiveDate) > new Date();
 
   return (
     <PolicyLayout title={title} current={`/${slug}`}>
-      {error && <div className="auth-error">{error.message}</div>}
+      <FormMessage error={error?.message} />
       {page === null && !error && <p className="muted">Loading…</p>}
       {page && !page.html && <p className="muted">This server hasn&apos;t published its {title.toLowerCase()}.</p>}
       {page?.html && (

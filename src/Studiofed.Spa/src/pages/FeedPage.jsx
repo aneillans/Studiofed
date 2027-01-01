@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { matchesSearch, searchTarget } from '../utils/search';
 import { useAuth } from '../contexts/AuthContext';
@@ -10,7 +10,7 @@ import { Avatar } from '../components/Avatar';
 import { MediaImage } from '../components/MediaImage';
 import { HiddenMedia } from '../components/HiddenMedia';
 import { ImageCount } from '../components/ImageCount';
-import { SensitiveCover, WarningLabel, WarningNotice } from '../components/SensitiveCover';
+import { CoverButton, SensitiveCover, WarningLabel, WarningNotice } from '../components/SensitiveCover';
 import { LikeButton } from '../components/LikeButton';
 import { BoostButton } from '../components/BoostButton';
 import { EmojiText } from '../components/EmojiText';
@@ -27,6 +27,8 @@ import { AnimatedBadge } from '../components/AnimatedBadge';
 import { useSensitive } from '../hooks/useSensitive';
 import { imageAlt } from '../utils/postText';
 import { isComposing } from '../utils/keyboard';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { FormMessage } from '../components/FormMessage';
 import '../styles/feed-page.css';
 
 function moodForIndex(i) {
@@ -37,6 +39,7 @@ function FeedCard({ post, index, token }) {
   const like = useLike(post, token);
   const boost = useBoost(post, token);
   const sensitivity = useSensitive(post);
+  const opener = useRef(null);
   const { playing, hover } = usePlayback(post.animated, { hold: sensitivity.hideMedia });
 
   const postedAgo = post.createdUtc
@@ -69,10 +72,10 @@ function FeedCard({ post, index, token }) {
         </div>
       </div>
 
-      <Link to={postPath(post)} aria-label={`Open image by @${post.username}`} {...hover}>
-        <span className={`photo ${moodForIndex(index)}`} style={{ aspectRatio: '4 / 5', display: 'block' }}>
+      <div className={`photo ${moodForIndex(index)}`} style={{ aspectRatio: '4 / 5' }} {...hover}>
+        <Link ref={opener} className="feed-card__open" to={postPath(post)} aria-label={`Open image by @${post.username}`}>
           {post.mediaHidden ? <HiddenMedia post={post} /> : (
-          <SensitiveCover post={post} state={sensitivity}>
+          <SensitiveCover post={post} state={sensitivity} interactive={false} label={false}>
             <MediaImage
               url={post.mediaUrl}
               blurHash={post.blurHash}
@@ -88,8 +91,12 @@ function FeedCard({ post, index, token }) {
           )}
           {post.mediaCount > 1 && <ImageCount count={post.mediaCount} />}
           {post.animated && <AnimatedBadge />}
-        </span>
-      </Link>
+        </Link>
+        {/* Beside the link, not in it. Opening it moves focus to the link, as the button goes. */}
+        {sensitivity.hideMedia && !post.mediaHidden && (
+          <CoverButton warning={sensitivity.warning} emojis={post.emojis} onReveal={() => { sensitivity.reveal(); opener.current.focus(); }} />
+        )}
+      </div>
 
       <div className="feed-card__actions">
         {token && <LikeButton like={like} size="22" />}
@@ -131,6 +138,7 @@ function FeedCard({ post, index, token }) {
 }
 
 export function FeedPage() {
+  useDocumentTitle('Feed');
   const { user, token } = useAuth();
   const { name: siteName } = useBranding();
   const [search, setSearch] = useState('');
@@ -161,6 +169,7 @@ export function FeedPage() {
     <main>
       {/* Topbar */}
       <div className="topbar">
+        <h1 className="sr-only">Feed</h1>
         <div className="search">
           <svg aria-hidden="true"><use href="#i-search" /></svg>
           <input
@@ -188,9 +197,7 @@ export function FeedPage() {
             </div>
           )}
           {error && images.length === 0 && <LoadError error={error} onRetry={paged.reload}>The feed couldn’t be loaded.</LoadError>}
-          {error && images.length > 0 && (
-            <div className="auth-error" style={{ margin: '16px 0' }}>{error.message}</div>
-          )}
+          <FormMessage error={images.length > 0 && error?.message} boxStyle={{ margin: '16px 0' }} />
           {!loading && filtered.length === 0 && !error && (
             <div style={{ padding: '40px', textAlign: 'center', color: 'var(--muted)' }}>
               {search.trim() && images.length > 0 ? 'No matches in the photos loaded so far.' : token ? (

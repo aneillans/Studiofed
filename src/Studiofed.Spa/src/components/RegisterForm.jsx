@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { fetchInvite, fetchRegistration, resendConfirmation } from '../api/registration';
 import { fetchPolicyPage, fetchRules } from '../api/policies';
+import { FormMessage } from './FormMessage';
 import '../styles/policy-pages.css';
 
 // The sign-up form, shaped by how registration works here: open, by approval, or closed (invite links still work
@@ -44,7 +45,7 @@ export function RegisterForm({ inviteCode: initialInvite = '', onSignIn }) {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [form.inviteCode]);
 
-  if (!info) return error ? <div className="auth-error">{error}</div> : <p className="field-hint">Loading…</p>;
+  if (!info) return <><FormMessage error={error} />{!error && <p className="field-hint">Loading…</p>}</>;
 
   if (done) return <SignUpDone status={done} email={form.email} onSignIn={onSignIn} />;
 
@@ -79,7 +80,7 @@ export function RegisterForm({ inviteCode: initialInvite = '', onSignIn }) {
 
   return (
     <form onSubmit={handleSubmit}>
-      {error && <div className="auth-error">{error}</div>}
+      <FormMessage error={error} />
       {closed && !invite && (
         <div className="auth-note">
           {info.closedMessage && <p style={{ margin: '0 0 6px' }}>{info.closedMessage}</p>}

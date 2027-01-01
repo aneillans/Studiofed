@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { finishSecondFactor } from '../api/twoFactor';
 import { secondFactorInput } from '../utils/secondFactorInput';
+import { FormMessage } from './FormMessage';
 
 // The second sign-in step: a code from the authenticator app, a recovery code, or the passkey.
 // prompt is { challenge, methods, passkeyOptions } from the password step.
@@ -30,13 +31,17 @@ export function SecondFactorForm({ prompt, onSignedIn, onCancel }) {
         answer({ code });
       }}
     >
-      {state.error && <div className="auth-error">{state.error}</div>}
+      <FormMessage id="second-factor-error" error={state.error} />
       <div className="field">
         <label htmlFor="second-factor-code">{hasApp ? 'Code from your authenticator app, or a recovery code' : 'Recovery code'}</label>
         <input
           className="input"
           id="second-factor-code"
           {...secondFactorInput}
+          aria-invalid={Boolean(state.error)}
+          aria-describedby="second-factor-error"
+          // It replaces the form they just sent, so this is where they carry on.
+          // eslint-disable-next-line jsx-a11y/no-autofocus
           autoFocus={!hasPasskey}
           value={code}
           onChange={e => setCode(e.target.value)}

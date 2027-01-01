@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useFocusOnNavigation } from './hooks/useFocusOnNavigation';
 import { Navigate, Route, RouterProvider, Routes, createBrowserRouter, useLocation, useRouteError } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { BrandingProvider } from './contexts/BrandingContext';
@@ -55,6 +56,7 @@ function ShellRoutes() {
 }
 
 function Root() {
+  useFocusOnNavigation(useLocation().pathname);
   return (
     <AuthProvider>
       <BrandingProvider>

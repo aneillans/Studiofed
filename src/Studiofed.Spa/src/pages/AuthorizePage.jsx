@@ -6,6 +6,8 @@ import '../styles/authorize-page.css';
 import { BrandMark } from '../components/BrandMark';
 import { SessionNotice } from '../components/SessionNotice';
 import { useReloadOnRecovery } from '../hooks/useReloadOnRecovery';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { FormMessage } from '../components/FormMessage';
 
 const PASSED_THROUGH = ['client_id', 'redirect_uri', 'scope', 'response_type', 'code_challenge', 'code_challenge_method', 'state'];
 
@@ -19,6 +21,7 @@ export function AuthorizePage() {
     return Object.fromEntries(PASSED_THROUGH.map(k => [k, query.get(k)]).filter(([, v]) => v !== null));
   }, [location.search]);
   const [request, setRequest] = useState(null);
+  useDocumentTitle(request ? `Authorise ${request.app.name}` : 'Authorise an app');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [code, setCode] = useState('');
@@ -56,13 +59,14 @@ export function AuthorizePage() {
   }
 
   return (
-    <div className="auth-wrap">
+    <main className="auth-wrap">
+      <h1 className="sr-only">{request ? `Authorise ${request.app.name}` : 'Authorise an app'}</h1>
       <div className="auth-card authorize">
         <div className="auth-card__brand">
           <BrandMark wordClassName="auth-card__brand-word" />
         </div>
         <SessionNotice />
-        {error && <div className="auth-error">{error}</div>}
+        <FormMessage error={error} />
         {code ? (
           <div className="stack stack--sm">
             <p>Copy this code into {request?.app.name ?? 'the app'}:</p>
@@ -92,6 +96,6 @@ export function AuthorizePage() {
           </div>
         )}
       </div>
-    </div>
+    </main>
   );
 }

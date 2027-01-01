@@ -25,9 +25,11 @@ import { useBoost } from '../hooks/useBoost';
 import { usePlayback } from '../hooks/usePlayback';
 import { AnimatedBadge } from '../components/AnimatedBadge';
 import { useSensitive } from '../hooks/useSensitive';
-import { imageAlt } from '../utils/postText';
+import { imageAlt, postTitle } from '../utils/postText';
 import { useReloadOnRecovery } from '../hooks/useReloadOnRecovery';
 import { FormattedDate } from '../components/FormattedDate';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { FormMessage } from '../components/FormMessage';
 import '../styles/profile-page.css';
 import '../styles/photo-page.css';
 
@@ -92,6 +94,7 @@ export function PhotoPage({ remote = false }) {
   const boost = useBoost(post, token);
   const sensitivity = useSensitive(post);
   const mood = getDecoratorClassBySeed(id);
+  useDocumentTitle(post && post.id === id && !error ? postTitle(post) : 'Photo');
   const images = post && post.id === id ? postImages(post) : [];
   const index = Math.min(imageIndex, Math.max(0, images.length - 1));
   const image = images[index];
@@ -198,9 +201,7 @@ export function PhotoPage({ remote = false }) {
       {loading && !post && (
         <div style={{ padding: '40px', textAlign: 'center', color: 'var(--muted)' }}>Loading…</div>
       )}
-      {error && (
-        <div className="auth-error" style={{ margin: '24px' }}>{error}</div>
-      )}
+      <FormMessage error={error} boxStyle={{ margin: '24px' }} />
 
       {post && !error && (
         <div className="photo-view" data-card>
@@ -347,7 +348,7 @@ export function PhotoPage({ remote = false }) {
                 <p id="delete-detail" className="muted">
                   It is removed from {siteName}, and servers it was shared with are told to remove it. This can&apos;t be undone.
                 </p>
-                {deleteError && <div className="auth-error" role="alert">{deleteError}</div>}
+                <FormMessage error={deleteError} />
                 <div className="row">
                   <button className="btn btn--sm btn--danger" type="button" onClick={deletePost} disabled={deleting}>
                     {deleting ? 'Deleting…' : 'Delete image'}
@@ -442,7 +443,7 @@ export function PhotoPage({ remote = false }) {
               {isOwner && likersOpen && like.count > 0 && (
                 <div id="photo-likers" className="photo-likers stack stack--sm">
                   <span className="eyebrow">APPRECIATED BY</span>
-                  {likers.error && <div className="auth-error" role="alert">{likers.error}</div>}
+                  <FormMessage error={likers.error} />
                   {!likers.error && likers.id !== id && <span className="muted">Loading…</span>}
                   {likers.id === id && likers.items.map(account => (
                     <AccountCard key={`${account.kind}:${account.handle}`} account={account} compact />

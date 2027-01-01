@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { albumPath, createAlbum, listAlbums } from '../api/albums';
 import { AlbumForm } from './AlbumForm';
 import { AlbumGrid } from './AlbumGrid';
+import { FormMessage } from './FormMessage';
 
 // An account's albums, with "New album" for its owner.
 export function ProfileAlbums({ username, token, isSelf }) {
@@ -34,7 +35,7 @@ export function ProfileAlbums({ username, token, isSelf }) {
         </div>
       )}
       {creating && <AlbumForm onSubmit={create} onCancel={() => setCreating(false)} submitLabel="Create album" />}
-      {state.error && <div className="auth-error">{state.error}</div>}
+      <FormMessage error={state.error} />
       {state.loading && <div className="profile-panel-empty">Loading…</div>}
       {!state.loading && !state.error && state.albums.length === 0 && (
         <div className="profile-panel-empty">{isSelf ? 'No albums yet.' : 'No albums to show.'}</div>

@@ -15,7 +15,7 @@
   --surface-2: oklch(23% 0.009 260);
   --fg: oklch(95% 0.004 250);
   --muted: oklch(66% 0.012 255);
-  --faint: oklch(48% 0.01 255);
+  --faint: oklch(62% 0.01 255);        /* the darkest that has 4.5:1 on --surface-2, for small text */
   --border: rgba(255, 255, 255, 0.09);
   --border-strong: rgba(255, 255, 255, 0.16);
   --accent: oklch(78% 0.13 72);        /* golden-hour amber — the ONLY accent */
@@ -136,6 +136,10 @@ h1, h2, h3, h4 {
   outline-offset: 2px;
   border-radius: 4px;
 }
+
+/* Focused by useFocusOnNavigation, not by the person. */
+main:focus,
+main h1:focus { outline: none; }
 
 /* --------------------------------------------------------------------------
    3. APP SHELL — grid rail + main
@@ -801,6 +805,10 @@ img.avatar { object-fit: cover; }
   aspect-ratio: 4 / 5;
 }
 
+/* Fills the photo, whose cover (when there is one) lies over it. */
+.feed-card__open { position: absolute; inset: 0; border-radius: 0; }
+.feed-card__open:focus-visible { outline-offset: -4px; border-radius: 0; z-index: 1; }
+
 .feed-card__actions {
   display: flex;
   align-items: center;
@@ -1028,10 +1036,12 @@ img.avatar { object-fit: cover; }
   gap: 4px;
   border-bottom: 1px solid var(--border);
   margin-bottom: 24px;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
-.profile-tabs button,
 .profile-tabs a {
+  flex: none;
   padding: 14px 18px;
   font-size: 12px;
   font-weight: 550;
@@ -1039,16 +1049,17 @@ img.avatar { object-fit: cover; }
   text-transform: uppercase;
   color: var(--muted);
   border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
   transition: color 0.18s var(--ease), border-color 0.18s var(--ease);
 }
 
-.profile-tabs button:hover,
 .profile-tabs a:hover {
   color: var(--fg);
 }
 
-.profile-tabs .is-active {
+/* Drawn inside: the row scrolls, so it would cut off the ring around a link. */
+.profile-tabs a:focus-visible { outline-offset: -2px; }
+
+.profile-tabs a[aria-current="page"] {
   color: var(--fg);
   border-bottom-color: var(--fg);
 }
@@ -1161,6 +1172,7 @@ img.avatar { object-fit: cover; }
 }
 
 .field > label,
+.field > .field__label,
 .field > .stack > label {
   font-size: 11px;
   font-weight: 550;
@@ -1418,8 +1430,7 @@ img.avatar { object-fit: cover; }
 }
 
 @media (max-width: 430px) {
-  .profile-tabs button,
-  .profile-tabs a { padding: 12px 12px; flex: 1; text-align: center; }
+  .profile-tabs a { padding: 12px 12px; flex: 1 0 auto; text-align: center; }
 }
 
 /* --------------------------------------------------------------------------
@@ -1559,6 +1570,9 @@ svg:has(use[href^="#i-"]) {
   color: var(--fg);
   border-bottom-color: var(--fg);
 }
+
+/* An empty region (FormMessage) takes no room, nor a gap in a stack, but stays in the accessibility tree. */
+.form-message:empty { position: absolute; }
 
 .auth-error {
   padding: 10px 14px;
