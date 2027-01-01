@@ -133,6 +133,7 @@ public static class RemoteActorIds
         }
 
         await MoveDeliveriesAsync(db, oldUri, inboxes, row, cancellationToken);
+        await KeepReplacedAsync(db, oldUri, newUri, inboxes, now, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
         if (transaction is not null)
         {
@@ -151,16 +152,45 @@ public static class RemoteActorIds
                 : null;
     }
 
+    // So ReplacedActorIds looks for more later.
+    private static async Task KeepReplacedAsync(AppDbContext db, string oldUri, string newUri, OldInboxes inboxes, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        var earlier = await db.ReplacedActorIds.Where(x => x.OldUri == oldUri || x.OldUri == newUri || x.NewUri == oldUri).ToListAsync(cancellationToken);
+        foreach (var replaced in earlier.Where(x => x.OldUri != oldUri))
+        {
+            if (replaced.OldUri == newUri)
+            {
+                // It's back to that one.
+                db.ReplacedActorIds.Remove(replaced);
+            }
+            else
+            {
+                replaced.NewUri = newUri;
+            }
+        }
+
+        var kept = earlier.FirstOrDefault(x => x.OldUri == oldUri);
+        if (kept is null)
+        {
+            db.ReplacedActorIds.Add(kept = new ReplacedActorId { OldUri = oldUri });
+        }
+
+        (kept.NewUri, kept.OldInbox, kept.OldSharedInbox, kept.Except) = (newUri, inboxes.Inbox, inboxes.SharedInbox, [.. inboxes.Except ?? []]);
+        (kept.ReplacedUtc, kept.DueUtc) = (now, now + ReplacedActorIds.First);
+    }
+
     /// <summary>
     /// After a move: what names the actor by id, or is sent to its inbox, isn't held back by the lock on its row, so
-    /// anything saved with the old ones meanwhile goes too. The move itself is done, whatever comes of this.
+    /// anything saved with the old ones meanwhile goes too. The move itself is done, whatever comes of this. It can be
+    /// repeated, and does nothing once the old id is someone's again.
     /// </summary>
     public static async Task MoveLateAsync(AppDbContext caller, string oldUri, string newUri, OldInboxes? inboxes, IActivityPubService activityPub, HttpRequest? configured, CancellationToken cancellationToken = default)
     {
         await using var db = NewContext(caller);
         await using var transaction = db.Database.IsNpgsql() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
         await HoldActorsAsync(db, oldUri, newUri, cancellationToken);
-        if (await db.RemoteActors.FirstOrDefaultAsync(x => x.Uri == newUri, cancellationToken) is not { } current)
+        if (await db.RemoteActors.FirstOrDefaultAsync(x => x.Uri == newUri, cancellationToken) is not { } current
+            || await db.RemoteActors.AnyAsync(x => x.Uri == oldUri, cancellationToken))
         {
             return;
         }

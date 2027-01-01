@@ -582,6 +582,87 @@ public sealed class FederationHttpTests
     }
 
     [Fact]
+    public async Task WhatIsSavedAfterAMove_GoesToTheNewId_UntilAnHourLater()
+    {
+        var db = TestInbox.NewDb();
+        var post = new ImagePost();
+        db.AddRange(new LocalUser { Id = post.OwnerId, Username = "alice" }, post, OldRow());
+        await db.SaveChangesAsync();
+        var actor = Actor(Carol, "KEY");
+        await Actors(db, new Web().Page(OldCarol, actor, ActivityJson).Page(Carol, actor, ActivityJson)).GetAsync(OldCarol, refresh: true);
+        var moved = Assert.Single(db.ReplacedActorIds).ReplacedUtc;
+
+        await Late("1");
+        Assert.Equal(0, await Repeat(db, moved.AddMinutes(4)));
+        Assert.Equal(OldCarol, db.LikeActivities.Single().RemoteActorId);
+        Assert.Equal(1, await Repeat(db, moved.AddMinutes(5)));
+        Assert.Equal(Carol, db.LikeActivities.Single().RemoteActorId);
+        Assert.Equal($"{Carol}/inbox", db.FederatedActivities.Single().DestinationInbox);
+
+        db.LikeActivities.RemoveRange(db.LikeActivities);
+        db.FederatedActivities.RemoveRange(db.FederatedActivities);
+        await Late("2");
+        Assert.Equal(0, await Repeat(db, moved.AddMinutes(59)));
+        Assert.Equal(1, await Repeat(db, moved.AddMinutes(60)));
+        Assert.Equal(Carol, db.LikeActivities.Single().RemoteActorId);
+        Assert.Empty(db.ReplacedActorIds);
+
+        async Task Late(string id)
+        {
+            db.AddRange(new LikeActivity { PostId = post.Id, RemoteActorId = OldCarol, ActivityId = id },
+                new FederatedActivity { ActivityId = id, Username = "alice", Type = "Create", PayloadJson = "{}", Direction = ActivityDirection.Outbound, DestinationInbox = $"{OldCarol}/inbox" });
+            await db.SaveChangesAsync();
+        }
+    }
+
+    [Fact]
+    public async Task WhatIsSavedForSomeoneNewUnderAnOldId_IsLeftAlone()
+    {
+        var db = TestInbox.NewDb();
+        var post = new ImagePost();
+        db.AddRange(new LocalUser { Id = post.OwnerId, Username = "alice" }, post, new RemoteActor { Uri = Carol, Inbox = $"{Carol}/inbox" }, new RemoteActor { Uri = OldCarol, Inbox = $"{OldCarol}/inbox" },
+            new ReplacedActorId { OldUri = OldCarol, NewUri = Carol, OldInbox = $"{OldCarol}/inbox" }, new LikeActivity { PostId = post.Id, RemoteActorId = OldCarol, ActivityId = "1" });
+        await db.SaveChangesAsync();
+
+        await Repeat(db, DateTimeOffset.UtcNow);
+
+        Assert.Equal(OldCarol, db.LikeActivities.Single().RemoteActorId);
+        Assert.Empty(db.ReplacedActorIds);
+    }
+
+    [Fact]
+    public async Task AnActorMovedAgain_IsLookedForUnderEachOldId_ButNotTheOneItHasNow()
+    {
+        const string third = "https://remote.example/3/carol";
+        var db = TestInbox.NewDb();
+        db.Add(OldRow());
+        await db.SaveChangesAsync();
+        foreach (var (from, to) in new[] { (OldCarol, Carol), (Carol, third) })
+        {
+            await Move(from, to);
+        }
+
+        Assert.Equal([(OldCarol, third), (Carol, third)], db.ReplacedActorIds.AsEnumerable().Select(x => (x.OldUri, x.NewUri)).OrderByDescending(x => x.OldUri == OldCarol));
+
+        await Move(third, OldCarol);
+        Assert.Equal([(third, OldCarol), (Carol, OldCarol)], db.ReplacedActorIds.AsEnumerable().Select(x => (x.OldUri, x.NewUri)).OrderByDescending(x => x.OldUri == third));
+
+        async Task Move(string from, string to)
+        {
+            await RemoteActorIds.MoveAsync(db, from, new RemoteActor { Uri = to, Username = "carol", Domain = "remote.example", Inbox = $"{to}/inbox" }, new ActivityPubService(InteractionKit.Options()), null, []);
+            db.ChangeTracker.Clear();
+        }
+    }
+
+    private static async Task<int> Repeat(AppDbContext db, DateTimeOffset now)
+    {
+        var options = InteractionKit.Options();
+        var count = await new ReplacedActorIds(db, options, new PublicUrls(options), NullLogger<ReplacedActorIds>.Instance).RepeatDueAsync(now);
+        db.ChangeTracker.Clear();
+        return count;
+    }
+
+    [Fact]
     public async Task WhatIsSavedDuringAMove_GoesToTheNewId_WhenTheRequestIsGivenUp()
     {
         using var request = new CancellationTokenSource();

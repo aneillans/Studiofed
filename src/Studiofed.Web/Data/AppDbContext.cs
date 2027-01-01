@@ -50,6 +50,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<FollowRequest> FollowRequests => Set<FollowRequest>();
     public DbSet<RemoteActor> RemoteActors => Set<RemoteActor>();
     public DbSet<RemoteActorAlias> RemoteActorAliases => Set<RemoteActorAlias>();
+    public DbSet<ReplacedActorId> ReplacedActorIds => Set<ReplacedActorId>();
     public DbSet<InstanceKey> InstanceKeys => Set<InstanceKey>();
     public DbSet<RemoteFollow> RemoteFollows => Set<RemoteFollow>();
     public DbSet<BlockedDomain> BlockedDomains => Set<BlockedDomain>();
@@ -464,6 +465,14 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
                 .WithMany()
                 .HasForeignKey(x => x.RemoteActorId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ReplacedActorId>(entity =>
+        {
+            entity.HasKey(x => x.OldUri);
+            entity.HasIndex(x => x.DueUtc);
+            entity.Property(x => x.OldUri).HasMaxLength(2048);
+            entity.Property(x => x.NewUri).HasMaxLength(2048);
         });
 
         modelBuilder.Entity<RemoteBoost>(entity =>

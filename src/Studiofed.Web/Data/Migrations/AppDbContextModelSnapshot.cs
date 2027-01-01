@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20270101203041_RemoteActorAliases";
+    public override string LastMigrationId => "20270101203156_ReplacedActorIds";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1953,6 +1953,40 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("RemotePostId", "Position");
 
                 b.ToTable("RemotePostMedia");
+            });
+
+        modelBuilder.Entity("Studiofed.Web.Models.ReplacedActorId", b =>
+            {
+                b.Property<string>("OldUri")
+                    .HasMaxLength(2048)
+                    .HasColumnType("character varying(2048)");
+
+                b.Property<DateTimeOffset>("DueUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.PrimitiveCollection<List<string>>("Except")
+                    .IsRequired()
+                    .HasColumnType("text[]");
+
+                b.Property<string>("NewUri")
+                    .IsRequired()
+                    .HasMaxLength(2048)
+                    .HasColumnType("character varying(2048)");
+
+                b.Property<string>("OldInbox")
+                    .HasColumnType("text");
+
+                b.Property<string>("OldSharedInbox")
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("ReplacedUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("OldUri");
+
+                b.HasIndex("DueUtc");
+
+                b.ToTable("ReplacedActorIds");
             });
 
         modelBuilder.Entity("Studiofed.Web.Models.ServerFailure", b =>
