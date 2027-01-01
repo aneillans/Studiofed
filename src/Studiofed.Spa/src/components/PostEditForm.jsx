@@ -75,11 +75,6 @@ export function PostEditForm({ post, token, onSaved, onCancel }) {
 
   async function save(e) {
     e.preventDefault();
-    if (!caption.trim()) {
-      setError('A caption is required.');
-      return;
-    }
-
     const changed = changes();
     if (Object.keys(changed).length === 0) {
       onCancel();
@@ -106,7 +101,7 @@ export function PostEditForm({ post, token, onSaved, onCancel }) {
   return (
     <form className="post-edit stack stack--md" onSubmit={save} aria-label="Edit image details">
       <div className="field">
-        <label htmlFor="edit-caption">Caption</label>
+        <label htmlFor="edit-caption">Caption <span className="muted">(optional)</span></label>
         <textarea
           className="input"
           id="edit-caption"
