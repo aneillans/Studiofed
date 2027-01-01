@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 import { act, render } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { RouterProvider, createMemoryRouter } from 'react-router-dom';
 import { AuthProvider } from '../../src/Studiofed.Spa/src/contexts/AuthContext';
 import { BrandingProvider } from '../../src/Studiofed.Spa/src/contexts/BrandingContext';
 import { ToastProvider } from '../../src/Studiofed.Spa/src/contexts/ToastContext';
@@ -55,16 +55,15 @@ export function held() {
 
 export const offline = () => Promise.reject(new TypeError('Failed to fetch'));
 
-// The providers a page needs. signedIn saves a token first; the test serves /auth/me.
+// The router and providers a page needs. at is the address, or the history that leads to it. signedIn saves a token first; the test serves /auth/me.
 export function renderPage(ui, { at = '/', signedIn = false } = {}) {
   if (signedIn) window.localStorage.setItem('studiofed_token', 'token');
-  return render(
-    <MemoryRouter initialEntries={[at]}>
-      <AuthProvider>
-        <BrandingProvider>
-          <ToastProvider>{ui}</ToastProvider>
-        </BrandingProvider>
-      </AuthProvider>
-    </MemoryRouter>
+  const element = (
+    <AuthProvider>
+      <BrandingProvider>
+        <ToastProvider>{ui}</ToastProvider>
+      </BrandingProvider>
+    </AuthProvider>
   );
+  return render(<RouterProvider router={createMemoryRouter([{ path: '*', element }], { initialEntries: [at].flat() })} />);
 }

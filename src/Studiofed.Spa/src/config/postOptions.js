@@ -3,6 +3,18 @@ export const MAX_CAPTION_LENGTH = 2200;
 export const MAX_ALT_TEXT_LENGTH = 1500;
 export const MAX_COMMENT_LENGTH = 1000;
 export const MAX_CONTENT_WARNING_LENGTH = 500;
+
+// The formats the server takes (ImageFormats there). Some browsers give a file of the less common ones no type, so their
+// extensions are listed too; the server goes by the file's contents.
+export const IMAGE_FORMATS = 'JPEG, PNG, GIF, WebP, AVIF, HEIC or TIFF';
+export const IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.avif', '.heic', '.heif', '.tif', '.tiff'];
+export const IMAGE_ACCEPT = ['image/*', ...IMAGE_EXTENSIONS].join();
+
+export function mayBeImage(file) {
+  const name = file.name.toLowerCase();
+  return file.type ? file.type.startsWith('image/') : IMAGE_EXTENSIONS.some(x => name.endsWith(x));
+}
+
 export const MAX_TAGS = 10;
 export const MAX_TAG_LENGTH = 30;
 

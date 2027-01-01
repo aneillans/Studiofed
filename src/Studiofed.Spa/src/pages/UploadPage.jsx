@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useBlocker, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, getAuthBase } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { send } from '../api/request';
-import { MAX_ALT_TEXT_LENGTH, MAX_CAPTION_LENGTH } from '../config/postOptions';
+import { IMAGE_ACCEPT, IMAGE_FORMATS, MAX_ALT_TEXT_LENGTH, MAX_CAPTION_LENGTH, mayBeImage } from '../config/postOptions';
 import { DEFAULT_POST_LIMITS, fetchPostLimits } from '../api/posts';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EmojiButton } from '../components/EmojiButton';
 import { AccountLoading } from '../components/SessionNotice';
 import { LicensePicker, SensitivityFields, TagInput, VisibilityPicker } from '../components/PostFields';
@@ -29,6 +30,14 @@ async function fetchOriginals(copy, token, signal) {
     const extension = blob.type.split('/')[1]?.replace('jpeg', 'jpg') || 'jpg';
     return { file: new File([blob], `image-${i + 1}.${extension}`, { type: blob.type }), altText: image.altText };
   }));
+}
+
+// An image about to be posted, or a note where this browser can't show its format (HEIC, in most).
+function Preview({ item, alt, note }) {
+  const [failed, setFailed] = useState(false);
+  return failed
+    ? <span className="upload-nopreview">{note}</span>
+    : <img src={item.previewUrl} alt={alt} onError={() => setFailed(true)} />;
 }
 
 export function UploadPage() {
@@ -136,12 +145,32 @@ function UploadForm() {
   const current = items[Math.min(selected, items.length - 1)];
   const room = limits.maxImagesPerPost - items.length;
 
+  // While there's a draft to lose, leaving asks first. Publishing carries on after leaving for another page here, but
+  // not after leaving the site.
+  const hasDraft = !published && (items.length > 0 || tags.length > 0 || Boolean(caption.trim() || contentWarning.trim()));
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => hasDraft && !submitting && currentLocation.pathname !== nextLocation.pathname);
+  useEffect(() => {
+    if (!hasDraft) return undefined;
+    const ask = event => event.preventDefault();
+    window.addEventListener('beforeunload', ask);
+    return () => window.removeEventListener('beforeunload', ask);
+  }, [hasDraft]);
+
+  // Back to where the person was, or home when this page was the first.
+  function discard() {
+    if (location.key === 'default') navigate('/');
+    else navigate(-1);
+  }
+
   function addFiles(fileList) {
-    const files = Array.from(fileList || []).filter(f => f.type.startsWith('image/'));
+    const given = Array.from(fileList || []);
     if (fileInputRef.current) fileInputRef.current.value = '';
-    if (files.length === 0) return;
+    if (given.length === 0) return;
 
     const problems = [];
+    const files = given.filter(mayBeImage);
+    const others = given.filter(f => !files.includes(f));
+    if (others.length) problems.push(`Not added: ${others.map(f => f.name).join(', ')}. Images can be ${IMAGE_FORMATS}.`);
     const tooLarge = files.filter(f => f.size > limits.maxFileBytes);
     if (tooLarge.length) {
       problems.push(`${tooLarge.map(f => f.name).join(', ')} ${tooLarge.length === 1 ? 'is' : 'are'} over the ${formatUploadLimit(limits.maxFileBytes)} limit.`);
@@ -261,7 +290,7 @@ function UploadForm() {
             className="btn btn--ghost"
             type="button"
             disabled={submitting || Boolean(published)}
-            onClick={() => navigate(-1)}
+            onClick={discard}
           >
             Discard
           </button>
@@ -277,7 +306,7 @@ function UploadForm() {
       </header>
 
       <div className="upload-wrap">
-        {error && <div className="auth-error" style={{ marginBottom: '16px' }}>{error}</div>}
+        {error && <div className="auth-error" role="alert" style={{ marginBottom: '16px' }}>{error}</div>}
         {earlierPost && (
           <div className="auth-error" role="alert">
             An earlier try had already published this post, so your latest changes may not be in it.{' '}
@@ -305,7 +334,7 @@ function UploadForm() {
                 <span><strong>Drag images here</strong></span>
                 <span className="muted">or <span style={{ color: 'var(--accent)', textDecoration: 'underline', textUnderlineOffset: '2px' }}>browse your files</span></span>
                 <span className="field-hint">
-                  JPEG, PNG, WebP · up to {limits.maxImagesPerPost} images, {formatUploadLimit(limits.maxFileBytes)} each
+                  {IMAGE_FORMATS} · up to {limits.maxImagesPerPost} images, {formatUploadLimit(limits.maxFileBytes)} each
                 </span>
               </label>
             ) : (
@@ -321,7 +350,7 @@ function UploadForm() {
                   className="photo upload-preview"
                   style={{ aspectRatio: '3/2' }}
                 >
-                  <img src={current.previewUrl} alt={`Preview of image ${selected + 1}`} />
+                  <Preview key={current.key} item={current} alt={`Preview of image ${selected + 1}`} note="This browser can’t preview this format. It can still be published." />
                 </div>
                 <div className="row spread upload-file-row" style={{ marginTop: '12px' }}>
                   <span className="upload-filename">
@@ -356,7 +385,7 @@ function UploadForm() {
                         aria-current={index === selected ? 'true' : undefined}
                         onClick={() => setSelected(index)}
                       >
-                        <img src={item.previewUrl} alt="" />
+                        <Preview item={item} alt="" note={item.file.name} />
                         {index === 0 && items.length > 1 && <span className="upload-thumb__cover">Cover</span>}
                         {!item.altText.trim() && <span className="upload-thumb__noalt" title="No alt text yet">ALT</span>}
                       </button>
@@ -388,7 +417,7 @@ function UploadForm() {
               ref={fileInputRef}
               type="file"
               id="file-input"
-              accept="image/*"
+              accept={IMAGE_ACCEPT}
               multiple
               className="sr-only"
               onChange={e => addFiles(e.target.files)}
@@ -452,10 +481,29 @@ function UploadForm() {
         </div>
       </div>
 
+      {blocker.state === 'blocked' && (
+        <ConfirmDialog title="Discard this post?" confirmLabel="Discard" cancelLabel="Keep editing" onConfirm={() => blocker.proceed()} onCancel={() => blocker.reset()}>
+          <p>It hasn’t been published. Its images and text will be lost.</p>
+        </ConfirmDialog>
+      )}
+
       <style>{`
         .topbar__actions .btn:disabled { opacity: 0.55; cursor: default; }
         .upload-wrap { padding: 24px; max-width: 1200px; margin-inline: auto; }
         .upload-preview img { object-fit: contain; }
+        .upload-nopreview {
+          position: absolute;
+          inset: 0;
+          display: grid;
+          place-items: center;
+          padding: 8px;
+          overflow: hidden;
+          overflow-wrap: anywhere;
+          text-align: center;
+          font-size: 14px;
+          color: var(--muted);
+        }
+        .upload-thumb .upload-nopreview { font-size: 10px; }
         .upload-grid {
           display: grid;
           grid-template-columns: 46% 1fr;
