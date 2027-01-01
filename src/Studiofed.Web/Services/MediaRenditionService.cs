@@ -193,9 +193,15 @@ public sealed class MediaRenditionService(IMediaStorage storage, IImageProcessor
 
             foreach (var (width, animated) in missing)
             {
-                var rendition = animated
-                    ? processor.CreateAnimatedRendition(source, width, watermark)
-                    : processor.CreateRendition(source, width, watermark);
+                byte[]? rendition;
+                // A turn for each, so uploads get theirs in between.
+                using (await LargeImages.EnterAsync(processor, source, patience: null, cancellationToken))
+                {
+                    rendition = animated
+                        ? processor.CreateAnimatedRendition(source, width, watermark)
+                        : processor.CreateRendition(source, width, watermark);
+                }
+
                 if (rendition is null)
                 {
                     // A still that fails means the original isn't a decodable image, so no width will work. A moving

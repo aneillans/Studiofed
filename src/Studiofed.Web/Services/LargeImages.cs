@@ -14,28 +14,29 @@ public static class LargeImages
 
     private static readonly SemaphoreSlim Turns = new(1);
 
-    /// <summary>
-    /// Waits for a turn when the image needs one. Dispose what it returns once done; null when it didn't need one.
-    /// <paramref name="fullSize"/> is for work that holds the whole picture uncompressed, as well as what decoding it takes.
-    /// </summary>
-    public static IDisposable? Enter(byte[] image, bool fullSize = false)
-    {
-        using var stream = new MemoryStream(image, writable: false);
-        return Enter(stream, fullSize);
-    }
+    /// <summary>How long a request waits for a turn before it's refused, well within what a proxy waits for an answer.</summary>
+    public static readonly TimeSpan RequestPatience = TimeSpan.FromSeconds(30);
 
-    /// <summary>As <see cref="Enter(byte[], bool)"/>, leaving the stream back at its start.</summary>
-    public static IDisposable? Enter(Stream image, bool fullSize = false)
+    /// <summary>
+    /// Waits for a turn when the image needs one. Dispose what it returns once done; null when it didn't need one. Take
+    /// it before any work that decodes an image (<see cref="IImageProcessor"/> doesn't), once for all the work on it: a
+    /// second while holding the first would wait for ever. <paramref name="toJpeg"/> is for converting, which takes more.
+    /// With <paramref name="patience"/>, an <see cref="ImagesBusyException"/> ends the wait after that long.
+    /// </summary>
+    public static Task<IDisposable?> EnterAsync(IImageProcessor processor, byte[] image, TimeSpan? patience, CancellationToken cancellationToken)
+        => EnterAsync(processor, new MemoryStream(image, writable: false), patience, cancellationToken);
+
+    /// <summary>As above, leaving the stream back at its start.</summary>
+    public static async Task<IDisposable?> EnterAsync(IImageProcessor processor, Stream image, TimeSpan? patience, CancellationToken cancellationToken, bool toJpeg = false)
     {
-        var bytes = WorkingBytes(image, fullSize);
+        var bytes = processor.EstimateMemory(image, toJpeg);
         image.Position = 0;
         if (bytes < TurnBytes)
         {
             return null;
         }
 
-        Turns.Wait();
-        return new Turn();
+        return await Turns.WaitAsync(patience ?? Timeout.InfiniteTimeSpan, cancellationToken) ? new Turn() : throw new ImagesBusyException();
     }
 
     /// <summary>As <see cref="WorkingBytes(Image, bool)"/>, reading the header from the image's own bytes.</summary>
@@ -122,3 +123,6 @@ public static class LargeImages
         }
     }
 }
+
+/// <summary>Too many large images are being worked on to take another now.</summary>
+public sealed class ImagesBusyException() : Exception("Too many large images are waiting to be read.");

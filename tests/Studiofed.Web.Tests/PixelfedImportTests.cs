@@ -57,7 +57,7 @@ public sealed class PixelfedImportTests
         var bea = await kit.Db.LocalUsers.SingleAsync(x => x.Username == "bea");
         Assert.False(bea.AutoApproveFollows);
         Assert.Equal(UserRole.User, bea.Role);
-        Assert.Contains(report.Warnings, x => x.Contains("bea") && x.Contains("two-factor"));
+        Assert.Contains(report.Warnings, x => x.Contains("bea") && x.Contains("two-factor") && x.Contains("set it up again"));
     }
 
     [Fact]
@@ -135,6 +135,31 @@ public sealed class PixelfedImportTests
         Assert.Equal(1, report.Skipped["posts: text only"]);
         Assert.Equal(3, report.Count("posts"));
         Assert.Equal(4, report.Count("images"));
+    }
+
+    [Fact]
+    public async Task Import_BringsBoostsByAccountsHere_Once_WithoutSendingThem()
+    {
+        var kit = new Kit();
+        var data = Sample();
+        var daves = data.Statuses.Single(x => x.ReblogOfId is not null);
+        data.Statuses.AddRange(
+        [
+            daves with { Id = 3001, ProfileId = Bea, Uri = null, CreatedAt = At(2025, 4, 6) },
+            daves with { Id = 3002, ProfileId = Bea, Uri = null, CreatedAt = At(2025, 4, 7) },
+            daves with { Id = 3003, ProfileId = Bea, Uri = null, ReblogOfId = 1002 }
+        ]);
+
+        await kit.RunAsync(data);
+        await kit.RunAsync(data);
+
+        var bea = await kit.Db.LocalUsers.SingleAsync(x => x.Username == "bea");
+        var boost = await kit.Db.AnnounceActivities.SingleAsync(x => x.LocalUserId != null);
+        Assert.Equal(bea.Id, boost.LocalUserId);
+        Assert.Equal((await kit.Db.ImagePosts.SingleAsync(x => x.LegacyUri == $"{Base}/p/andy/1000")).Id, boost.PostId);
+        Assert.Equal($"{Base}/p/bea/3001/activity", boost.ActivityId);
+        Assert.Equal(At(2025, 4, 6), boost.CreatedUtc);
+        Assert.DoesNotContain(await kit.Db.FederatedActivities.ToListAsync(), x => x.Type == "Announce");
     }
 
     [Fact]

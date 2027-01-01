@@ -271,11 +271,11 @@ public sealed class SubmissionKeysTests
         Assert.True((await kit.StatusAsync(alice, "k1", body)).Replayed);
 
         // It and its file go with the expired ones.
-        taken.CreatedUtc = DateTimeOffset.UtcNow - MediaUploads.Lifetime;
+        taken.CreatedUtc = DateTimeOffset.UtcNow - MediaUploads.Lifetime - TimeSpan.FromHours(2);
         await db.SaveChangesAsync();
-        await uploads.UploadAsync(alice.Id, MastodonApiTests.Photo(), null);
+        Assert.Equal(1, await uploads.RemoveExpiredAsync());
         Assert.False(kit.Storage.Objects.ContainsKey(taken.ObjectKey));
-        Assert.NotEqual(taken.Id, (await db.PendingMedia.SingleAsync()).Id);
+        Assert.Empty(db.PendingMedia);
     }
 
     [Theory]

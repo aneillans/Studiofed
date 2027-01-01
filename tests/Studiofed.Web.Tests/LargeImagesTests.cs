@@ -1,4 +1,6 @@
+using Studiofed.Web.Options;
 using Studiofed.Web.Services;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 using NetVips;
 
@@ -72,45 +74,67 @@ public sealed class LargeImagesTests
             small = image.JpegsaveBuffer(interlace: true);
         }
 
-        Assert.Null(LargeImages.Enter(ordinary));
-        Assert.Null(LargeImages.Enter(small));
+        using var nothing = new CancellationTokenSource();
+        Assert.Null(await LargeImages.EnterAsync(_vips, ordinary, null, nothing.Token));
+        Assert.Null(await LargeImages.EnterAsync(_vips, small, null, nothing.Token));
 
-        Task<byte[]?> rendition;
-        Task<string?> hash;
-        using (var turn = await Task.Run(() => LargeImages.Enter(progressive)).WaitAsync(Patience))
+        using (var turn = await EnterAsync(progressive))
         {
             Assert.NotNull(turn);
-            rendition = Task.Run(() => _vips.CreateRendition(progressive, 480));
-            hash = Task.Run(() => _vips.ComputeBlurHash(new MemoryStream(progressive)));
 
             // These go ahead while the turn is taken.
-            Assert.NotNull(await Task.Run(() => _vips.CreateRendition(ordinary, 480)).WaitAsync(Patience));
-            Assert.NotNull(await Task.Run(() => _vips.CreateSquare(small, 100)).WaitAsync(Patience));
-            await Task.Delay(300);
-            Assert.False(rendition.IsCompleted);
-            Assert.False(hash.IsCompleted);
+            Assert.Null(await EnterAsync(ordinary));
+            Assert.Null(await EnterAsync(small));
+
+            // Waiting holds no thread, and ends with the request or its patience.
+            var waiting = LargeImages.EnterAsync(_vips, progressive, null, nothing.Token);
+            await Assert.ThrowsAsync<ImagesBusyException>(() => LargeImages.EnterAsync(_vips, progressive, TimeSpan.FromMilliseconds(50), CancellationToken.None));
+            Assert.False(waiting.IsCompleted);
+            await nothing.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
         }
 
-        Assert.NotNull(await rendition.WaitAsync(Patience));
-        Assert.NotNull(await hash.WaitAsync(Patience));
+        // Neither of those kept a place.
+        using var next = await EnterAsync(progressive);
+        Assert.NotNull(next);
     }
 
     [Fact]
-    public async Task ATurn_IsGivenBack_WhenAnImageCantBeDecoded()
+    public async Task EachUpload_TakesOneTurn_AndGivesItBack()
     {
-        // The header reads as a large progressive JPEG; nothing after it does.
-        byte[] cut;
-        using (var image = Image.Black(7000, 6000, bands: 3).Copy(interpretation: Enums.Interpretation.Srgb))
-        {
-            cut = image.JpegsaveBuffer(interlace: true)[..2000];
-        }
+        // Needing a second turn while holding the first would never finish.
+        var large = new FakeImageProcessor { Memory = LargeImages.TurnBytes, ConversionMemory = LargeImages.TurnBytes, ContentType = "image/heic", Animated = true };
+        var file = new FormFile(new MemoryStream([1, 2, 3]), 0, 3, "file", "photo.heic");
+        using var db = TestInbox.NewDb();
+        var uploads = new MediaUploads(db, new InMemoryMediaStorage(), Microsoft.Extensions.Options.Options.Create(new PostOptions { MaxDecodeBytes = long.MaxValue }), NullLogger<MediaUploads>.Instance, large);
 
-        for (var i = 0; i < 3; i++)
+        for (var i = 0; i < 2; i++)
         {
-            await Task.Run(() => _vips.CreateRendition(cut, 480)).WaitAsync(Patience);
-            await Task.Run(() => _vips.ConvertToJpeg("not an image"u8.ToArray())).WaitAsync(Patience);
+            Assert.NotNull(await Avatars.CreateAsync(large, [1], Patience, default).WaitAsync(Patience));
+            Assert.NotNull(await ProfileHeaders.CreateAsync(large, [1], Patience, default).WaitAsync(Patience));
+            // Converted, then given a blurhash.
+            var (media, error) = await uploads.UploadAsync(Guid.NewGuid(), file, null).WaitAsync(Patience);
+            Assert.Null(error);
+            Assert.NotNull(media);
         }
     }
+
+    [Fact]
+    public async Task WaitingUploads_HoldNoThreads()
+    {
+        var large = new FakeImageProcessor { Memory = LargeImages.TurnBytes };
+        using var turn = await LargeImages.EnterAsync(large, [1], Patience, default);
+        using var gone = new CancellationTokenSource();
+
+        // None of these would return if it blocked: they're all started from this one thread.
+        var waiting = Enumerable.Range(0, 200).Select(_ => LargeImages.EnterAsync(large, [1], null, gone.Token)).ToList();
+
+        Assert.All(waiting, x => Assert.False(x.IsCompleted));
+        await gone.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.WhenAll(waiting));
+    }
+
+    private Task<IDisposable?> EnterAsync(byte[] image) => LargeImages.EnterAsync(_vips, image, Patience, CancellationToken.None);
 
     private static long Bytes(byte[] image)
     {

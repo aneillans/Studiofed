@@ -158,6 +158,7 @@ public sealed class ApiProfileController(
     internal const long MaxPictureBytes = 10_000_000;
 
     [HttpPost("image")]
+    [TypeFilter<UploadLimitFilter>]
     [RequestSizeLimit(MaxPictureBytes)]
     public async Task<IActionResult> UploadProfileImage([FromForm] IFormFile file, CancellationToken cancellationToken)
     {
@@ -196,7 +197,7 @@ public sealed class ApiProfileController(
             return (null, tooLarge);
         }
 
-        return Avatars.Create(imageProcessor, buffer.ToArray()) is { } pictures
+        return await Avatars.CreateAsync(imageProcessor, buffer.ToArray(), LargeImages.RequestPatience, cancellationToken) is { } pictures
             ? (await Avatars.SaveAsync(mediaStorage, pictures, cancellationToken), null)
             : (null, "file must be an image.");
     }
@@ -228,6 +229,7 @@ public sealed class ApiProfileController(
     /// servers, as a new avatar does.
     /// </summary>
     [HttpPost("header")]
+    [TypeFilter<UploadLimitFilter>]
     [RequestSizeLimit(MaxPictureBytes)]
     public async Task<IActionResult> UploadHeader([FromForm] IFormFile file, CancellationToken cancellationToken)
     {
@@ -262,7 +264,7 @@ public sealed class ApiProfileController(
             return (null, tooLarge);
         }
 
-        return ProfileHeaders.Create(imageProcessor, buffer.ToArray()) is { } picture
+        return await ProfileHeaders.CreateAsync(imageProcessor, buffer.ToArray(), LargeImages.RequestPatience, cancellationToken) is { } picture
             ? (await ProfileHeaders.SaveAsync(mediaStorage, picture, cancellationToken), null)
             : (null, "file must be an image.");
     }

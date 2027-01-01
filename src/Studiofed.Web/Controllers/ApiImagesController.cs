@@ -107,6 +107,7 @@ public sealed class ApiImagesController : ControllerBase
     /// answers with the post already made, or 410 if that has been deleted (see <see cref="SubmissionKeys"/>).
     /// </summary>
     [HttpPost]
+    [TypeFilter<UploadLimitFilter>]
     [RequestSizeLimit(PostOptions.MaxRequestBytes)]
     [RequestFormLimits(MultipartBodyLengthLimit = PostOptions.MaxRequestBytes)]
     public async Task<IActionResult> Upload(
@@ -325,6 +326,9 @@ public sealed class ApiImagesController : ControllerBase
     // The JPEG stands in for the upload, under the same name with a .jpg extension. Null when it can't be decoded.
     private static async Task<IFormFile?> ConvertToJpegAsync(IImageProcessor imageProcessor, IFormFile upload, CancellationToken cancellationToken)
     {
+        // The file is only read into memory once it's this one's turn.
+        await using var header = upload.OpenReadStream();
+        using var turn = await LargeImages.EnterAsync(imageProcessor, header, LargeImages.RequestPatience, cancellationToken, toJpeg: true);
         using var buffer = new MemoryStream();
         await upload.CopyToAsync(buffer, cancellationToken);
         if (imageProcessor.ConvertToJpeg(buffer.ToArray()) is not { } jpeg)

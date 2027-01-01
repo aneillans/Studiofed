@@ -18,10 +18,14 @@ public static class Avatars
 
     public sealed record Pictures(byte[] Large, byte[] Small);
 
-    public static Pictures? Create(IImageProcessor processor, byte[] image)
-        => processor.CreateSquare(image, Size) is { } large && processor.CreateSquare(image, SmallSize) is { } small
+    /// <summary>Makes both pictures, or null when the image can't be read. <paramref name="patience"/>: see <see cref="LargeImages"/>.</summary>
+    public static async Task<Pictures?> CreateAsync(IImageProcessor processor, byte[] image, TimeSpan? patience, CancellationToken cancellationToken)
+    {
+        using var turn = await LargeImages.EnterAsync(processor, image, patience, cancellationToken);
+        return processor.CreateSquare(image, Size) is { } large && processor.CreateSquare(image, SmallSize) is { } small
             ? new Pictures(large, small)
             : null;
+    }
 
     /// <summary>Stores both pictures and returns the key to keep on the account.</summary>
     public static async Task<string> SaveAsync(IMediaStorage storage, Pictures pictures, CancellationToken cancellationToken)
@@ -91,7 +95,7 @@ public sealed class AvatarBackfill(AppDbContext db, IMediaStorage storage, IImag
 
             using var buffer = new MemoryStream();
             await original.Content.CopyToAsync(buffer, cancellationToken);
-            if (Avatars.Create(processor, buffer.ToArray()) is not { } pictures)
+            if (await Avatars.CreateAsync(processor, buffer.ToArray(), patience: null, cancellationToken) is not { } pictures)
             {
                 // Not an image we can read: left as it is, and tried again on the next start.
                 logger.LogWarning("Could not shrink the avatar of {Username}", user.Username);

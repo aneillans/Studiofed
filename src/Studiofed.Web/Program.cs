@@ -35,6 +35,8 @@ builder.Services.AddControllers(options =>
     options.Filters.Add<Studiofed.Web.Middleware.AppScopeFilter>();
     options.Filters.Add<Studiofed.Web.Middleware.MovedAccountFilter>();
     options.Filters.Add<Studiofed.Web.Middleware.TwoFactorEnrolmentFilter>();
+    options.Filters.Add<Studiofed.Web.Middleware.ImagesBusyFilter>();
+    options.ModelBinderProviders.Insert(0, new UtcDateBinderProvider());
 });
 builder.Services.AddScoped<Studiofed.Web.Middleware.MovedAccountFilter>();
 builder.Services.AddScoped<Studiofed.Web.Middleware.AppScopeFilter>();
@@ -135,6 +137,7 @@ builder.Services.AddScoped<MastodonInstance>();
 builder.Services.AddScoped<MastodonEntities>();
 builder.Services.AddScoped<MastodonLookup>();
 builder.Services.AddScoped<MediaUploads>();
+builder.Services.AddHostedService<MediaUploadCleanupService>();
 builder.Services.AddScoped<SubmissionKeys>();
 builder.Services.AddHostedService<SubmissionKeyCleanupService>();
 builder.Services.AddScoped<InstanceStatistics>();
@@ -168,7 +171,9 @@ builder.Services.AddOptions<PostOptions>()
     .Validate(o => o.MaxFileBytes is > 0 and <= PostOptions.MaxRequestBytes, "Posts:MaxFileBytes must be positive and at most 256 MB.")
     .Validate(o => o.MaxPixels > 0, "Posts:MaxPixels must be positive.")
     .Validate(o => o.MaxDecodeBytes > 0, "Posts:MaxDecodeBytes must be positive.")
+    .Validate(o => o.UploadsPerHalfHour >= 0, "Posts:UploadsPerHalfHour can't be negative.")
     .ValidateOnStart();
+builder.Services.AddSingleton<UploadLimits>();
 builder.Services.AddSingleton<FederationWorkerStatus>();
 builder.Services.AddHostedService<FederationDeliveryBackgroundService>();
 builder.Services.AddHostedService<RemoteBackfillService>();
