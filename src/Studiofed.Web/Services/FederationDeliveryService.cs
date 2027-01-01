@@ -1,3 +1,4 @@
+using System.Globalization;
 using Studiofed.Web.Telemetry;
 using System.Diagnostics;
 using System.Text;
@@ -171,7 +172,7 @@ public sealed class FederationDeliveryService(
 
             if (success)
             {
-                await activityRepository.MarkDeliveredAsync(activity.Id, true, statusCode.ToString(), cancellationToken);
+                await activityRepository.MarkDeliveredAsync(activity.Id, true, statusCode.ToString(CultureInfo.InvariantCulture), cancellationToken);
                 Record(span, "delivered", null);
                 logger.LogInformation("Successfully delivered activity {ActivityId} to {Inbox} (attempt {Attempt})",
                     activity.ActivityId, activity.DestinationInbox, activity.DeliveryAttempts + 1);
@@ -179,7 +180,7 @@ public sealed class FederationDeliveryService(
             }
             else
             {
-                await FailedAsync(activity, span, $"HTTP {statusCode}", statusCode.ToString(), null, DeliveryRetries.IsPermanent(response.StatusCode), cancellationToken);
+                await FailedAsync(activity, span, $"HTTP {statusCode}", statusCode.ToString(CultureInfo.InvariantCulture), null, DeliveryRetries.IsPermanent(response.StatusCode), cancellationToken);
             }
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)

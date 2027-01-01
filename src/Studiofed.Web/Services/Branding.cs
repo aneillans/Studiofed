@@ -129,7 +129,7 @@ public sealed class Branding(AppDbContext db)
         string? contact = null;
         if (edit.ContactUsername?.Trim().TrimStart('@') is { Length: > 0 } wanted)
         {
-            var lowered = wanted.ToLower();
+            var lowered = wanted.ToLowerInvariant();
             contact = await db.LocalUsers.AsNoTracking()
                 .Where(x => x.Username.ToLower() == lowered)
                 .Select(x => x.Username)

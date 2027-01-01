@@ -57,7 +57,9 @@ public sealed class Accounts(
 
         if (!string.IsNullOrEmpty(after))
         {
+#pragma warning disable CA1309 // Becomes SQL, in the database's order as the rows are.
             query = query.Where(x => string.Compare(x.Username, after) > 0);
+#pragma warning restore CA1309
         }
 
         // One more than asked for shows whether there's another page.

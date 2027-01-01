@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Studiofed.Web.Models;
 using Studiofed.Web.Options;
@@ -107,7 +108,7 @@ public sealed class EmailNotificationService(
         }
 
         body.AppendLine();
-        body.AppendLine($"Review it: {reviewLink}");
+        body.AppendLine(CultureInfo.InvariantCulture, $"Review it: {reviewLink}");
         foreach (var recipient in recipients)
         {
             outgoing.Add(recipient, answered ? $"{signUp.Username} answered your question" : $"New account to review: {signUp.Username}", body.ToString());
@@ -128,7 +129,7 @@ public sealed class EmailNotificationService(
     public Task QueueSignUpRejectedAsync(string email, string username, string? message, CancellationToken cancellationToken = default)
     {
         var body = new StringBuilder();
-        body.AppendLine($"Hello {username},");
+        body.AppendLine(CultureInfo.InvariantCulture, $"Hello {username},");
         body.AppendLine();
         body.AppendLine("Your application for an account wasn't approved.");
         if (!string.IsNullOrWhiteSpace(message))
@@ -158,7 +159,7 @@ public sealed class EmailNotificationService(
     public Task QueuePolicyChangeAsync(string email, string username, string title, DateOnly? effectiveDate, string? changelog, string pageLink, CancellationToken cancellationToken = default)
     {
         var body = new StringBuilder();
-        body.AppendLine($"Hello {username},");
+        body.AppendLine(CultureInfo.InvariantCulture, $"Hello {username},");
         body.AppendLine();
         body.AppendLine(effectiveDate is { } date
             ? $"We've updated our {title}. The new version applies from {date:d MMMM yyyy}."
@@ -171,7 +172,7 @@ public sealed class EmailNotificationService(
         }
 
         body.AppendLine();
-        body.AppendLine($"Read it here: {pageLink}");
+        body.AppendLine(CultureInfo.InvariantCulture, $"Read it here: {pageLink}");
         outgoing.Add(email, $"Updates to our {title}", body.ToString(), bulk: true);
         return Task.CompletedTask;
     }
@@ -179,19 +180,19 @@ public sealed class EmailNotificationService(
     private static string BuildPasswordResetBody(string siteName, string resetBaseUrl, string username, string resetToken, DateTimeOffset expiresUtc)
     {
         var sb = new StringBuilder();
-        sb.AppendLine($"Hello {username},");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"Hello {username},");
         sb.AppendLine();
-        sb.AppendLine($"A password reset was requested for your {siteName} account.");
-        sb.AppendLine($"This token expires at {expiresUtc:O}.");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"A password reset was requested for your {siteName} account.");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"This token expires at {expiresUtc:O}.");
 
         if (!string.IsNullOrWhiteSpace(resetBaseUrl))
         {
             var separator = resetBaseUrl.Contains('?') ? '&' : '?';
-            sb.AppendLine($"Reset link: {resetBaseUrl}{separator}token={Uri.EscapeDataString(resetToken)}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"Reset link: {resetBaseUrl}{separator}token={Uri.EscapeDataString(resetToken)}");
         }
         else
         {
-            sb.AppendLine($"Reset token: {resetToken}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"Reset token: {resetToken}");
         }
 
         sb.AppendLine();
@@ -202,16 +203,16 @@ public sealed class EmailNotificationService(
     private static string BuildRemoteReportBody(string siteName, string remoteActorId, IReadOnlyList<ReportNotice> reports)
     {
         var sb = new StringBuilder();
-        sb.AppendLine($"A remote moderation report was received by your {siteName} instance.");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"A remote moderation report was received by your {siteName} instance.");
         sb.AppendLine();
-        sb.AppendLine($"Remote actor: {remoteActorId}");
-        sb.AppendLine($"Reason: {reports[0].Report.Reason}");
-        sb.AppendLine($"Created (UTC): {reports[0].Report.CreatedUtc:O}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"Remote actor: {remoteActorId}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"Reason: {reports[0].Report.Reason}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"Created (UTC): {reports[0].Report.CreatedUtc:O}");
         foreach (var (report, links) in reports)
         {
             sb.AppendLine();
-            sb.AppendLine($"Report ID: {report.Id}");
-            sb.AppendLine($"Target: {report.TargetActorId}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"Report ID: {report.Id}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"Target: {report.TargetActorId}");
             foreach (var link in links)
             {
                 sb.AppendLine(link);

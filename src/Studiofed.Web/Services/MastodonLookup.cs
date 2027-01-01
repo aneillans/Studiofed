@@ -17,7 +17,7 @@ public sealed class MastodonLookup(AppDbContext db, IImageRepository images, IFo
     /// comments on them, only when <paramref name="remoteAllowed"/>. <paramref name="undoing"/> is for taking back what the viewer did: see
     /// <see cref="ApiRemotePostsController.VisibleTo"/>.
     /// </summary>
-    public async Task<StatusSource?> FindStatusAsync(Guid id, AuthUser? viewer, bool remoteAllowed, CancellationToken cancellationToken = default, bool undoing = false)
+    public async Task<StatusSource?> FindStatusAsync(Guid id, AuthUser? viewer, bool remoteAllowed, bool undoing = false, CancellationToken cancellationToken = default)
     {
         if (await images.FindAsync(id, cancellationToken) is { } post)
         {

@@ -38,7 +38,7 @@ public sealed class MastodonStatusesController(
     public async Task<IActionResult> Get(Guid id, CancellationToken cancellationToken)
     {
         var (remoteAllowed, viewer) = await ApiRemotePostsController.ReaderAsync(authService, Request, options, cancellationToken);
-        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed, cancellationToken);
+        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed, cancellationToken: cancellationToken);
         return source is null ? MastodonErrors.NotFound() : Ok(await entities.StatusAsync(Request, source, viewer?.Id, cancellationToken));
     }
 
@@ -47,7 +47,7 @@ public sealed class MastodonStatusesController(
     public async Task<IActionResult> Context(Guid id, CancellationToken cancellationToken)
     {
         var (remoteAllowed, viewer) = await ApiRemotePostsController.ReaderAsync(authService, Request, options, cancellationToken);
-        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed, cancellationToken);
+        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed, cancellationToken: cancellationToken);
         if (source is null)
         {
             return MastodonErrors.NotFound();
@@ -55,7 +55,7 @@ public sealed class MastodonStatusesController(
 
         if (source.Comment is { } comment)
         {
-            var parent = await lookup.FindStatusAsync((comment.PostId ?? comment.RemotePostId)!.Value, viewer, remoteAllowed, cancellationToken);
+            var parent = await lookup.FindStatusAsync((comment.PostId ?? comment.RemotePostId)!.Value, viewer, remoteAllowed, cancellationToken: cancellationToken);
             return Ok(new
             {
                 ancestors = parent is null ? [] : await entities.StatusesAsync(Request, [parent], viewer?.Id, cancellationToken),
@@ -166,7 +166,7 @@ public sealed class MastodonStatusesController(
             return MastodonErrors.Unprocessable("Validation failed: Visibility must be public, unlisted, private or direct.");
         }
 
-        var source = await lookup.FindStatusAsync(replyTo, viewer, remoteAllowed: true, cancellationToken);
+        var source = await lookup.FindStatusAsync(replyTo, viewer, remoteAllowed: true, cancellationToken: cancellationToken);
         var post = source?.Post ?? source?.Comment?.Post;
         var remote = source?.RemotePost ?? (source?.Comment?.RemotePostId is { } remoteId
             ? await ApiRemotePostsController.VisibleTo(db, viewer.Id, followedOnly: false).FirstOrDefaultAsync(x => x.Id == remoteId, cancellationToken)
@@ -191,7 +191,7 @@ public sealed class MastodonStatusesController(
     // The answer to a repeated request: the status the first one made, or 404 if it has been deleted since.
     private async Task<IActionResult> AlreadyMadeAsync(Guid id, AuthUser viewer, CancellationToken cancellationToken)
     {
-        if (await lookup.FindStatusAsync(id, viewer, remoteAllowed: true, cancellationToken) is not { } source)
+        if (await lookup.FindStatusAsync(id, viewer, remoteAllowed: true, cancellationToken: cancellationToken) is not { } source)
         {
             return MastodonErrors.NotFound();
         }
@@ -359,7 +359,7 @@ public sealed class MastodonStatusesController(
     public async Task<IActionResult> Source(Guid id, CancellationToken cancellationToken)
     {
         var viewer = await authService.GetUserFromBearerTokenAsync(Request.Headers.Authorization.ToString(), cancellationToken);
-        var source = viewer is null ? null : await lookup.FindStatusAsync(id, viewer, remoteAllowed: false, cancellationToken);
+        var source = viewer is null ? null : await lookup.FindStatusAsync(id, viewer, remoteAllowed: false, cancellationToken: cancellationToken);
         return source switch
         {
             { Post: { } post } when post.OwnerId == viewer!.Id => Ok(new { id = id.ToString(), text = post.Caption, spoiler_text = post.ContentWarning ?? string.Empty }),
@@ -373,7 +373,7 @@ public sealed class MastodonStatusesController(
     public async Task<IActionResult> History(Guid id, CancellationToken cancellationToken)
     {
         var (remoteAllowed, viewer) = await ApiRemotePostsController.ReaderAsync(authService, Request, options, cancellationToken);
-        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed, cancellationToken);
+        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed, cancellationToken: cancellationToken);
         if (source is null)
         {
             return MastodonErrors.NotFound();
@@ -410,7 +410,7 @@ public sealed class MastodonStatusesController(
             return MastodonErrors.Unauthorized();
         }
 
-        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed: true, cancellationToken, undoing: true);
+        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed: true, undoing: true, cancellationToken);
         if (source?.Post is { } post && post.OwnerId == viewer.Id)
         {
             if (!AppScopeFilter.Grants(HttpContext, AppScopes.WritePosts))
@@ -463,7 +463,7 @@ public sealed class MastodonStatusesController(
     public async Task<IActionResult> FavouritedBy(Guid id, CancellationToken cancellationToken)
     {
         var (remoteAllowed, viewer) = await ApiRemotePostsController.ReaderAsync(authService, Request, options, cancellationToken);
-        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed, cancellationToken);
+        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed, cancellationToken: cancellationToken);
         if (source is null)
         {
             return MastodonErrors.NotFound();
@@ -485,7 +485,7 @@ public sealed class MastodonStatusesController(
     public async Task<IActionResult> RebloggedBy(Guid id, CancellationToken cancellationToken)
     {
         var (remoteAllowed, viewer) = await ApiRemotePostsController.ReaderAsync(authService, Request, options, cancellationToken);
-        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed, cancellationToken);
+        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed, cancellationToken: cancellationToken);
         if (source is null)
         {
             return MastodonErrors.NotFound();
@@ -536,7 +536,7 @@ public sealed class MastodonStatusesController(
         var found = new List<(Guid LikeId, StatusSource Source)>();
         foreach (var like in liked)
         {
-            if (await lookup.FindStatusAsync(like.PostId, viewer, remoteAllowed: true, cancellationToken) is { } source)
+            if (await lookup.FindStatusAsync(like.PostId, viewer, remoteAllowed: true, cancellationToken: cancellationToken) is { } source)
             {
                 found.Add((like.Id, source));
             }
@@ -554,7 +554,7 @@ public sealed class MastodonStatusesController(
             return MastodonErrors.Unauthorized();
         }
 
-        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed: true, cancellationToken, undoing: !like);
+        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed: true, undoing: !like, cancellationToken);
         if (source is null)
         {
             return MastodonErrors.NotFound();
@@ -585,7 +585,7 @@ public sealed class MastodonStatusesController(
             return MastodonErrors.Unauthorized();
         }
 
-        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed: true, cancellationToken, undoing: !boost);
+        var source = await lookup.FindStatusAsync(id, viewer, remoteAllowed: true, undoing: !boost, cancellationToken);
         if (source is null)
         {
             return MastodonErrors.NotFound();

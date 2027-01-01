@@ -78,7 +78,7 @@ public sealed class ApiRemotePostsController(AppDbContext db, IAuthService authS
             return ValidationProblem("handle must look like user@server.");
         }
 
-        var (username, domain) = (parts[0].ToLower(), parts[1].ToLower());
+        var (username, domain) = (parts[0].ToLowerInvariant(), parts[1].ToLowerInvariant());
         var query = VisibleTo(db, viewer?.Id, followedOnly: false).Where(x => x.RemoteActor!.Username.ToLower() == username && x.RemoteActor.Domain.ToLower() == domain);
         if (before is { } cursor)
         {

@@ -488,7 +488,7 @@ public sealed class ActivityPubService : IActivityPubService
             return value;
         }
 
-        return value.StartsWith("/", StringComparison.Ordinal)
+        return value.StartsWith('/')
             ? BuildAbsoluteUrl(request, value)
             : BuildAbsoluteUrl(request, $"/{value}");
     }

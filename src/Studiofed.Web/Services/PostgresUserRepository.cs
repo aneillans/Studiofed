@@ -12,13 +12,13 @@ public sealed class PostgresUserRepository(AppDbContext dbContext) : IUserReposi
     // Usernames are matched regardless of case, as on Mastodon: @Alice and @alice are the same person.
     public Task<LocalUser?> FindByUsernameAsync(string username, CancellationToken cancellationToken = default)
     {
-        var lowered = username.ToLower();
+        var lowered = username.ToLowerInvariant();
         return WithEmojisAsync(dbContext.LocalUsers.FirstOrDefaultAsync(x => x.Username.ToLower() == lowered, cancellationToken), cancellationToken);
     }
 
     public Task<LocalUser?> FindIncludingInactiveAsync(string username, CancellationToken cancellationToken = default)
     {
-        var lowered = username.ToLower();
+        var lowered = username.ToLowerInvariant();
         return WithEmojisAsync(dbContext.LocalUsers.IgnoreQueryFilters().FirstOrDefaultAsync(x => x.Username.ToLower() == lowered, cancellationToken), cancellationToken);
     }
 

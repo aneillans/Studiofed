@@ -117,7 +117,7 @@ public sealed class PixelfedCompatController(
     [HttpPost("/i/actor/inbox")]
     public IActionResult InstanceActorInbox() => Enabled ? Accepted() : NotFound();
 
-    private JsonResult ActivityJson(object value)
+    private static JsonResult ActivityJson(object value)
         => new(ActivityPubJson.Document(value)) { ContentType = "application/activity+json" };
 
     private bool WantsHtml()
