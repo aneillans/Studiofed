@@ -15,7 +15,7 @@
   --surface-2: oklch(23% 0.009 260);
   --fg: oklch(95% 0.004 250);
   --muted: oklch(66% 0.012 255);
-  --faint: oklch(48% 0.01 255);
+  --faint: oklch(62% 0.01 255);        /* the darkest that has 4.5:1 on --surface-2, for small text */
   --border: rgba(255, 255, 255, 0.09);
   --border-strong: rgba(255, 255, 255, 0.16);
   --accent: oklch(78% 0.13 72);        /* golden-hour amber — the ONLY accent */
