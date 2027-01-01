@@ -62,7 +62,7 @@ RUN apk add --no-cache fontconfig font-dejavu libheif-libde265 $(cat /tmp/vips-r
     && fc-cache -f
 COPY --from=build /app/publish .
 
-ENV ASPNETCORE_URLS=http://+:8080
+# The .NET images listen on 8080 by themselves (ASPNETCORE_HTTP_PORTS).
 EXPOSE 8080
 # The .NET images' own user (1654). It decodes images from strangers with native libraries, so not as root. Nothing
 # but temporary files is written to disk.
