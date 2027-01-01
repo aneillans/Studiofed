@@ -1390,9 +1390,12 @@ img.avatar { object-fit: cover; }
 
   .tabbar { display: flex; }
 
+  /* The page scrolls here, not this. Left as a scroller, it's as tall as what's in it, and everything in it counts as
+     near the screen: lists load to their end, and every image with them (useNearViewport). */
   .main {
     height: auto;
     min-height: 100vh;
+    overflow-y: visible;
     padding-bottom: calc(64px + env(safe-area-inset-bottom));
   }
 
