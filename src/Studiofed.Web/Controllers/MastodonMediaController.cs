@@ -18,6 +18,7 @@ public sealed class MastodonMediaController(IAuthService authService, MediaUploa
 {
     [HttpPost("/api/v2/media")]
     [HttpPost("/api/v1/media")]
+    [TypeFilter<UploadLimitFilter>]
     [AppScope(AppScopes.WriteMedia, AppScopes.WritePosts)]
     [RequestSizeLimit(PostOptions.MaxRequestBytes)]
     [RequestFormLimits(MultipartBodyLengthLimit = PostOptions.MaxRequestBytes)]

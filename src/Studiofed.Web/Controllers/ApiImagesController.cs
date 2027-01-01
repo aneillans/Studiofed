@@ -107,6 +107,7 @@ public sealed class ApiImagesController : ControllerBase
     /// answers with the post already made, or 410 if that has been deleted (see <see cref="SubmissionKeys"/>).
     /// </summary>
     [HttpPost]
+    [TypeFilter<UploadLimitFilter>]
     [RequestSizeLimit(PostOptions.MaxRequestBytes)]
     [RequestFormLimits(MultipartBodyLengthLimit = PostOptions.MaxRequestBytes)]
     public async Task<IActionResult> Upload(

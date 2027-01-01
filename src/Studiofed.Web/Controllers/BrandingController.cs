@@ -59,6 +59,7 @@ public sealed class OpsBrandingController(
     }
 
     [HttpPost("logo")]
+    [TypeFilter<UploadLimitFilter>]
     [RequestSizeLimit(10_000_000)]
     public async Task<IActionResult> UploadLogo([FromForm] IFormFile? file, CancellationToken cancellationToken)
     {

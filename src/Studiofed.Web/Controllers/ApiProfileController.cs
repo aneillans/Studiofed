@@ -158,6 +158,7 @@ public sealed class ApiProfileController(
     internal const long MaxPictureBytes = 10_000_000;
 
     [HttpPost("image")]
+    [TypeFilter<UploadLimitFilter>]
     [RequestSizeLimit(MaxPictureBytes)]
     public async Task<IActionResult> UploadProfileImage([FromForm] IFormFile file, CancellationToken cancellationToken)
     {
@@ -228,6 +229,7 @@ public sealed class ApiProfileController(
     /// servers, as a new avatar does.
     /// </summary>
     [HttpPost("header")]
+    [TypeFilter<UploadLimitFilter>]
     [RequestSizeLimit(MaxPictureBytes)]
     public async Task<IActionResult> UploadHeader([FromForm] IFormFile file, CancellationToken cancellationToken)
     {

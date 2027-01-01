@@ -169,7 +169,9 @@ builder.Services.AddOptions<PostOptions>()
     .Validate(o => o.MaxFileBytes is > 0 and <= PostOptions.MaxRequestBytes, "Posts:MaxFileBytes must be positive and at most 256 MB.")
     .Validate(o => o.MaxPixels > 0, "Posts:MaxPixels must be positive.")
     .Validate(o => o.MaxDecodeBytes > 0, "Posts:MaxDecodeBytes must be positive.")
+    .Validate(o => o.UploadsPerHalfHour >= 0, "Posts:UploadsPerHalfHour can't be negative.")
     .ValidateOnStart();
+builder.Services.AddSingleton<UploadLimits>();
 builder.Services.AddSingleton<FederationWorkerStatus>();
 builder.Services.AddHostedService<FederationDeliveryBackgroundService>();
 builder.Services.AddHostedService<RemoteBackfillService>();

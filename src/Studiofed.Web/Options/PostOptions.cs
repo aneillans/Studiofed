@@ -14,6 +14,12 @@ public sealed class PostOptions
     public long MaxFileBytes { get; set; } = 20_000_000;
 
     /// <summary>
+    /// How many images an account can upload in half an hour, its profile pictures included, counted by each replica on
+    /// its own. 0 for no limit.
+    /// </summary>
+    public int UploadsPerHalfHour { get; set; } = 100;
+
+    /// <summary>
     /// The most pixels in a single image (in each frame, for an animation). Profile pictures and the logo are held to
     /// it too. A small file can hold a very large picture, and decoding takes up to about 9 bytes of memory a pixel.
     /// </summary>

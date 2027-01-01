@@ -62,6 +62,7 @@ public sealed class MastodonAccountsController(
     /// profile fields, so those are ignored. Answers with the account, as verify_credentials does.
     /// </summary>
     [HttpPatch("/api/v1/accounts/update_credentials")]
+    [TypeFilter<UploadLimitFilter>]
     [AppScope(AppScopes.WriteProfile)]
     // An avatar and a header, each up to the website's 10 MB, plus the text fields.
     [RequestSizeLimit(UpdateCredentialsLimit)]
