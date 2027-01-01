@@ -30,3 +30,23 @@ export function removeStored(key) {
     // Blocked, so there's nothing saved to remove.
   }
 }
+
+// Whether this is the first call for the key in this tab, which lasts through reloads, until clearOnce. Never with
+// storage blocked, as the next call couldn't tell.
+export function once(key) {
+  try {
+    if (window.sessionStorage.getItem(key)) return false;
+    window.sessionStorage.setItem(key, '1');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearOnce(key) {
+  try {
+    window.sessionStorage.removeItem(key);
+  } catch {
+    // Blocked, so nothing was saved.
+  }
+}

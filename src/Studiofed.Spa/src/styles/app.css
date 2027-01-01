@@ -2188,3 +2188,8 @@ span.sensitive__cover { cursor: inherit; }
 .crash__title { margin: 0 0 12px; font-size: 24px; color: var(--fg); }
 .crash__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin: 20px 0; }
 .crash__version { font-size: 13px; }
+
+/* A page whose script is loading. Invisible for the first moment, so quick ones don't flash, but
+   able to take focus, which goes from here to the page's heading (useFocusOnNavigation). */
+.page-loading { padding: 60px 24px; text-align: center; color: var(--muted); animation: pageLoading 1ms 200ms both; }
+@keyframes pageLoading { from { opacity: 0; } to { opacity: 1; } }
