@@ -83,3 +83,20 @@ describe('an image that doesn’t load', () => {
     expect(screen.getByRole('img', { name: 'Waves' }).getAttribute('src')).toBe('blob:shown');
   });
 });
+
+it('tells the browser which sizes there are before the address, when a lazy image comes near', async () => {
+  let near;
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(seen) { near = () => seen([{ isIntersecting: true }]); }
+    observe() {}
+    disconnect() {}
+  });
+  const { container } = render(<MediaImage url={URL_PATH} alt="Low tide" loading="lazy" sizes="50vw" />);
+  const set = vi.spyOn(container.querySelector('img'), 'setAttribute');
+  await act(async () => {
+    near();
+    await new Promise(resolve => { requestAnimationFrame(resolve); });
+  });
+  expect(screen.getByRole('img', { name: 'Low tide' }).getAttribute('src')).toContain('w=960');
+  expect(set.mock.calls.map(([name]) => name.toLowerCase()).filter(name => ['sizes', 'srcset', 'src'].includes(name))).toEqual(['sizes', 'srcset', 'src']);
+});
