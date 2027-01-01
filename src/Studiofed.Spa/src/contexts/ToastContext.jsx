@@ -9,11 +9,11 @@ let nextToastId = 0;
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([]);
 
-  // text; to, a page to link to; failed, which keeps it up until it's dismissed; ms, how long it stays otherwise.
-  // A new message replaces the last one, except that failures stay beside it.
-  const showToast = useCallback(({ text, to = '', failed = false, ms = 8000 }) => {
-    const toast = { id: nextToastId++, text, to, failed, ms };
-    setToasts(current => [...current.filter(t => t.failed), toast]);
+  // text; to, a page to link to, and linkText for it; failed, which keeps it up until it's dismissed; ms, how long it stays otherwise.
+  // A new message replaces the last one, except that failures stay beside it, each once.
+  const showToast = useCallback(({ text, to = '', linkText = 'View', failed = false, ms = 8000 }) => {
+    const toast = { id: nextToastId++, text, to, linkText, failed, ms };
+    setToasts(current => [...current.filter(t => t.failed && t.text !== text), toast]);
   }, []);
 
   const dismiss = useCallback(id => setToasts(current => current.filter(t => t.id !== id)), []);
@@ -33,7 +33,7 @@ export function ToastProvider({ children }) {
           <div key={toast.id} className={`toast${toast.failed ? ' is-failed' : ''}`}>
             <svg aria-hidden="true"><use href={toast.failed ? '#i-info' : '#i-check'} /></svg>
             <span>{toast.text}</span>
-            {toast.to && <Link to={toast.to} onClick={() => dismiss(toast.id)}>View</Link>}
+            {toast.to && <Link to={toast.to} onClick={() => dismiss(toast.id)}>{toast.linkText}</Link>}
             {toast.failed && <button className="btn btn--ghost btn--sm" type="button" onClick={() => dismiss(toast.id)}>Dismiss</button>}
           </div>
         ))}
