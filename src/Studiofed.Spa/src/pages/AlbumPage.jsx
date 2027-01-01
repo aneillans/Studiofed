@@ -151,79 +151,101 @@ export function AlbumPage() {
   );
 }
 
-// Reordering and removing posts in a hand-filled album: the whole album at once, saved together.
-function ArrangeAlbum({ album, token, onDone }) {
-  const [state, setState] = useState({ loading: true, items: [], error: '', busy: false });
+const idsOf = items => items.map(p => p.id);
 
-  useEffect(() => {
-    let mounted = true;
-    async function loadAll() {
-      const all = [];
-      let after = null;
-      for (;;) {
-        const rows = await request(`${albumPostsUrl(album.id)}?limit=100${after !== null ? `&after=${after}` : ''}`, { token });
-        all.push(...rows);
-        if (rows.length < 100) return all;
-        after = rows[rows.length - 1].albumPosition;
-      }
+// Reordering and removing posts in a hand-filled album. A removal applies at once; the order is saved on Done.
+function ArrangeAlbum({ album, token, onDone }) {
+  const { status, data: loaded, error: loadError, reload } = useResource(`${token} ${album.id}`, signal => loadAll(signal));
+  // What's been done here since loading: the posts in their new order, and the order the server has them in.
+  const [edited, setEdited] = useState(null);
+  const [state, setState] = useState({ error: '', busy: false });
+  const items = edited?.items ?? loaded ?? [];
+  const savedOrder = edited?.savedOrder ?? idsOf(items);
+  const moved = idsOf(items).join() !== savedOrder.join();
+
+  async function loadAll(signal) {
+    const all = [];
+    let after = null;
+    for (;;) {
+      const rows = await request(`${albumPostsUrl(album.id)}?limit=100${after !== null ? `&after=${after}` : ''}`, { token, signal });
+      all.push(...rows);
+      if (rows.length < 100) return all;
+      after = rows[rows.length - 1].albumPosition;
     }
-    loadAll()
-      .then(items => { if (mounted) setState(s => ({ ...s, loading: false, items })); })
-      .catch(err => { if (mounted) setState(s => ({ ...s, loading: false, error: err.message })); });
-    return () => { mounted = false; };
-  }, [album.id, token]);
+  }
 
   function move(index, by) {
-    setState(s => {
-      const items = [...s.items];
-      const [item] = items.splice(index, 1);
-      items.splice(index + by, 0, item);
-      return { ...s, items };
-    });
+    const next = [...items];
+    const [item] = next.splice(index, 1);
+    next.splice(index + by, 0, item);
+    setEdited({ items: next, savedOrder });
+  }
+
+  function undoMoves() {
+    setEdited({ items: savedOrder.map(id => items.find(p => p.id === id)), savedOrder });
+    setState({ error: '', busy: false });
   }
 
   async function removeItem(post) {
+    setState({ error: '', busy: true });
     try {
       await removeFromAlbum(token, album.id, post.id);
-      setState(s => ({ ...s, items: s.items.filter(p => p.id !== post.id) }));
+      setEdited({ items: items.filter(p => p.id !== post.id), savedOrder: savedOrder.filter(id => id !== post.id) });
+      setState({ error: '', busy: false });
     } catch (err) {
-      setState(s => ({ ...s, error: err.message }));
+      setState({ error: err.message, busy: false });
     }
   }
 
-  async function save() {
-    setState(s => ({ ...s, busy: true, error: '' }));
+  async function finish() {
+    if (!moved) {
+      onDone();
+      return;
+    }
+
+    setState({ error: '', busy: true });
     try {
-      await reorderAlbum(token, album.id, state.items.map(p => p.id));
+      await reorderAlbum(token, album.id, idsOf(items));
       onDone();
     } catch (err) {
-      setState(s => ({ ...s, busy: false, error: err.message }));
+      setState({ error: err.message, busy: false });
     }
   }
 
-  if (state.loading) return <div className="profile-panel-empty">Loading…</div>;
+  if (status === 'loading') return <div className="profile-panel-empty">Loading…</div>;
+
+  if (!loaded) {
+    return (
+      <section className="stack stack--md" aria-label="Arrange album">
+        {status === 'failed'
+          ? <LoadError error={loadError} onRetry={reload}>The album’s posts couldn’t be loaded.</LoadError>
+          : <div className="profile-panel-empty">This album isn’t here any more.</div>}
+        <div className="row"><button className="btn" type="button" onClick={onDone}>Close</button></div>
+      </section>
+    );
+  }
 
   return (
     <section className="stack stack--md" aria-label="Arrange album">
-      {state.error && <div className="auth-error">{state.error}</div>}
+      {state.error && <div className="auth-error" role="alert">{state.error}</div>}
       <ol className="album-arrange">
-        {state.items.map((post, index) => (
+        {items.map((post, index) => (
           <li key={post.id} className="album-arrange__item">
             <span className="album-arrange__thumb photo">
               <MediaImage url={post.mediaUrl} blurHash={post.blurHash} alt="" restricted={isRestrictedVisibility(post.visibility)} token={token} loading="lazy" width={480} sizes="64px" />
             </span>
             <span className="album-arrange__caption">{post.caption || 'Untitled'}</span>
             <span className="row album-arrange__actions">
-              <button className="btn btn--sm" type="button" disabled={index === 0} onClick={() => move(index, -1)} aria-label="Move earlier">↑</button>
-              <button className="btn btn--sm" type="button" disabled={index === state.items.length - 1} onClick={() => move(index, 1)} aria-label="Move later">↓</button>
-              <button className="btn btn--sm" type="button" onClick={() => removeItem(post)}>Remove</button>
+              <button className="btn btn--sm" type="button" disabled={state.busy || index === 0} onClick={() => move(index, -1)} aria-label="Move earlier">↑</button>
+              <button className="btn btn--sm" type="button" disabled={state.busy || index === items.length - 1} onClick={() => move(index, 1)} aria-label="Move later">↓</button>
+              <button className="btn btn--sm" type="button" disabled={state.busy} onClick={() => removeItem(post)}>Remove</button>
             </span>
           </li>
         ))}
       </ol>
       <div className="row">
-        <button className="btn btn--primary" type="button" onClick={save} disabled={state.busy}>{state.busy ? 'Saving…' : 'Save order'}</button>
-        <button className="btn" type="button" onClick={onDone} disabled={state.busy}>Done</button>
+        <button className="btn btn--primary" type="button" onClick={finish} disabled={state.busy}>{state.busy ? 'Saving…' : 'Done'}</button>
+        {moved && <button className="btn" type="button" onClick={undoMoves} disabled={state.busy}>Undo moves</button>}
       </div>
     </section>
   );
