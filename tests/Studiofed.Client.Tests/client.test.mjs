@@ -123,6 +123,24 @@ test('likes, boosts and comments take a post from a timeline and know where it i
   ]);
 });
 
+test('uploads keep a File\'s name, and give a Blob without a type the one passed', async () => {
+  const sent = [];
+  const fetch = async (url, init) => { sent.push(...init.body.values()); return json(post('p1'), 201); };
+  const bytes = new Uint8Array([1, 2, 3]);
+  await client({ fetch }).posts.create({
+    images: [
+      { data: new File([bytes], 'sunset.jpg', { type: 'image/jpeg' }), type: 'image/png' },
+      { data: new File([bytes], 'sunset.jpg'), filename: 'mine.png', type: 'image/png' },
+      { data: new Blob([bytes]), type: 'image/webp' },
+      { data: bytes, type: 'image/gif' },
+    ],
+  });
+  const files = sent.filter(x => x instanceof Blob);
+  assert.deepEqual(files.map(x => [x.name, x.type, x.size]), [
+    ['sunset.jpg', 'image/jpeg', 3], ['mine.png', 'image/png', 3], ['image-3', 'image/webp', 3], ['image-4', 'image/gif', 3],
+  ]);
+});
+
 test('albums cover creating, filling, ordering and deleting', async () => {
   const server = fakeServer([
     route('POST', '/api/albums', request => json({ id: 'a1', ...JSON.parse(request.body) }, 201)),

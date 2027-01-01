@@ -215,7 +215,7 @@ export class Posts {
     const form = new FormData();
     form.set('caption', post.caption ?? '');
     post.images.forEach((image, index) => {
-      form.append('files', toBlob(image), image.filename ?? `image-${index + 1}`);
+      form.append('files', toBlob(image), filename(image, `image-${index + 1}`));
       form.append('altTexts', image.altText ?? '');
     });
     if (post.visibility) form.set('visibility', post.visibility);
@@ -443,7 +443,7 @@ export class Profile {
 
   async #upload(path: string, image: ImageInput, name: string, options: CallOptions): Promise<ProfileDetails> {
     const form = new FormData();
-    form.set('file', toBlob(image), image.filename ?? name);
+    form.set('file', toBlob(image), filename(image, name));
     const body = await this.client.request<{ user: ProfileDetails }>(path, { ...call(options), method: 'POST', form });
     return body.user;
   }
@@ -468,9 +468,15 @@ function postPath(post: PostRef, remote?: boolean): string {
   return `/api/${elsewhere ? 'remote-posts' : 'images'}/${segment(id)}`;
 }
 
+// The name given, else the one a File has.
+function filename(image: ImageInput, fallback: string): string {
+  return image.filename || (image.data as Partial<File>).name || fallback;
+}
+
 function toBlob(image: ImageInput): Blob {
   const data: FileData = image.data;
-  if (data instanceof Blob) return data;
+  // slice gives a Blob of the same content with another type.
+  if (data instanceof Blob) return data.type || !image.type ? data : data.slice(0, data.size, image.type);
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
   return new Blob([bytes as Uint8Array<ArrayBuffer>], image.type ? { type: image.type } : {});
 }

@@ -252,9 +252,9 @@ export type FileData = Blob | ArrayBuffer | Uint8Array;
 
 export interface ImageInput {
   data: FileData;
-  /** Sent as the file's name. The server reads the file itself to tell what it is. */
+  /** Sent as the file's name; a File's own name unless given. The server reads the file itself to tell what it is. */
   filename?: string;
-  /** MIME type for raw bytes, such as image/jpeg. A Blob keeps its own. */
+  /** MIME type, such as image/jpeg, for raw bytes or a Blob without one. A Blob that has a type keeps it. */
   type?: string;
   /** Describes the image for people who can't see it. */
   altText?: string;
