@@ -100,9 +100,12 @@ export class Studiofed {
       await this.refresh();
     }
 
+    const used = this.#tokens.accessToken;
     let response = await this.#send(path, options);
     if (response.status === 401 && this.#canRefresh()) {
-      await this.refresh();
+      // Another request may have renewed the token while this one was on its way. Renewing again would replace the
+      // token that request is using. A renewal still running is waited for, so its tokens are stored before they're used.
+      if (this.#refreshing || this.#tokens.accessToken === used) await this.refresh();
       response = await this.#send(path, options);
     }
 

@@ -266,6 +266,7 @@ public sealed class AppAuthorizationsTests
         Assert.NotEqual(first.AccessToken, second!.AccessToken);
 
         await h.UseAsync(second);
+        await h.AgeReplacedAsync();
         Assert.Null(await h.Apps.FindActiveAsync(first.AccessToken));
         Assert.NotNull(await h.Apps.FindActiveAsync(second.AccessToken));
 
@@ -288,6 +289,58 @@ public sealed class AppAuthorizationsTests
 
         Assert.NotNull(await h.Apps.FindActiveAsync(one.AccessToken));
         Assert.NotNull(await h.Apps.FindActiveAsync(two.AccessToken));
+    }
+
+    [Fact]
+    public async Task ReplacedAccessToken_WorksForAMinute_ForRequestsOnTheirWay()
+    {
+        var h = new Harness();
+        var (app, _) = await h.RegisterAsync("read");
+        var first = await h.GrantAsync(app, "read");
+        await h.UseAsync((await h.Apps.RefreshAsync(app.ClientId, null, first.RefreshToken, null)).Grant!);
+
+        Assert.NotNull(await h.Apps.FindActiveAsync(first.AccessToken));
+        Assert.Equal("alice", (await h.Auth.GetUserFromBearerTokenAsync($"Bearer {first.AccessToken}"))?.Username);
+
+        await h.AgeReplacedAsync();
+
+        Assert.Null(await h.Apps.FindActiveAsync(first.AccessToken));
+        Assert.Null(await h.Auth.GetUserFromBearerTokenAsync($"Bearer {first.AccessToken}"));
+    }
+
+    [Theory]
+    [InlineData("old token revoked")]
+    [InlineData("new token revoked")]
+    [InlineData("password reset")]
+    [InlineData("expired")]
+    public async Task ReplacedAccessToken_StopsAtOnce_When(string what)
+    {
+        var h = new Harness();
+        var (app, _) = await h.RegisterAsync("read");
+        var first = await h.GrantAsync(app, "read");
+        var second = (await h.Apps.RefreshAsync(app.ClientId, null, first.RefreshToken, null)).Grant!;
+        await h.UseAsync(second);
+        // Another approval of the same app still works, and doesn't keep this one's old token going.
+        await h.GrantAsync(app, "read");
+        switch (what)
+        {
+            case "old token revoked":
+                Assert.Null(await h.Apps.RevokeAsync(app.ClientId, null, first.AccessToken));
+                break;
+            case "new token revoked":
+                Assert.Null(await h.Apps.RevokeAsync(app.ClientId, null, second.AccessToken));
+                break;
+            case "password reset":
+                Assert.True(await h.Auth.SetPasswordAsync(h.User.Id, "another long password"));
+                break;
+            default:
+                (await h.Db.AppTokens.SingleAsync(x => x.ReplacedUtc != null)).AccessExpiresUtc = DateTimeOffset.UtcNow.AddSeconds(-1);
+                await h.Db.SaveChangesAsync();
+                break;
+        }
+
+        Assert.Null(await h.Apps.FindActiveAsync(first.AccessToken));
+        Assert.Null(await h.Auth.GetUserFromBearerTokenAsync($"Bearer {first.AccessToken}"));
     }
 
     [Fact]

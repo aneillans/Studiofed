@@ -138,9 +138,7 @@ public sealed class AuthService(
         if (rawToken.StartsWith(AppAuthorizations.AccessPrefix, StringComparison.Ordinal))
         {
             // An app's or personal token. What it may do is checked by AppScopeFilter before any action runs.
-            userId = (await dbContext.AppTokens
-                .AsNoTracking()
-                .FirstOrDefaultAsync(x => x.AccessTokenHash == tokenHash && x.RevokedUtc == null && (x.AccessExpiresUtc == null || x.AccessExpiresUtc > now), cancellationToken))?.LocalUserId;
+            userId = (await AppAuthorizations.FindByAccessHashAsync(dbContext, tokenHash, cancellationToken))?.LocalUserId;
         }
         else
         {
