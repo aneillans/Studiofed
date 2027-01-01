@@ -6,6 +6,8 @@ using Studiofed.Web.Models;
 using Studiofed.Web.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Npgsql;
 using static Studiofed.Web.Tests.InteractionKit;
 
 namespace Studiofed.Web.Tests;
@@ -123,6 +125,58 @@ public sealed class BoostsTests
         Assert.Equal("Carol", item.GetProperty("boostedBy").GetProperty("displayName").GetString());
 
         Assert.Empty(JsonArray(await Feed(db, bob).Get(cancellationToken: CancellationToken.None)));
+    }
+
+    [Theory]
+    [InlineData("merged")]
+    [InlineData("merged, with the same boost")]
+    [InlineData("gone")]
+    [InlineData("still there")]
+    public async Task BoostSavedWhileItsBoostersRowsAreMerged_GoesOnTheOneThatStays(string row)
+    {
+        var saves = new RefusedBoosts();
+        var options = TestInbox.NewOptions(saves);
+        await using var db = new AppDbContext(options);
+        var remote = new StubRemoteActors();
+        FollowCarol(db);
+        var older = AddActor(db, "https://remote.example/old/carol", "carol", "remote.example");
+        remote.Objects[DaveNote] = PhotoNote(Dave, DaveNote).ToJsonString();
+        saves.Next.Enqueue((PostgresErrorCodes.ForeignKeyViolation, async () =>
+        {
+            if (row == "still there")
+            {
+                return;
+            }
+
+            // What RemoteActorIds.MoveAsync does: the older row takes the newer one's id, and the newer one goes.
+            await using var other = new AppDbContext(options);
+            other.RemoteActors.Remove(await other.RemoteActors.SingleAsync(x => x.Uri == Carol));
+            await other.SaveChangesAsync();
+            if (row != "gone")
+            {
+                (await other.RemoteActors.SingleAsync(x => x.Id == older.Id)).Uri = Carol;
+                await other.SaveChangesAsync();
+            }
+        }
+        ));
+        if (row == "merged, with the same boost")
+        {
+            saves.Next.Enqueue((PostgresErrorCodes.UniqueViolation, () => Task.CompletedTask));
+        }
+
+        var boost = BoostsFor(db, remote).HandleAsync(Request(), Announce(Carol, DaveNote));
+
+        if (row is "gone" or "still there")
+        {
+            // Thrown, so the sender tries again.
+            await Assert.ThrowsAsync<DbUpdateException>(() => boost);
+            Assert.Empty(await db.RemoteBoosts.ToListAsync());
+            return;
+        }
+
+        await boost;
+        Assert.Empty(saves.Next);
+        Assert.Equal(row == "merged" ? [older.Id] : [], await db.RemoteBoosts.Select(x => x.BoosterId).ToListAsync());
     }
 
     [Fact]
@@ -429,6 +483,23 @@ public sealed class BoostsTests
     }
 
     // ---- helpers ----
+
+    // Refuses the next saves of a boost with these Postgres errors, after something else has happened.
+    private sealed class RefusedBoosts : SaveChangesInterceptor
+    {
+        public Queue<(string Code, Func<Task> First)> Next { get; } = new();
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (!eventData.Context!.ChangeTracker.Entries<RemoteBoost>().Any(x => x.State == EntityState.Added) || !Next.TryDequeue(out var refusal))
+            {
+                return result;
+            }
+
+            await refusal.First();
+            throw new DbUpdateException("refused", new PostgresException("refused", "ERROR", "ERROR", refusal.Code));
+        }
+    }
 
     private static (AppDbContext, Boosts, StubRemoteActors) New()
     {
