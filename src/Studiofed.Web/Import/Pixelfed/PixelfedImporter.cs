@@ -263,7 +263,7 @@ public sealed partial class PixelfedImporter(
 
             if (account.TwoFactorEnabled)
             {
-                _report.Warnings.Add($"User {username}: had two-factor sign-in on Pixelfed. Studiofed doesn't have it, so they sign in with their password alone.");
+                _report.Warnings.Add($"User {username}: had two-factor sign-in on Pixelfed. That can't be copied, so they sign in with their password alone until they set it up again in Settings.");
             }
 
             if (existing is null)
@@ -743,9 +743,19 @@ public sealed partial class PixelfedImporter(
                 continue;
             }
 
-            if (_users.ContainsKey(status.ProfileId))
+            if (_users.TryGetValue(status.ProfileId, out var booster))
             {
-                Skip("boosts", "boost by an account here (Studiofed accounts can't boost)");
+                // The id Pixelfed sent its Announce with, so undoing the boost later names the one other servers have.
+                var sentId = $"{LegacyUri(booster, status.Id)}/activity";
+                if (!seen.Add((post.Id, booster.Id.ToString()))
+                    || await db.AnnounceActivities.AnyAsync(x => x.ActivityId == sentId || (x.PostId == post.Id && x.LocalUserId == booster.Id), cancellationToken))
+                {
+                    Existing("boosts");
+                    continue;
+                }
+
+                Track(new AnnounceActivity { PostId = post.Id, LocalUserId = booster.Id, ActivityId = sentId, CreatedUtc = status.CreatedAt ?? DateTimeOffset.UtcNow });
+                Imported("boosts");
                 continue;
             }
 
