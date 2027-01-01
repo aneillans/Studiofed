@@ -3,6 +3,7 @@ import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
 import { request } from '../api/request';
+import { getStored, setStored } from '../storage';
 import { GalleryWall } from '../components/GalleryWall';
 import { LoadMore } from '../components/LoadMore';
 import { usePagedPosts } from '../hooks/usePagedPosts';
@@ -32,7 +33,7 @@ function serverHost(value) {
 // Following from another server: Mastodon and compatible servers open their own follow page for a
 // remote account at /authorize_interaction?uri=…; anywhere else, people search for the handle.
 function RemoteFollowPanel({ profile }) {
-  const [server, setServer] = useState(() => localStorage.getItem(HOME_SERVER_KEY) || '');
+  const [server, setServer] = useState(() => getStored(HOME_SERVER_KEY) || '');
   const [error, setError] = useState('');
 
   function submit(event) {
@@ -42,7 +43,7 @@ function RemoteFollowPanel({ profile }) {
       setError('Enter your server’s address, like mastodon.social.');
       return;
     }
-    localStorage.setItem(HOME_SERVER_KEY, host);
+    setStored(HOME_SERVER_KEY, host);
     window.location.assign(`https://${host}/authorize_interaction?uri=${encodeURIComponent(profile.actorUrl)}`);
   }
 

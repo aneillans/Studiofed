@@ -1,9 +1,10 @@
-import { afterEach } from 'vitest';
+import { afterEach, vi } from 'vitest';
 import { cleanup } from '@testing-library/react';
 
 afterEach(() => {
   cleanup();
+  // First, as a test may have blocked storage.
+  vi.restoreAllMocks();
   window.localStorage.clear();
-  window.sessionStorage.clear();
   window.history.replaceState(null, '', '/');
 });

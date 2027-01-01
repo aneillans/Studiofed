@@ -6,6 +6,7 @@
 
 import { getAuthBase } from './contexts/AuthContext';
 import { recordedUrl } from './utils/telemetryUrls';
+import { getStored, setStored } from './storage';
 
 const CONFIG_KEY = 'studiofed.telemetry';
 const MAX_PENDING = 20;
@@ -17,17 +18,9 @@ const pending = [];
 
 function readCachedConfig() {
   try {
-    return JSON.parse(window.localStorage.getItem(CONFIG_KEY) ?? 'null');
+    return JSON.parse(getStored(CONFIG_KEY) ?? 'null');
   } catch {
     return null;
-  }
-}
-
-function cacheConfig(config) {
-  try {
-    window.localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
-  } catch {
-    // Private browsing or storage full: the next load fetches the config again.
   }
 }
 
@@ -88,7 +81,7 @@ export function initTelemetry() {
     .then(response => (response.ok ? response.json() : null))
     .then(config => {
       if (!config) return;
-      cacheConfig(config);
+      setStored(CONFIG_KEY, JSON.stringify(config));
       if (config.enabled) start(config);
       else stop();
     })

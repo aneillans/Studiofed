@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { request } from '../api/request';
 import { endLeftoverSessions, endSession } from '../utils/endSession';
+import { getStored, removeStored, setStored } from '../storage';
 
 function getRuntimeApiBase() {
   if (typeof window === 'undefined') return undefined;
@@ -75,7 +76,7 @@ const step = (list, failures) => list[Math.min(failures, list.length - 1)];
 const ACCOUNT_FAILED = 'Your account couldn’t be loaded.';
 
 export function AuthProvider({ children }) {
-  const [token, setToken] = useState(() => localStorage.getItem('studiofed_token') || '');
+  const [token, setToken] = useState(() => getStored('studiofed_token') || '');
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(false);
   // The last attempt to load the account failed for a reason other than the session having ended.
@@ -134,8 +135,8 @@ export function AuthProvider({ children }) {
         if (!mounted) return;
         if (err.status === 401) {
           // Another tab may have signed in again since this one read the token: use that session, don't remove it.
-          const saved = localStorage.getItem('studiofed_token') || '';
-          if (saved === token) localStorage.removeItem('studiofed_token');
+          const saved = getStored('studiofed_token') || '';
+          if (saved === token) removeStored('studiofed_token');
           setToken(saved === token ? '' : saved);
           setUser(null);
         } else {
@@ -176,7 +177,7 @@ export function AuthProvider({ children }) {
   const sessionPending = Boolean(token) && !user;
 
   function saveToken(t) {
-    localStorage.setItem('studiofed_token', t);
+    setStored('studiofed_token', t);
     setToken(t);
   }
 
@@ -184,7 +185,7 @@ export function AuthProvider({ children }) {
     // End the session on the server too, so a copied token stops working. Signing out here doesn't wait for it, and
     // it's tried again later if the server can't be reached.
     if (token) endSession(authBase, token);
-    localStorage.removeItem('studiofed_token');
+    removeStored('studiofed_token');
     setToken('');
     setUser(null);
   }
