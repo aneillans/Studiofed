@@ -25,9 +25,10 @@ import { useBoost } from '../hooks/useBoost';
 import { usePlayback } from '../hooks/usePlayback';
 import { AnimatedBadge } from '../components/AnimatedBadge';
 import { useSensitive } from '../hooks/useSensitive';
-import { imageAlt } from '../utils/postText';
+import { imageAlt, postTitle } from '../utils/postText';
 import { useReloadOnRecovery } from '../hooks/useReloadOnRecovery';
 import { FormattedDate } from '../components/FormattedDate';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import '../styles/profile-page.css';
 import '../styles/photo-page.css';
 
@@ -92,6 +93,7 @@ export function PhotoPage({ remote = false }) {
   const boost = useBoost(post, token);
   const sensitivity = useSensitive(post);
   const mood = getDecoratorClassBySeed(id);
+  useDocumentTitle(post && post.id === id && !error ? postTitle(post) : 'Photo');
   const images = post && post.id === id ? postImages(post) : [];
   const index = Math.min(imageIndex, Math.max(0, images.length - 1));
   const image = images[index];

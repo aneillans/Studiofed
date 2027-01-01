@@ -29,6 +29,7 @@ import { usePagedPosts } from '../hooks/usePagedPosts';
 import { useResource } from '../hooks/useResource';
 import { useReloadOnRecovery } from '../hooks/useReloadOnRecovery';
 import { DEFAULT_LICENSE } from '../config/licenses';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import '../styles/profile-page.css';
 
 const SECTIONS = [
@@ -63,6 +64,7 @@ export function ProfilePage() {
   const { user, token, sessionPending, logout, updateProfile, updateProfileImage, updateProfileHeader } = useAuth();
   const navigate = useNavigate();
   const section = useSection(SECTION_IDS);
+  useDocumentTitle(section === 'gallery' ? 'Your profile' : `${SECTIONS.find(x => x.id === section).label} · Your profile`);
 
   const [settings, setSettings] = useState(null);
   const [pendingImage, setPendingImage] = useState(null);
@@ -267,7 +269,7 @@ export function ProfilePage() {
     return (
       <main>
         <div className="topbar">
-          <span className="topbar__title">Profile</span>
+          <h1 className="topbar__title">Profile</h1>
         </div>
         {sessionPending ? <AccountLoading /> : (
           <div className="profile-login-empty">

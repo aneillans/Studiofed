@@ -12,6 +12,7 @@ import { SectionNav } from '../components/SectionNav';
 import { useSection } from '../hooks/useSection';
 import { AccountLoading } from '../components/SessionNotice';
 import { formatDate } from '../utils/dates';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import '../styles/admin-page.css';
 
 // Moderators see those marked so; the rest are for admins (see the README's "User roles").
@@ -1918,7 +1919,8 @@ export function AdminPage() {
   const sections = SECTIONS.filter(x => user?.isAdmin || x.moderators);
   // Which sections there are depends on the account, so the address is left alone until it's loaded.
   const section = useSection(sections.map(x => x.id), Boolean(user));
-  const { Content } = sections.find(x => x.id === section);
+  const { Content, label } = sections.find(x => x.id === section);
+  useDocumentTitle(user?.isStaff ? `${label} · Administration` : 'Administration');
 
   if (!user?.isStaff) {
     return (

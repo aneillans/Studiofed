@@ -27,6 +27,7 @@ import { AnimatedBadge } from '../components/AnimatedBadge';
 import { useSensitive } from '../hooks/useSensitive';
 import { imageAlt } from '../utils/postText';
 import { isComposing } from '../utils/keyboard';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import '../styles/feed-page.css';
 
 function moodForIndex(i) {
@@ -136,6 +137,7 @@ function FeedCard({ post, index, token }) {
 }
 
 export function FeedPage() {
+  useDocumentTitle('Feed');
   const { user, token } = useAuth();
   const { name: siteName } = useBranding();
   const [search, setSearch] = useState('');
@@ -166,6 +168,7 @@ export function FeedPage() {
     <main>
       {/* Topbar */}
       <div className="topbar">
+        <h1 className="sr-only">Feed</h1>
         <div className="search">
           <svg aria-hidden="true"><use href="#i-search" /></svg>
           <input

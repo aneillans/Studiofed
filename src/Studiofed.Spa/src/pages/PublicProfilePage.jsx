@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { useBranding } from '../contexts/BrandingContext';
 import { request } from '../api/request';
 import { getStored, setStored } from '../storage';
 import { GalleryWall } from '../components/GalleryWall';
@@ -18,6 +17,7 @@ import { AccountCard } from '../components/AccountCard';
 import { EmojiText } from '../components/EmojiText';
 import { lookupAccount } from '../api/follows';
 import { ProfileAlbums } from '../components/ProfileAlbums';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import '../styles/profile-page.css';
 
 const SECTIONS = [{ id: 'posts', label: 'Posts' }, { id: 'albums', label: 'Albums' }];
@@ -160,7 +160,7 @@ function RemoteAccount({ username, remoteHost, token }) {
 function Message({ title, children, after }) {
   return (
     <main>
-      <div className="topbar"><span className="topbar__title">{title}</span></div>
+      <div className="topbar"><h1 className="topbar__title">{title}</h1></div>
       <div className="profile-login-empty">{children}</div>
       {after}
     </main>
@@ -172,7 +172,6 @@ export function PublicProfilePage() {
   const { handle = '' } = useParams();
   const navigate = useNavigate();
   const { token } = useAuth();
-  const { name: siteName } = useBranding();
   const [username, remoteHost] = handle.replace(/^@/, '').split('@');
   const { status, data: profile, error, reload, setData: setProfile } = useResource(
     remoteHost ? null : `${token} ${username}`,
@@ -195,12 +194,7 @@ export function PublicProfilePage() {
     if (profile && handle !== `@${profile.username}`) navigate(`/@${profile.username}${search}`, { replace: true });
   }, [profile, handle, search, navigate]);
 
-  useEffect(() => {
-    if (!profile) return undefined;
-    const previous = document.title;
-    document.title = `${profile.displayName} (${profile.handle}) · ${siteName}`;
-    return () => { document.title = previous; };
-  }, [profile, siteName]);
+  useDocumentTitle(profile ? `${profile.displayName} (${profile.handle})` : `@${handle.replace(/^@/, '')}`);
 
   if (remoteHost) {
     return <RemoteAccount username={username} remoteHost={remoteHost} token={token} />;

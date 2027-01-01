@@ -5,17 +5,20 @@ import { confirmEmail, fetchApplication, replyToApplication } from '../api/regis
 import { confirmNewEmail } from '../api/email';
 import { BrandMark } from '../components/BrandMark';
 import { formatDate } from '../utils/dates';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
-function AuthCard({ children }) {
+function AuthCard({ title, children }) {
+  useDocumentTitle(title);
   return (
-    <div className="auth-wrap">
+    <main className="auth-wrap">
+      <h1 className="sr-only">{title}</h1>
       <div className="auth-card">
         <div className="auth-card__brand">
           <BrandMark wordClassName="auth-card__brand-word" />
         </div>
         {children}
       </div>
-    </div>
+    </main>
   );
 }
 
@@ -44,7 +47,7 @@ export function ConfirmEmailPage() {
   }, [params, startSession, navigate]);
 
   return (
-    <AuthCard>
+    <AuthCard title="Confirm your email">
       {state.status === 'working' && <p className="signup-done__text">Confirming your email address…</p>}
       {state.status === 'pending' && (
         <div className="stack stack--sm">
@@ -79,7 +82,7 @@ export function ConfirmNewEmailPage() {
   }, [params]);
 
   return (
-    <AuthCard>
+    <AuthCard title="Confirm your new email">
       {state.status === 'working' && <p className="signup-done__text">Confirming your email address…</p>}
       {state.status === 'done' && (
         <div className="stack stack--sm">
@@ -128,7 +131,7 @@ export function ApplicationReplyPage() {
   }
 
   return (
-    <AuthCard>
+    <AuthCard title="Your application">
       {error && <div className="auth-error">{error}</div>}
       {!thread && !error && <p className="signup-done__text">Loading…</p>}
       {thread && (

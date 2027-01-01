@@ -9,6 +9,7 @@ import { LoadError } from '../components/LoadError';
 import { LoadMore } from '../components/LoadMore';
 import { usePagedPosts } from '../hooks/usePagedPosts';
 import { isComposing } from '../utils/keyboard';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
 export function ExplorePage() {
   const { name: siteName } = useBranding();
@@ -16,6 +17,7 @@ export function ExplorePage() {
   const [search, setSearch] = useState('');
   const [searchParams, setSearchParams] = useSearchParams();
   const tag = searchParams.get('tag') || '';
+  useDocumentTitle(tag ? `#${tag}` : 'Explore');
   // "This server" is public posts from here; "Federated" adds public posts from other servers that this server
   // knows of: from accounts people here follow, and those relays bring.
   const federated = searchParams.get('scope') === 'federated';

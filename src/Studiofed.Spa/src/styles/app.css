@@ -137,6 +137,10 @@ h1, h2, h3, h4 {
   border-radius: 4px;
 }
 
+/* Focused by useFocusOnNavigation, not by the person. */
+main:focus,
+main h1:focus { outline: none; }
+
 /* --------------------------------------------------------------------------
    3. APP SHELL — grid rail + main
    -------------------------------------------------------------------------- */

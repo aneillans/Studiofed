@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { isRestrictedVisibility, useAuth } from '../contexts/AuthContext';
-import { useBranding } from '../contexts/BrandingContext';
 import { request } from '../api/request';
 import { albumPostsUrl, deleteAlbum, getAlbum, removeFromAlbum, reorderAlbum, updateAlbum } from '../api/albums';
 import { usePagedPosts } from '../hooks/usePagedPosts';
@@ -11,6 +10,7 @@ import { LoadError } from '../components/LoadError';
 import { LoadMore } from '../components/LoadMore';
 import { AlbumForm } from '../components/AlbumForm';
 import { MediaImage } from '../components/MediaImage';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import '../styles/album-page.css';
 
 // Hand-filled albums run in the owner's order and page by position; tag albums run newest first.
@@ -19,7 +19,6 @@ const byPosition = item => item.albumPosition;
 export function AlbumPage() {
   const { handle, id } = useParams();
   const { token } = useAuth();
-  const { name: siteName } = useBranding();
   const navigate = useNavigate();
   const { status, data: album, error, reload, setData: setAlbum } = useResource(`${token} ${id}`, signal => getAlbum(token, id, signal));
   const [mode, setMode] = useState('view');
@@ -40,12 +39,7 @@ export function AlbumPage() {
     if (album && handle !== `@${album.username}`) navigate(`/@${album.username}/albums/${album.id}`, { replace: true });
   }, [album, handle, navigate]);
 
-  useEffect(() => {
-    if (!album) return undefined;
-    const previous = document.title;
-    document.title = `${album.title} · @${album.username} · ${siteName}`;
-    return () => { document.title = previous; };
-  }, [album, siteName]);
+  useDocumentTitle(album ? `${album.title} · @${album.username}` : 'Album');
 
   if (status === 'loading') {
     return <main><div className="topbar"><span className="topbar__title">Album</span></div><div className="profile-panel-empty">Loading…</div></main>;
@@ -54,7 +48,7 @@ export function AlbumPage() {
   if (status === 'failed') {
     return (
       <main>
-        <div className="topbar"><span className="topbar__title">Album</span></div>
+        <div className="topbar"><h1 className="topbar__title">Album</h1></div>
         <LoadError error={error} onRetry={reload}>This album couldn’t be loaded.</LoadError>
       </main>
     );
@@ -63,7 +57,7 @@ export function AlbumPage() {
   if (!album) {
     return (
       <main>
-        <div className="topbar"><span className="topbar__title">Album</span></div>
+        <div className="topbar"><h1 className="topbar__title">Album</h1></div>
         <div className="profile-panel-empty">This album doesn’t exist, or isn’t here any more. <Link className="profile-inline-link" to="/explore">Explore</Link></div>
       </main>
     );

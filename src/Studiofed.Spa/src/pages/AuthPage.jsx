@@ -9,6 +9,7 @@ import { SecondFactorForm } from '../components/SecondFactorForm';
 import { passkeySignIn, passkeysSupported } from '../api/twoFactor';
 import { BrandMark } from '../components/BrandMark';
 import { AccountLoading, SessionNotice } from '../components/SessionNotice';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
 export function AuthPage() {
   const { user, sessionPending, authFailed, login, startSession, forgotPassword, resetPassword } = useAuth();
@@ -28,6 +29,7 @@ export function AuthPage() {
     if (resetLinkToken) return 'Reset password';
     return inviteCode || new URLSearchParams(window.location.search).get('mode') === 'register' ? 'Register' : 'Login';
   });
+  useDocumentTitle(activeTab === 'Login' ? 'Sign in' : activeTab);
   const [error, setError] = useState('');
   // Why a sign-up can't sign in yet (email_unconfirmed, pending_approval, awaiting_info).
   const [errorCode, setErrorCode] = useState('');
@@ -49,7 +51,8 @@ export function AuthPage() {
    if (user && activeTab !== 'Reset password') {
      if (next) return <Navigate to={next} replace />;
      return (
-       <div className="auth-wrap">
+       <main className="auth-wrap">
+         <h1 className="sr-only">Signed in</h1>
          <div className="auth-card">
            <div className="auth-card__brand">
              <BrandMark wordClassName="auth-card__brand-word" />
@@ -71,21 +74,22 @@ export function AuthPage() {
              Open your feed
            </Link>
          </div>
-       </div>
+       </main>
      );
    }
 
   // A saved session may still turn out to be good, which would replace a form someone had begun to fill in.
   if (sessionPending && activeTab !== 'Reset password') {
     return (
-      <div className="auth-wrap">
+      <main className="auth-wrap">
+        <h1 className="sr-only">Sign in</h1>
         <div className="auth-card">
           <div className="auth-card__brand">
             <BrandMark wordClassName="auth-card__brand-word" />
           </div>
           {authFailed ? <SessionNotice /> : <AccountLoading />}
         </div>
-      </div>
+      </main>
     );
   }
 
@@ -165,7 +169,8 @@ export function AuthPage() {
   }
 
   return (
-    <div className="auth-wrap">
+    <main className="auth-wrap">
+      <h1 className="sr-only">{activeTab === 'Login' ? 'Sign in' : activeTab}</h1>
       <div className="auth-card">
         <div className="auth-card__brand">
           <BrandMark wordClassName="auth-card__brand-word" />
@@ -338,7 +343,7 @@ export function AuthPage() {
         <PolicyLinks className="auth-card__policies" />
         <SiteCredits className="auth-card__credits" />
       </div>
-    </div>
+    </main>
   );
 }
 

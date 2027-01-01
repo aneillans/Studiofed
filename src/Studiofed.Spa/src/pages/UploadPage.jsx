@@ -11,6 +11,7 @@ import { AccountLoading } from '../components/SessionNotice';
 import { LicensePicker, SensitivityFields, TagInput, VisibilityPicker } from '../components/PostFields';
 import { DEFAULT_LICENSE } from '../config/licenses';
 import { newSubmissionKey } from '../utils/submissionKey';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
 function formatUploadLimit(bytes) {
   return `${(bytes / 1_000_000).toFixed(0)} MB`;
@@ -42,6 +43,7 @@ function Preview({ item, alt, note }) {
 
 export function UploadPage() {
   const { user, sessionPending } = useAuth();
+  useDocumentTitle('New work');
 
   // The form takes its starting values from the account, so it waits for the account to load.
   if (user) return <UploadForm />;

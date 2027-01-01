@@ -11,6 +11,7 @@ import { postPath } from '../api/posts';
 import { usePlayback } from '../hooks/usePlayback';
 import { useSensitive } from '../hooks/useSensitive';
 import { imageAlt, postLabel } from '../utils/postText';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import '../styles/home-page.css';
 
 // Enough to fill both rows on a wide screen; the strip hides what doesn't fit.
@@ -108,6 +109,7 @@ function IndexFoot() {
 export function HomePage() {
   const { token } = useAuth();
   const { name, landing, introHeadline, introText, loaded } = useBranding();
+  useDocumentTitle('');
 
   // Until the branding loads, so the built-in intro doesn't flash up on a server that replaced it.
   if (!loaded) return <main />;
