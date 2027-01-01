@@ -379,7 +379,7 @@ public sealed class DomainBlocksTests
 
         Assert.Empty(JsonArray(await Timelines(db, alice).Federated(cancellationToken: default)));
         Assert.Equal(onlyLimited, await RemotePosts(db, null).Get(post.Id, default) is OkObjectResult);
-        Assert.Equal(onlyLimited ? 1 : 0, JsonArray(await new ApiFeedController(db, new Viewers(alice), TestLikes.For(db), TestBoosts.For(db)) { ControllerContext = Context() }.Get(cancellationToken: default)).Count());
+        Assert.Equal(onlyLimited ? 1 : 0, JsonArray(await new ApiFeedController(db, new Viewers(alice), TestLikes.For(db), TestBoosts.For(db)) { ControllerContext = Context() }.Get(cancellationToken: default)).Count);
     }
 
     [Fact]

@@ -403,10 +403,10 @@ public sealed class EmailChangesTests
             return proxy;
         }
 
-        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args)
+        protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args)
         {
-            var result = method!.Invoke(_users, args);
-            return result is Task<LocalUser?> read && method.Name.StartsWith("Find", StringComparison.Ordinal) ? ThenAsync(read) : result;
+            var result = targetMethod!.Invoke(_users, args);
+            return result is Task<LocalUser?> read && targetMethod.Name.StartsWith("Find", StringComparison.Ordinal) ? ThenAsync(read) : result;
         }
 
         private async Task<LocalUser?> ThenAsync(Task<LocalUser?> read)

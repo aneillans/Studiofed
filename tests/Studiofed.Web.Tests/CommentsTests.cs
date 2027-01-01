@@ -39,7 +39,7 @@ public sealed class CommentsTests
 
         var sent = await db.FederatedActivities.SingleAsync();
         Assert.Equal(("Create", "bob", $"{Carol}/inbox"), (sent.Type, sent.Username, sent.DestinationInbox));
-        var create = JsonDocument.Parse(sent.PayloadJson).RootElement;
+        var create = JsonElement.Parse(sent.PayloadJson);
         Assert.Equal($"{stored.Uri}#create", create.GetProperty("id").GetString());
         var note = create.GetProperty("object");
         Assert.Equal("Note", note.GetProperty("type").GetString());
@@ -71,7 +71,7 @@ public sealed class CommentsTests
         Assert.Null(plain.ContentWarning);
         Assert.Equal("Film ending", (await db.Comments.SingleAsync(x => x.Id == view.Id)).ContentWarning);
         var notes = (await db.FederatedActivities.ToListAsync())
-            .Select(a => JsonDocument.Parse(a.PayloadJson).RootElement.GetProperty("object"))
+            .Select(a => JsonElement.Parse(a.PayloadJson).GetProperty("object"))
             .ToDictionary(n => n.GetProperty("id").GetString()!);
         var warned = notes.Values.Single(n => n.GetProperty("content").GetString() == "<p>Spoilers ahead</p>");
         Assert.Equal("Film ending", warned.GetProperty("summary").GetString());
@@ -91,7 +91,7 @@ public sealed class CommentsTests
 
         await comments.AddAsync(Request(), Viewer(alice), post, "Shot on film");
 
-        var note = JsonDocument.Parse((await db.FederatedActivities.SingleAsync()).PayloadJson).RootElement.GetProperty("object");
+        var note = JsonElement.Parse((await db.FederatedActivities.SingleAsync()).PayloadJson).GetProperty("object");
         Assert.Equal([$"{Base}/users/alice/followers"], Strings(note, "to"));
         Assert.Equal([Public], Strings(note, "cc"));
         Assert.Empty(note.GetProperty("tag").EnumerateArray());
@@ -109,7 +109,7 @@ public sealed class CommentsTests
 
         var sent = await db.FederatedActivities.SingleAsync();
         Assert.Equal(("Create", $"{Carol}/inbox"), (sent.Type, sent.DestinationInbox));
-        var create = JsonDocument.Parse(sent.PayloadJson).RootElement;
+        var create = JsonElement.Parse(sent.PayloadJson);
         var note = create.GetProperty("object");
         // The post's author is mentioned once, though the comment names them too.
         Assert.Equal(["@alice@studiofed.example", "@carol@remote.example"], note.GetProperty("tag").EnumerateArray().Select(x => x.GetProperty("name").GetString()!));
@@ -137,7 +137,7 @@ public sealed class CommentsTests
         Assert.Equal(PostVisibility.FollowersOnly, (await db.Comments.SingleAsync()).Visibility);
         var sent = await db.FederatedActivities.ToListAsync();
         Assert.Equal([$"{Dave}/inbox", $"{Carol}/inbox"], sent.Select(x => x.DestinationInbox!).Order());
-        var note = JsonDocument.Parse(sent[0].PayloadJson).RootElement.GetProperty("object");
+        var note = JsonElement.Parse(sent[0].PayloadJson).GetProperty("object");
         Assert.Equal([$"{Base}/users/alice/followers"], Strings(note, "to"));
         Assert.Equal([Dave], Strings(note, "cc"));
     }
@@ -155,7 +155,7 @@ public sealed class CommentsTests
         Assert.Equal(PostVisibility.Private, (await db.Comments.SingleAsync()).Visibility);
         var sent = await db.FederatedActivities.SingleAsync();
         Assert.Equal($"{Dave}/inbox", sent.DestinationInbox);
-        var note = JsonDocument.Parse(sent.PayloadJson).RootElement.GetProperty("object");
+        var note = JsonElement.Parse(sent.PayloadJson).GetProperty("object");
         Assert.Equal([Dave], Strings(note, "to"));
         Assert.Empty(Strings(note, "cc"));
     }
@@ -205,7 +205,7 @@ public sealed class CommentsTests
         Assert.Equal(post.Id, stored.RemotePostId);
         var sent = await db.FederatedActivities.ToListAsync();
         Assert.Equal([$"{Carol}/inbox", $"{Dave}/inbox"], sent.Select(x => x.DestinationInbox!).OrderByDescending(x => x));
-        var note = JsonDocument.Parse(sent[0].PayloadJson).RootElement.GetProperty("object");
+        var note = JsonElement.Parse(sent[0].PayloadJson).GetProperty("object");
         Assert.Equal(post.Uri, note.GetProperty("inReplyTo").GetString());
         Assert.Equal([$"{Base}/users/alice/followers", Carol], Strings(note, "cc"));
         Assert.False(note.TryGetProperty("url", out var url) && url.ValueKind != JsonValueKind.Null);
@@ -221,7 +221,7 @@ public sealed class CommentsTests
         var post = AddRemotePost(db, RemotePostVisibility.FollowersOnly);
 
         await comments.AddToRemoteAsync(Request(), Viewer(alice), post, "For my followers too");
-        var followersNote = JsonDocument.Parse((await db.FederatedActivities.FirstAsync(x => x.DestinationInbox == $"{Carol}/inbox")).PayloadJson).RootElement.GetProperty("object");
+        var followersNote = JsonElement.Parse((await db.FederatedActivities.FirstAsync(x => x.DestinationInbox == $"{Carol}/inbox")).PayloadJson).GetProperty("object");
         Assert.Equal([$"{Dave}/inbox", $"{Carol}/inbox"], db.FederatedActivities.Select(x => x.DestinationInbox!).AsEnumerable().Order());
         Assert.Equal([$"{Base}/users/alice/followers"], Strings(followersNote, "to"));
         Assert.Equal([Carol], Strings(followersNote, "cc"));
@@ -232,7 +232,7 @@ public sealed class CommentsTests
 
         var sent = await db.FederatedActivities.SingleAsync();
         Assert.Equal($"{Carol}/inbox", sent.DestinationInbox);
-        var note = JsonDocument.Parse(sent.PayloadJson).RootElement.GetProperty("object");
+        var note = JsonElement.Parse(sent.PayloadJson).GetProperty("object");
         Assert.Equal([Carol], Strings(note, "to"));
         Assert.Empty(Strings(note, "cc"));
     }
@@ -251,7 +251,7 @@ public sealed class CommentsTests
         Assert.Empty(db.Comments);
         var deletes = await db.FederatedActivities.Where(x => x.Type == "Delete").ToListAsync();
         Assert.Equal([$"{Carol}/inbox", $"{Dave}/inbox"], deletes.Select(x => x.DestinationInbox!).OrderByDescending(x => x));
-        var delete = JsonDocument.Parse(deletes[0].PayloadJson).RootElement;
+        var delete = JsonElement.Parse(deletes[0].PayloadJson);
         Assert.Equal($"{Base}/users/alice", delete.GetProperty("actor").GetString());
         Assert.Equal(comment.Uri, delete.GetProperty("object").GetProperty("id").GetString());
         Assert.Equal("Tombstone", delete.GetProperty("object").GetProperty("type").GetString());
@@ -285,7 +285,7 @@ public sealed class CommentsTests
         var note = reply["object"]!.AsObject();
         note["tag"] = new JsonArray(new JsonObject { ["type"] = "Mention", ["name"] = "@ann", ["href"] = "https://remote.example/users/ann" });
 
-        await comments.HandleAsync(Request(), JsonDocument.Parse(reply.ToJsonString()).RootElement);
+        await comments.HandleAsync(Request(), JsonElement.Parse(reply.ToJsonString()));
 
         var stored = await db.Comments.SingleAsync();
         Assert.Equal([("ann", "@ann@remote.example")], stored.Mentions.Select(x => (x.Written, x.Handle)));

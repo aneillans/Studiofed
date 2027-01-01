@@ -108,7 +108,7 @@ public sealed class CustomEmojisTests
 
         Assert.Equal("fox", Assert.Single(view.Emojis!).Shortcode);
         var sent = await kit.Db.FederatedActivities.FirstAsync(x => x.Type == "Create");
-        var tags = JsonDocument.Parse(sent.PayloadJson).RootElement.GetProperty("object").GetProperty("tag").EnumerateArray();
+        var tags = JsonElement.Parse(sent.PayloadJson).GetProperty("object").GetProperty("tag").EnumerateArray();
         Assert.Contains(tags, x => x.GetProperty("type").GetString() == "Emoji" && x.GetProperty("name").GetString() == ":fox:");
     }
 

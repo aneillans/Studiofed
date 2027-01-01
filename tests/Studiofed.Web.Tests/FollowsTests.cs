@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Studiofed.Web.Controllers;
@@ -837,7 +838,7 @@ public sealed class FollowsTests
         AddPosts(db, alice);
 
         var first = await Feed(db, alice, limit: 2);
-        var cursor = DateTimeOffset.Parse(first[^1].GetProperty("createdUtc").GetString()!);
+        var cursor = DateTimeOffset.Parse(first[^1].GetProperty("createdUtc").GetString()!, CultureInfo.InvariantCulture);
         var second = await Feed(db, alice, limit: 2, before: cursor);
 
         Assert.Equal(2, first.Count);
@@ -1093,7 +1094,7 @@ public sealed class FollowsTests
 
     private static MemoryStream Body(string json) => new(System.Text.Encoding.UTF8.GetBytes(json));
 
-    private static JsonElement Json(string json) => JsonDocument.Parse(json).RootElement.Clone();
+    private static JsonElement Json(string json) => JsonElement.Parse(json).Clone();
 
     private static (string PublicPem, string PrivatePem) Keys()
     {

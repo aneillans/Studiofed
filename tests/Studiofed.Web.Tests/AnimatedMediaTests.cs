@@ -70,8 +70,8 @@ public sealed class AnimatedMediaTests
         await renditions.CreateAllAsync("a.gif", animated: true);
         await renditions.CreateAllAsync("b.jpg");
 
-        Assert.Equal(MediaRenditionService.KeysFor("a.gif", animated: true).Order(), storage.Objects.Keys.Where(x => x.StartsWith("a.gif.")).Order());
-        Assert.Equal(MediaRenditionService.KeysFor("b.jpg").Order(), storage.Objects.Keys.Where(x => x.StartsWith("b.jpg.")).Order());
+        Assert.Equal(MediaRenditionService.KeysFor("a.gif", animated: true).Order(), storage.Objects.Keys.Where(x => x.StartsWith("a.gif.", StringComparison.Ordinal)).Order());
+        Assert.Equal(MediaRenditionService.KeysFor("b.jpg").Order(), storage.Objects.Keys.Where(x => x.StartsWith("b.jpg.", StringComparison.Ordinal)).Order());
         Assert.Equal([480, 960], processor.AnimatedWidths);
     }
 

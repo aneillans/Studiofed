@@ -28,7 +28,7 @@ public sealed class RelayFollowsTests
         Assert.False(first.Approved);
         var sent = await db.FederatedActivities.SingleAsync();
         Assert.Equal(("Follow", InstanceActor.ActivityUsername, Inbox), (sent.Type, sent.Username, sent.DestinationInbox));
-        var follow = JsonDocument.Parse(sent.PayloadJson).RootElement;
+        var follow = JsonElement.Parse(sent.PayloadJson);
         Assert.Equal(first.FollowActivityId, follow.GetProperty("id").GetString());
         Assert.Equal($"{Base}/actor", follow.GetProperty("actor").GetString());
         Assert.Equal("https://www.w3.org/ns/activitystreams#Public", follow.GetProperty("object").GetString());
@@ -273,7 +273,7 @@ public sealed class RelayFollowsTests
         Assert.Empty(db.RelaySubscriptions);
         var undo = await db.FederatedActivities.SingleAsync(x => x.Type == "Undo");
         Assert.Equal(Inbox, undo.DestinationInbox);
-        var payload = JsonDocument.Parse(undo.PayloadJson).RootElement;
+        var payload = JsonElement.Parse(undo.PayloadJson);
         Assert.Equal(subscription.FollowActivityId, payload.GetProperty("object").GetProperty("id").GetString());
         Assert.Equal("Follow", payload.GetProperty("object").GetProperty("type").GetString());
     }

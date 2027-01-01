@@ -144,10 +144,10 @@ public sealed class ImageUploadValidationTests
         public string? Username { get; private set; }
         public string? Caption { get; private set; }
         public IReadOnlyList<NewMedia> Media { get; private set; } = [];
-        public string? AltText => Media.FirstOrDefault()?.AltText;
-        public int? Width => Media.FirstOrDefault()?.Width;
-        public int? Height => Media.FirstOrDefault()?.Height;
-        public string? BlurHash => Media.FirstOrDefault()?.BlurHash;
+        public string? AltText => (Media.Count > 0 ? Media[0] : null)?.AltText;
+        public int? Width => (Media.Count > 0 ? Media[0] : null)?.Width;
+        public int? Height => (Media.Count > 0 ? Media[0] : null)?.Height;
+        public string? BlurHash => (Media.Count > 0 ? Media[0] : null)?.BlurHash;
 
         public Task<ImagePost> CreatePostAsync(HttpRequest request, string username, string caption, IReadOnlyList<NewMedia> media, PostVisibility visibility = PostVisibility.Public, IReadOnlyList<string>? tags = null, PostSensitivity? sensitivity = null, PhotoLicense? license = null, Action<Guid>? saving = null, CancellationToken cancellationToken = default)
         {

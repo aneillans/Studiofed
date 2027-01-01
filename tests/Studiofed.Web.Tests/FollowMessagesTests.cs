@@ -225,7 +225,7 @@ public sealed class FollowMessagesTests
             Assert.Empty(db.FollowRequests);
         }
 
-        Assert.Equal(2, (await SentAsync(saves)).Count(x => x.StartsWith("Accept")));
+        Assert.Equal(2, (await SentAsync(saves)).Count(x => x.StartsWith("Accept", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -355,7 +355,7 @@ public sealed class FollowMessagesTests
         Assert.All(sent.Where(x => x.Type is "Follow" or "Accept"), x => Assert.Equal(DeliveryStates.Withdrawn, x.DeliveryStatus));
         foreach (var pair in new[] { ("Follow", "Undo", "follow:"), ("Accept", "Reject", "follower:"), ("Follow", "Undo", "relay-follow:") })
         {
-            Assert.Single(sent.Where(x => x.ObjectKey!.StartsWith(pair.Item3) && (x.Type == pair.Item1 || x.Type == pair.Item2)).Select(x => x.ObjectKey).Distinct());
+            Assert.Single(sent.Where(x => x.ObjectKey!.StartsWith(pair.Item3, StringComparison.Ordinal) && (x.Type == pair.Item1 || x.Type == pair.Item2)).Select(x => x.ObjectKey).Distinct());
         }
     }
 

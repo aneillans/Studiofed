@@ -1,3 +1,4 @@
+using System.Globalization;
 using NetVips;
 using Studiofed.Web.Models;
 using Studiofed.Web.Services;
@@ -232,7 +233,7 @@ public sealed class VipsImageProcessorTests
         using var image = Image.NewFromBuffer(jpeg!);
         Assert.Equal((3, Enums.BandFormat.Uchar), (image.Bands, image.Format));
         // Fully transparent, so the white background shows.
-        Assert.All(image.Getpoint(16, 8), v => Assert.True(v > 240, v.ToString()));
+        Assert.All(image.Getpoint(16, 8), v => Assert.True(v > 240, v.ToString(CultureInfo.InvariantCulture)));
     }
 
     [Fact]
