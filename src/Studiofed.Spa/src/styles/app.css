@@ -1570,6 +1570,9 @@ svg:has(use[href^="#i-"]) {
   border-bottom-color: var(--fg);
 }
 
+/* An empty region (FormMessage) takes no room, nor a gap in a stack, but stays in the accessibility tree. */
+.form-message:empty { position: absolute; }
+
 .auth-error {
   padding: 10px 14px;
   border-radius: var(--radius-sm);

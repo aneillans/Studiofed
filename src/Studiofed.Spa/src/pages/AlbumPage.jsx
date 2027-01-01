@@ -11,6 +11,7 @@ import { LoadMore } from '../components/LoadMore';
 import { AlbumForm } from '../components/AlbumForm';
 import { MediaImage } from '../components/MediaImage';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { FormMessage } from '../components/FormMessage';
 import '../styles/album-page.css';
 
 // Hand-filled albums run in the owner's order and page by position; tag albums run newest first.
@@ -116,7 +117,7 @@ export function AlbumPage() {
             </div>
           )}
           {confirmDelete && <p className="muted">The album goes; its posts stay where they are.</p>}
-          {actionError && <div className="auth-error">{actionError}</div>}
+          <FormMessage error={actionError} />
         </header>
 
         {mode === 'edit' && <AlbumForm album={album} onSubmit={save} onCancel={() => setMode('view')} />}
@@ -221,7 +222,7 @@ function ArrangeAlbum({ album, token, onDone }) {
 
   return (
     <section className="stack stack--md" aria-label="Arrange album">
-      {state.error && <div className="auth-error" role="alert">{state.error}</div>}
+      <FormMessage error={state.error} />
       <ol className="album-arrange">
         {items.map((post, index) => (
           <li key={post.id} className="album-arrange__item">

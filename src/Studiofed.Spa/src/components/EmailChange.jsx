@@ -3,6 +3,7 @@ import { cancelEmailChange, changeEmail, getEmail } from '../api/email';
 import { answerStepUp, beginStepUp } from '../api/twoFactor';
 import { useAuth } from '../contexts/AuthContext';
 import { ConfirmIdentityForm } from './ConfirmIdentityForm';
+import { FormMessage } from './FormMessage';
 
 // Change the email address: it can reset the password, so it takes the password (and second factor), and the new
 // address has to be confirmed from the link sent there.
@@ -79,8 +80,7 @@ export function EmailChange() {
   return (
     <div className="stack stack--md">
       <span className="eyebrow">Email</span>
-      {error && <div className="auth-error">{error}</div>}
-      {changed && <div className="auth-message">Email address changed.</div>}
+      <FormMessage error={error} notice={changed && 'Email address changed.'} />
       {status && (
         <p className="muted" style={{ margin: 0, overflowWrap: 'anywhere' }}>
           {status.email ? <>Your address is {status.email}. </> : 'You have no email address. '}

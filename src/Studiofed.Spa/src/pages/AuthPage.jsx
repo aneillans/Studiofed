@@ -10,6 +10,7 @@ import { passkeySignIn, passkeysSupported } from '../api/twoFactor';
 import { BrandMark } from '../components/BrandMark';
 import { AccountLoading, SessionNotice } from '../components/SessionNotice';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { FormMessage } from '../components/FormMessage';
 
 export function AuthPage() {
   const { user, sessionPending, authFailed, login, startSession, forgotPassword, resetPassword } = useAuth();
@@ -193,13 +194,16 @@ export function AuthPage() {
           </button>
         </div>
 
-        {error && (
-          <div className="auth-error">
+        <FormMessage
+          id="auth-message"
+          notice={message}
+          error={error && (
+          <>
             {error}
             {errorCode === 'email_unconfirmed' && loginForm.usernameOrEmail.includes('@') && <ResendConfirmation email={loginForm.usernameOrEmail.trim()} />}
-          </div>
-        )}
-        {message && <div className="auth-message">{message}</div>}
+          </>
+          )}
+        />
 
         {/* Login */}
         {activeTab === 'Login' && secondFactor && (

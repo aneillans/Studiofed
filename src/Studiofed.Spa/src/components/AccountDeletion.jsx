@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { request } from '../api/request';
+import { FormMessage } from './FormMessage';
 
 // Deleting your own account: retype the username and give the password, as Mastodon asks.
 export function AccountDeletion() {
@@ -31,7 +32,7 @@ export function AccountDeletion() {
         This removes your posts, images, comments, likes and follows, and tells other servers your account is gone.
         It can’t be undone, and your username can’t be used again.
       </p>
-      {state.error && <div className="auth-error">{state.error}</div>}
+      <FormMessage error={state.error} />
       <div className="field">
         <label htmlFor="delete-username">Type your username to confirm</label>
         <input id="delete-username" className="input" autoComplete="off" placeholder={user?.username} required value={form.username} onChange={set('username')} />

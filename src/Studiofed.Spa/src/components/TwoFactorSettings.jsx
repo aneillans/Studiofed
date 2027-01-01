@@ -16,6 +16,7 @@ import {
 } from '../api/twoFactor';
 import { SHORT_DAY } from '../utils/dates';
 import { FormattedDate } from './FormattedDate';
+import { FormMessage } from './FormMessage';
 
 // Two-factor sign-in: an authenticator app, passkeys, and recovery codes for when both are lost.
 // Setting up an app or passkey, turning things off and new recovery codes ask for the password again and, with
@@ -151,7 +152,8 @@ export function TwoFactorSettings({ onCodesShown }) {
     return (
       <div className="stack stack--md">
         <span className="eyebrow">Two-factor sign-in</span>
-        {error ? <div className="auth-error">{error}</div> : <p className="muted">Loading…</p>}
+        <FormMessage error={error} />
+        {!error && <p className="muted">Loading…</p>}
       </div>
     );
   }
@@ -163,13 +165,14 @@ export function TwoFactorSettings({ onCodesShown }) {
         <div className="auth-error">Admin accounts must use two-factor sign-in. Set up an authenticator app or a passkey to carry on.</div>
       )}
       {stale && <StaleNotice busy={busy} onRefresh={refresh} />}
-      {error && <div className="auth-error">{error}</div>}
+      <FormMessage error={error} />
       <p className="muted" style={{ margin: 0 }}>
         {status.enabled
           ? 'On. Signing in with your password also needs a code from your app, a passkey or a recovery code.'
           : 'Off. Add an authenticator app or a passkey so a password alone can’t sign in.'}
       </p>
 
+      <div className="sr-only" role="status">{codes && 'Your new recovery codes are shown. Save them now, as they won’t be shown again.'}</div>
       {codes && (
         <div className="auth-message stack stack--md">
           <span>Save these recovery codes somewhere safe. Each signs in once if you lose your app and passkeys. They won’t be shown again.</span>

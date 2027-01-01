@@ -43,7 +43,7 @@ export function FollowButton({ token, handle, state = 'none', onChange, size }) 
         {state === 'following' && !hover && <svg aria-hidden="true"><use href="#i-check" /></svg>}
         {label}
       </button>
-      {error && <span className="auth-error follow-btn__error" role="alert">{error}</span>}
+      <span className="form-message" role="alert">{error && <span className="auth-error follow-btn__error">{error}</span>}</span>
     </span>
   );
 }

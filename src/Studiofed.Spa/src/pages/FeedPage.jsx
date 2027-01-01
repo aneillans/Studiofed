@@ -28,6 +28,7 @@ import { useSensitive } from '../hooks/useSensitive';
 import { imageAlt } from '../utils/postText';
 import { isComposing } from '../utils/keyboard';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { FormMessage } from '../components/FormMessage';
 import '../styles/feed-page.css';
 
 function moodForIndex(i) {
@@ -196,9 +197,7 @@ export function FeedPage() {
             </div>
           )}
           {error && images.length === 0 && <LoadError error={error} onRetry={paged.reload}>The feed couldn’t be loaded.</LoadError>}
-          {error && images.length > 0 && (
-            <div className="auth-error" style={{ margin: '16px 0' }}>{error.message}</div>
-          )}
+          <FormMessage error={images.length > 0 && error?.message} boxStyle={{ margin: '16px 0' }} />
           {!loading && filtered.length === 0 && !error && (
             <div style={{ padding: '40px', textAlign: 'center', color: 'var(--muted)' }}>
               {search.trim() && images.length > 0 ? 'No matches in the photos loaded so far.' : token ? (

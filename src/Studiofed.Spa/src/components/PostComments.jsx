@@ -9,6 +9,7 @@ import { EmojiButton } from './EmojiButton';
 import { EmojiText } from './EmojiText';
 import { LinkedText } from './LinkedText';
 import { formatDate } from '../utils/dates';
+import { FormMessage } from './FormMessage';
 
 export const COMMENT_INPUT_ID = 'comment-input';
 
@@ -145,7 +146,7 @@ export function PostComments({ post, token, user }) {
           ))}
         </ol>
       )}
-      {error && <div className="auth-error" role="alert">{error}</div>}
+      <FormMessage error={error} />
       {warningOpen && (
         <div className="comment-form__warning">
           <input

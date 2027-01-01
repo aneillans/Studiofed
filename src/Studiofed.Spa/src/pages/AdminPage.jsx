@@ -13,6 +13,7 @@ import { useSection } from '../hooks/useSection';
 import { AccountLoading } from '../components/SessionNotice';
 import { formatDate } from '../utils/dates';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { FormMessage } from '../components/FormMessage';
 import '../styles/admin-page.css';
 
 // Moderators see those marked so; the rest are for admins (see the README's "User roles").
@@ -57,14 +58,16 @@ function When({ value }) {
   return value ? <time dateTime={value} title={formatDate(value)}>{timeAgo(value)}</time> : null;
 }
 
-function Section({ title, error, children, actions }) {
+// quiet is for an error nobody asked for (an automatic refresh that failed): shown, but not announced.
+function Section({ title, error, quiet = false, children, actions }) {
   return (
     <section className="ops-card admin-section">
       <div className="admin-toolbar">
         <h2>{title}</h2>
         {actions}
       </div>
-      {error && <div className="auth-error">{error}</div>}
+      <FormMessage error={!quiet && error} />
+      {quiet && error && <div className="auth-error">{error}</div>}
       {children}
     </section>
   );
@@ -298,7 +301,7 @@ function Users() {
     <>
       {isAdmin && (
       <Section title="Create user" error={createError}>
-        {notice && <div className="auth-message">{notice}</div>}
+        <FormMessage notice={notice} />
         <form className="admin-form" onSubmit={create}>
           <div className="field">
             <label htmlFor="new-username">Username</label>
@@ -329,7 +332,7 @@ function Users() {
       )}
 
       <Section title="Users" error={action.error || users.error}>
-        {action.notice && <div className="auth-message">{action.notice}</div>}
+        <FormMessage notice={action.notice} />
         <p className="muted">
           Suspended accounts can’t sign in and nothing they posted shows. They’re deleted after 30 days
           (<code>Accounts:SuspendedDeletionDays</code>) unless the suspension is lifted first.
@@ -434,6 +437,7 @@ function SignUps() {
 
   async function act(id, action, body) {
     setBusy(true);
+    setError('');
     try {
       await ops(`/sign-ups/${id}/${action}`, { method: 'POST', body: body ?? {} });
       setOpen(null);
@@ -529,6 +533,7 @@ function FollowRequests() {
   const { rows, error, setError, reload } = useOpsList('/follows/pending?limit=200');
 
   async function decide(id, action) {
+    setError('');
     try {
       await ops(`/follows/${id}/${action}`, { method: 'POST', body: {} });
       reload();
@@ -580,9 +585,9 @@ function DomainBlockVisibility() {
   async function save(e) {
     e.preventDefault();
     setNotice('');
+    setError('');
     try {
       setForm(await ops('/moderation/domain-block-settings', { method: 'PUT', body: form }));
-      setError('');
       setNotice('Saved.');
     } catch (err) {
       setError(err.message);
@@ -591,7 +596,7 @@ function DomainBlockVisibility() {
 
   return (
     <Section title="Blocked servers on the about page" error={error}>
-      {notice && <div className="auth-message">{notice}</div>}
+      <FormMessage notice={notice} />
       {!form ? <p className="admin-empty">Loading…</p> : (
         <form className="admin-form" onSubmit={save}>
           <div className="field">
@@ -637,6 +642,7 @@ function DomainBlocksAdmin() {
   async function add() {
     setConfirming(false);
     setNotice('');
+    list.setError('');
     try {
       const block = await ops('/moderation/blocked-domains', { method: 'POST', body: form });
       setForm(EMPTY_BLOCK);
@@ -650,6 +656,8 @@ function DomainBlocksAdmin() {
   }
 
   async function unblock(block) {
+    setNotice('');
+    list.setError('');
     try {
       await ops(`/moderation/blocked-domains/${block.id}`, { method: 'DELETE' });
       setNotice(block.severity === 'suspend' ? `Lifted the block of ${block.domain}. What its suspension removed stays removed.` : `Lifted the block of ${block.domain}.`);
@@ -663,7 +671,7 @@ function DomainBlocksAdmin() {
 
   return (
     <Section title="Blocked domains" error={list.error}>
-      {notice && <div className="auth-message">{notice}</div>}
+      <FormMessage notice={notice} />
       <p className="muted">
         A block covers the domain and its subdomains; the most specific block for a server applies.
       </p>
@@ -744,6 +752,7 @@ function Moderation() {
 
   async function addUser() {
     setConfirming(false);
+    users.setError('');
     try {
       await ops('/moderation/blocked-users', { method: 'POST', body: userForm });
       setUserForm({ remoteActorId: '', reason: '', shadowSilence: false });
@@ -754,6 +763,7 @@ function Moderation() {
   }
 
   async function unblock(path, list) {
+    list.setError('');
     try {
       await ops(path, { method: 'DELETE' });
       list.reload();
@@ -763,6 +773,7 @@ function Moderation() {
   }
 
   async function resolve(id) {
+    reports.setError('');
     try {
       await ops(`/moderation/reports/${id}/resolve`, { method: 'POST' });
       reports.reload();
@@ -965,12 +976,13 @@ function ActivityDetail({ id, refreshKey, onClose, onChanged }) {
   const ops = useOps();
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
 
   useEffect(() => {
     let mounted = true;
     ops(`/federation/activities/${id}`)
-      .then(result => { if (mounted) { setData(result); setError(''); } })
-      .catch(err => { if (mounted) setError(err.message); });
+      .then(result => { if (mounted) { setData(result); setError(''); setLoadError(''); } })
+      .catch(err => { if (mounted) setLoadError(err.message); });
     return () => { mounted = false; };
   }, [ops, id, refreshKey]);
 
@@ -978,7 +990,8 @@ function ActivityDetail({ id, refreshKey, onClose, onChanged }) {
   return (
     <Section
       title="Activity"
-      error={error}
+      error={error || loadError}
+      quiet={!error && Boolean(data)}
       actions={(
         <div className="admin-actions">
           {activity && <DeliveryActions activity={activity} refusal={data.requeueRefusal} onChanged={onChanged} onError={setError} />}
@@ -986,7 +999,7 @@ function ActivityDetail({ id, refreshKey, onClose, onChanged }) {
         </div>
       )}
     >
-      {!data && !error && <p className="admin-empty">Loading…</p>}
+      {!data && !loadError && <p className="admin-empty">Loading…</p>}
       {data && (
         <div className="stack stack--md">
           {data.requeueRefusal && <p className="muted">{data.requeueRefusal}</p>}
@@ -1037,6 +1050,7 @@ function DeliveryActions({ activity, refusal, onChanged, onError }) {
   const canCancel = ['Queued', 'Retrying', 'DeadLetter'].includes(activity.state);
 
   async function run(action) {
+    onError('');
     try {
       await ops(`/federation/activities/${activity.id}/${action}`, { method: 'POST' });
       onChanged();
@@ -1088,6 +1102,7 @@ function Federation() {
   const refresh = () => setRefreshKey(k => k + 1);
 
   async function setParticipation(enabled) {
+    relay.setError('');
     try {
       await ops('/federation/relay/participation', { method: 'POST', body: { enabled } });
       relay.reload();
@@ -1099,6 +1114,7 @@ function Federation() {
   // Mastodon-style relays pass on our posts only once we follow them.
   async function subscribeToRelay(e) {
     e.preventDefault();
+    relay.setError('');
     try {
       await ops('/federation/relay/subscriptions', { method: 'POST', body: { inbox: relayInbox.trim() } });
       setRelayInbox('');
@@ -1109,6 +1125,7 @@ function Federation() {
   }
 
   async function leaveRelay(id) {
+    relay.setError('');
     try {
       await ops(`/federation/relay/subscriptions/${id}`, { method: 'DELETE' });
       relay.reload();
@@ -1123,7 +1140,7 @@ function Federation() {
     <>
       <Section
         title="Federation"
-        error={summary.error}
+        error={summary.error} quiet={summary.quiet}
         actions={(
           <div className="admin-actions">
             <label className="admin-check">
@@ -1155,7 +1172,7 @@ function Federation() {
 
       <Section
         title="Outgoing deliveries"
-        error={outbound.error}
+        error={outbound.error} quiet={outbound.quiet}
         actions={<TypeFilter id="outbound-type" types={OUTBOUND_TYPES} value={outboundType} onChange={setOutboundType} />}
       >
         <div className="row admin-filters" role="group" aria-label="Delivery state">
@@ -1198,7 +1215,7 @@ function Federation() {
 
       <Section
         title="Incoming activities"
-        error={inbound.error}
+        error={inbound.error} quiet={inbound.quiet}
         actions={<TypeFilter id="inbound-type" types={INBOUND_TYPES} value={inboundType} onChange={setInboundType} />}
       >
         <Table
@@ -1219,7 +1236,7 @@ function Federation() {
         />
       </Section>
 
-      <Section title="Remote servers, last 7 days" error={servers.error}>
+      <Section title="Remote servers, last 7 days" error={servers.error} quiet={servers.quiet}>
         <Table
           columns={['Server', 'Waiting', 'Attempts', 'Success', 'Last success', 'Last failure', 'Last error']}
           rows={servers.rows}
@@ -1352,9 +1369,9 @@ function RulesEditor() {
   const [draft, setDraft] = useState({ text: '', hint: '' });
 
   async function run(action) {
+    setError('');
     try {
       await action();
-      setError('');
       await reload();
       return true;
     } catch (err) {
@@ -1432,6 +1449,7 @@ function PolicyPageEditor({ slug, title }) {
     e.preventDefault();
     setSaving(true);
     setNotice('');
+    setError('');
     try {
       const body = terms
         ? { markdown: form.markdown, effectiveDate: form.effectiveDate || null, changelog: form.changelog || null, notifyUsers: form.notifyUsers }
@@ -1439,7 +1457,6 @@ function PolicyPageEditor({ slug, title }) {
       const saved = await ops(`/pages/${slug}`, { method: 'PUT', body });
       setPage(saved);
       setForm(f => ({ ...f, notifyUsers: false }));
-      setError('');
       setNotice(form.notifyUsers ? 'Saved. Every account with an email address is being told about the change.' : 'Saved.');
     } catch (err) {
       setError(err.message);
@@ -1452,7 +1469,7 @@ function PolicyPageEditor({ slug, title }) {
 
   return (
     <Section title={title} error={error}>
-      {notice && <div className="auth-message">{notice}</div>}
+      <FormMessage notice={notice} />
       {!form ? <p className="admin-empty">Loading…</p> : (
         <form className="stack stack--sm" onSubmit={save}>
           <p className="muted">
@@ -1608,9 +1625,9 @@ function AnnouncementsAdmin() {
   const { rows, error, setError, reload } = useOpsList('/announcements');
 
   async function run(action) {
+    setError('');
     try {
       await action();
-      setError('');
       await reload();
       return true;
     } catch (err) {
@@ -1675,9 +1692,9 @@ function BrandingForms() {
   async function run(action, done) {
     setBusy(true);
     setNotice('');
+    setError('');
     try {
       setBranding(await action());
-      setError('');
       setNotice(done);
       return true;
     } catch (err) {
@@ -1704,7 +1721,7 @@ function BrandingForms() {
   return (
     <>
       <Section title="Name, home page and contact" error={error}>
-        {notice && <div className="auth-message">{notice}</div>}
+        <FormMessage notice={notice} />
         <form className="stack stack--sm" onSubmit={save}>
           <div className="field">
             <label htmlFor="branding-name">Server name</label>
@@ -1797,9 +1814,9 @@ function EmojiUpload({ onAdded }) {
     e.preventDefault();
     const form = e.currentTarget;
     setBusy(true);
+    setError('');
     try {
       await ops('/emojis', { method: 'POST', body: new FormData(form) });
-      setError('');
       form.reset();
       onAdded();
     } catch (err) {
@@ -1843,6 +1860,7 @@ function EmojiList({ title, remote = false, refreshKey, onChanged }) {
   const list = useOpsList(`/emojis?${new URLSearchParams({ remote, page, ...filter })}`, refreshKey);
 
   async function run(path, init) {
+    list.setError('');
     try {
       await ops(`/emojis/${path}`, init);
       setConfirmingId(null);

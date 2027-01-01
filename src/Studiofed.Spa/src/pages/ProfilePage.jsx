@@ -30,6 +30,7 @@ import { useResource } from '../hooks/useResource';
 import { useReloadOnRecovery } from '../hooks/useReloadOnRecovery';
 import { DEFAULT_LICENSE } from '../config/licenses';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { FormMessage } from '../components/FormMessage';
 import '../styles/profile-page.css';
 
 const SECTIONS = [
@@ -352,8 +353,7 @@ export function ProfilePage() {
           <section>
             <h2 className="sr-only">Settings</h2>
             <div className="profile-x-about stack stack--lg">
-              {profileError && <div className="auth-error">{profileError}</div>}
-              {profileMessage && <div className="auth-message" role="status">{profileMessage}</div>}
+              <FormMessage error={profileError} notice={profileMessage} />
 
               {!settings && !settingsError && <div className="profile-panel-empty">Loading…</div>}
               {!settings && settingsError && (
@@ -566,7 +566,7 @@ export function ProfilePage() {
           <section>
             <h2 className="sr-only">Followers</h2>
             <div className="stack stack--md profile-followers-panel">
-              {followersError && <div className="auth-error">{followersError}</div>}
+              <FormMessage error={followersError} />
               {followersLoading && <div className="profile-panel-empty">Loading followers…</div>}
               {!followersLoading && followers.length === 0 && (
                 <div className="profile-panel-empty">No followers yet.</div>

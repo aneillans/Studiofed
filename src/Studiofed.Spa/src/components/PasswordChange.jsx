@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { request } from '../api/request';
+import { FormMessage } from './FormMessage';
 
 // Change the password while signed in: the current one, then the new one twice.
 export function PasswordChange() {
@@ -12,7 +13,7 @@ export function PasswordChange() {
   async function submit(e) {
     e.preventDefault();
     if (form.next !== form.repeat) {
-      setState({ busy: false, error: 'The new passwords don’t match.', done: false });
+      setState({ busy: false, error: 'The new passwords don’t match.', mismatch: true, done: false });
       return;
     }
     setState({ busy: true, error: '', done: false });
@@ -28,8 +29,7 @@ export function PasswordChange() {
   return (
     <form className="stack stack--md" onSubmit={submit}>
       <span className="eyebrow">Password</span>
-      {state.error && <div className="auth-error">{state.error}</div>}
-      {state.done && <div className="auth-message">Password changed.</div>}
+      <FormMessage id="password-error" error={state.error} notice={state.done && 'Password changed.'} />
       {/* Lets password managers tell which account the new password is for. */}
       <input type="text" name="username" autoComplete="username" value={user?.username || ''} hidden readOnly />
       <div className="field">
@@ -42,7 +42,7 @@ export function PasswordChange() {
       </div>
       <div className="field">
         <label htmlFor="password-repeat">New password again</label>
-        <input id="password-repeat" className="input" type="password" autoComplete="new-password" required value={form.repeat} onChange={set('repeat')} />
+        <input id="password-repeat" className="input" type="password" autoComplete="new-password" required aria-invalid={Boolean(state.mismatch)} aria-describedby={state.mismatch ? 'password-error' : undefined} value={form.repeat} onChange={set('repeat')} />
       </div>
       <button className="btn" type="submit" disabled={state.busy}>{state.busy ? 'Changing…' : 'Change password'}</button>
     </form>

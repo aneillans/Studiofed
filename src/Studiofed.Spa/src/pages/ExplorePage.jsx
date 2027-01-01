@@ -10,6 +10,7 @@ import { LoadMore } from '../components/LoadMore';
 import { usePagedPosts } from '../hooks/usePagedPosts';
 import { isComposing } from '../utils/keyboard';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { FormMessage } from '../components/FormMessage';
 
 export function ExplorePage() {
   const { name: siteName } = useBranding();
@@ -119,7 +120,7 @@ export function ExplorePage() {
           </div>
         )}
         {error && images.length === 0 && <LoadError error={error} onRetry={paged.reload}>The photos couldn’t be loaded.</LoadError>}
-        {error && images.length > 0 && <div className="auth-error">{error.message}</div>}
+        <FormMessage error={images.length > 0 && error?.message} />
 
         {!loading && filtered.length > 0 && <GalleryWall posts={filtered} showAuthor />}
         {!loading && filtered.length === 0 && !error && (

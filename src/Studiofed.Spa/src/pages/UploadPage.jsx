@@ -12,6 +12,7 @@ import { LicensePicker, SensitivityFields, TagInput, VisibilityPicker } from '..
 import { DEFAULT_LICENSE } from '../config/licenses';
 import { newSubmissionKey } from '../utils/submissionKey';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { FormMessage } from '../components/FormMessage';
 
 function formatUploadLimit(bytes) {
   return `${(bytes / 1_000_000).toFixed(0)} MB`;
@@ -308,13 +309,15 @@ function UploadForm() {
       </header>
 
       <div className="upload-wrap">
-        {error && <div className="auth-error" role="alert" style={{ marginBottom: '16px' }}>{error}</div>}
-        {earlierPost && (
-          <div className="auth-error" role="alert">
+        <FormMessage error={error} />
+        <FormMessage
+          error={earlierPost && (
+          <>
             An earlier try had already published this post, so your latest changes may not be in it.{' '}
             <Link to={earlierPost} target="_blank">View that post</Link>, or publish again to post this version as well.
-          </div>
-        )}
+          </>
+          )}
+        />
 
         <div className="upload-grid">
           {/* Left: media */}

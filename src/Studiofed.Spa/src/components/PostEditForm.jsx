@@ -9,6 +9,7 @@ import { postImages } from '../api/posts';
 import { isRestrictedVisibility } from '../contexts/AuthContext';
 import { request } from '../api/request';
 import { MediaImage } from './MediaImage';
+import { FormMessage } from './FormMessage';
 
 // From the fewest people to the most.
 const AUDIENCES = ['Private', 'Followers', 'Unlisted', 'Public'];
@@ -165,7 +166,7 @@ export function PostEditForm({ post, token, onSaved, onCancel }) {
         onContentWarningChange={setContentWarning}
       />
 
-      {error && <div className="auth-error" role="alert">{error}</div>}
+      <FormMessage error={error} />
 
       <div className="row">
         <button className="btn btn--primary btn--sm" type="submit" disabled={saving}>

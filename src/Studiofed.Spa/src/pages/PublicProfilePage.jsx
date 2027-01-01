@@ -18,6 +18,7 @@ import { EmojiText } from '../components/EmojiText';
 import { lookupAccount } from '../api/follows';
 import { ProfileAlbums } from '../components/ProfileAlbums';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { FormMessage } from '../components/FormMessage';
 import '../styles/profile-page.css';
 
 const SECTIONS = [{ id: 'posts', label: 'Posts' }, { id: 'albums', label: 'Albums' }];
@@ -64,6 +65,8 @@ function RemoteFollowPanel({ profile }) {
       <div className="remote-follow__row">
         <input
           id="remote-follow-server"
+          aria-invalid={Boolean(error)}
+          aria-describedby="remote-follow-error"
           className="input"
           placeholder="mastodon.social"
           autoComplete="off"
@@ -73,7 +76,7 @@ function RemoteFollowPanel({ profile }) {
         />
         <button className="btn btn--primary" type="submit">Continue</button>
       </div>
-      {error && <div className="auth-error">{error}</div>}
+      <FormMessage id="remote-follow-error" error={error} />
       <p className="field-hint">Or search for {profile.handle} in your app.</p>
     </form>
   );

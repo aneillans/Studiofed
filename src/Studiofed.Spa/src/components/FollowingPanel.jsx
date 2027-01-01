@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AccountCard } from './AccountCard';
 import { listFollowing, lookupAccount } from '../api/follows';
+import { FormMessage } from './FormMessage';
 
 // The Following tab: find someone by handle (here or on another server) and follow them, and the list of
 // accounts you follow or have asked to. `onChange` fires after any follow or unfollow.
@@ -54,6 +55,8 @@ export function FollowingPanel({ token, onChange }) {
         <div className="remote-follow__row">
           <input
             id="following-search"
+            aria-invalid={Boolean(searchError)}
+            aria-describedby="following-search-error"
             className="input"
             placeholder="@name@mastodon.social or a profile link"
             autoComplete="off"
@@ -66,7 +69,7 @@ export function FollowingPanel({ token, onChange }) {
         <p className="field-hint">People here by name, like @alice. People elsewhere by their full handle.</p>
       </form>
 
-      {searchError && <div className="auth-error">{searchError}</div>}
+      <FormMessage id="following-search-error" error={searchError} />
       {found && (
         found.state === null
           ? <div className="profile-panel-empty">That’s you.</div>
@@ -74,7 +77,7 @@ export function FollowingPanel({ token, onChange }) {
       )}
 
       <h2 className="eyebrow">You follow</h2>
-      {error && <div className="auth-error">{error}</div>}
+      <FormMessage error={error} />
       {loading && <div className="profile-panel-empty">Loading…</div>}
       {!loading && !error && accounts.length === 0 && <div className="profile-panel-empty">You don’t follow anyone yet.</div>}
       {accounts.map(account => (
