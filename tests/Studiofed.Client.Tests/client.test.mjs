@@ -215,6 +215,72 @@ test('a 401 triggers one refresh and a retry', async () => {
   assert.equal(server.requests.length, 3);
 });
 
+// A server that gives out sfa_1, sfa_2 and so on, and accepts only the newest. /api/auth/me answers its first 401 when
+// told to; /api/images/limits answers at once.
+function renewingServer() {
+  let newest = 0;
+  let answerSlow;
+  const slow = new Promise(resolve => { answerSlow = resolve; });
+  const answer = request => request.headers.get('authorization') === `Bearer sfa_${newest}`
+    ? json({ ok: true })
+    : json({ error: 'Authentication required.' }, 401);
+  const server = fakeServer([
+    route('POST', '/oauth/token', () => {
+      newest++;
+      return json({ access_token: `sfa_${newest}`, refresh_token: `sfr_${newest}`, expires_in: 3600 });
+    }),
+    route('GET', '/api/images/limits', answer),
+    route('GET', '/api/auth/me', async request => {
+      if (request.headers.get('authorization') !== 'Bearer sfa_token') return answer(request);
+      await slow;
+      return json({ error: 'Authentication required.' }, 401);
+    }),
+  ]);
+  return { ...server, answerSlow, renewals: () => newest };
+}
+
+test('a 401 that arrives after another request renewed the token retries with the new one', async () => {
+  const server = renewingServer();
+  const api = client(server, { refreshToken: 'sfr_old', clientId: 'cid' });
+
+  const slow = api.me();
+  await api.limits();
+  server.answerSlow();
+  await slow;
+
+  assert.equal(server.renewals(), 1);
+  assert.equal(api.tokens.accessToken, 'sfa_1');
+});
+
+test('a 401 that arrives while new tokens are being stored waits for them, without renewing again', async () => {
+  const server = renewingServer();
+  let stored;
+  let storing;
+  const started = new Promise(resolve => { storing = resolve; });
+  const onTokens = () => { storing(); return new Promise(resolve => { stored = resolve; }); };
+  const api = client(server, { refreshToken: 'sfr_old', clientId: 'cid', onTokens });
+
+  const slow = api.me();
+  const fast = api.limits();
+  await started;
+  server.answerSlow();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(!server.requests.some(x => x.headers.get('authorization') === 'Bearer sfa_1'));
+  stored();
+  await Promise.all([slow, fast]);
+
+  assert.equal(server.renewals(), 1);
+});
+
+test('refresh() called directly shares a renewal that is running', async () => {
+  const server = renewingServer();
+  const api = client(server, { refreshToken: 'sfr_old', clientId: 'cid' });
+
+  await Promise.all([api.refresh(), api.refresh(), api.limits()]);
+
+  assert.equal(server.renewals(), 1);
+});
+
 test('without a refresh token a 401 is an error, and insufficient_scope keeps its code', async () => {
   const server = fakeServer([
     route('GET', '/api/auth/me', () => json({ error: 'Authentication required.' }, 401)),
