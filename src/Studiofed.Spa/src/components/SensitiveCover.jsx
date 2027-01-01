@@ -5,10 +5,10 @@ import { EmojiText } from './EmojiText';
 // Blurs media the author marked sensitive (or put behind a content warning) until someone chooses to see it.
 // Pass state (from useSensitive) to share the reveal with the caption; without it the cover keeps its own.
 // With interactive off (inside a link, where a button can't go) it only blurs and labels. The feed puts a CoverButton
-// over the link; from a grid, the post's own page lets people reveal it.
+// over the link, so it turns the label off too; from a grid, the post's own page lets people reveal it.
 // When the image has a blurHash (the cover's, unless one is passed), that stands in for it while hidden, so the
 // image itself isn't even downloaded until someone chooses to see it.
-export function SensitiveCover({ post, state, interactive = true, blurHash, children }) {
+export function SensitiveCover({ post, state, interactive = true, label = true, blurHash, children }) {
   const own = useSensitive(post);
   const { hideMedia, warning, reveal } = state ?? own;
   const placeholder = hideMedia ? blurHashUrl(blurHash ?? post?.blurHash) : null;
@@ -21,7 +21,7 @@ export function SensitiveCover({ post, state, interactive = true, blurHash, chil
       {hideMedia && (
         interactive ? (
           <CoverButton warning={warning} emojis={post?.emojis} onReveal={reveal} />
-        ) : (
+        ) : label && (
           <span className="sensitive__cover" aria-hidden="true"><strong>{warning ? 'Content warning' : 'Sensitive'}</strong></span>
         )
       )}

@@ -10,6 +10,7 @@ it('puts a sensitive image’s Show button beside the link to the post, and move
   const show = await screen.findByRole('button', { name: /Sensitive content/ });
   const link = screen.getByRole('link', { name: 'Open image by @ada' });
   expect(show.closest('a')).toBeNull();
+  expect(document.querySelectorAll('.sensitive__cover')).toHaveLength(1);
   expect(link.querySelector('a, button')).toBeNull();
 
   fireEvent.click(show);

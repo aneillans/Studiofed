@@ -75,7 +75,7 @@ function FeedCard({ post, index, token }) {
       <div className={`photo ${moodForIndex(index)}`} style={{ aspectRatio: '4 / 5' }} {...hover}>
         <Link ref={opener} className="feed-card__open" to={postPath(post)} aria-label={`Open image by @${post.username}`}>
           {post.mediaHidden ? <HiddenMedia post={post} /> : (
-          <SensitiveCover post={post} state={sensitivity} interactive={false}>
+          <SensitiveCover post={post} state={sensitivity} interactive={false} label={false}>
             <MediaImage
               url={post.mediaUrl}
               blurHash={post.blurHash}
