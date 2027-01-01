@@ -83,7 +83,7 @@ jobs:
     with:
       working_directory: src/Studiofed.Spa
       lint_command: npm run lint
-      test_command: ""
+      test_command: npm test
 
   client:
     name: Client library build & test
