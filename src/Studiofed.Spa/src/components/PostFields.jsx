@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { MAX_CONTENT_WARNING_LENGTH, MAX_TAGS, VISIBILITY_HINTS, normalizeTag } from '../config/postOptions';
 import { LICENSES } from '../config/licenses';
+import { isComposing } from '../utils/keyboard';
 import { EmojiButton } from './EmojiButton';
 
 // Tag chips with a text box. A tag is added on Enter, comma or leaving the box, normalized as the server does.
@@ -23,6 +24,7 @@ export function TagInput({ id, tags, onChange }) {
         value={draft}
         onChange={e => setDraft(e.target.value)}
         onKeyDown={e => {
+          if (isComposing(e)) return;
           if (e.key === 'Enter' || e.key === ',') {
             e.preventDefault();
             commit();
