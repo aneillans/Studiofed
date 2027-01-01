@@ -62,7 +62,10 @@ public sealed class MastodonLookup(AppDbContext db, IImageRepository images, IFo
            ?? await db.RemotePostBoosts.Where(x => x.Id == id).Select(x => (DateTimeOffset?)x.CreatedUtc).FirstOrDefaultAsync(cancellationToken)
            ?? await db.RemoteBoosts.Where(x => x.Id == id).Select(x => (DateTimeOffset?)x.BoostedUtc).FirstOrDefaultAsync(cancellationToken);
 
-    /// <summary>The local user or remote actor with this id. Remote actors only when <paramref name="remoteAllowed"/>.</summary>
+    /// <summary>
+    /// The local user or remote actor with this id. Remote actors only when <paramref name="remoteAllowed"/>, and also by
+    /// the id of a row that was merged into theirs: they come back with the one they have now.
+    /// </summary>
     public async Task<(LocalUser? Local, RemoteActor? Remote)> FindAccountAsync(Guid id, bool remoteAllowed, CancellationToken cancellationToken = default)
     {
         var local = await db.LocalUsers.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id && x.DeletedUtc == null && x.SuspendedUtc == null, cancellationToken);
@@ -71,7 +74,10 @@ public sealed class MastodonLookup(AppDbContext db, IImageRepository images, IFo
             return (local, null);
         }
 
-        var remote = remoteAllowed ? await db.RemoteActors.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, cancellationToken) : null;
+        var remote = remoteAllowed
+            ? await db.RemoteActors.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
+                ?? await db.RemoteActorAliases.AsNoTracking().Where(x => x.Id == id).Select(x => x.RemoteActor).FirstOrDefaultAsync(cancellationToken)
+            : null;
         if (remote is not null && await DomainBlocks.IsSuspendedAsync(db, remote.Domain, cancellationToken))
         {
             remote = null;

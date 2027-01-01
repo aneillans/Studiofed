@@ -8,6 +8,7 @@ using Studiofed.Web.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 
 namespace Studiofed.Web.Tests;
 
@@ -581,6 +582,87 @@ public sealed class FederationHttpTests
     }
 
     [Fact]
+    public async Task WhatIsSavedAfterAMove_GoesToTheNewId_UntilAnHourLater()
+    {
+        var db = TestInbox.NewDb();
+        var post = new ImagePost();
+        db.AddRange(new LocalUser { Id = post.OwnerId, Username = "alice" }, post, OldRow());
+        await db.SaveChangesAsync();
+        var actor = Actor(Carol, "KEY");
+        await Actors(db, new Web().Page(OldCarol, actor, ActivityJson).Page(Carol, actor, ActivityJson)).GetAsync(OldCarol, refresh: true);
+        var moved = Assert.Single(db.ReplacedActorIds).ReplacedUtc;
+
+        await Late("1");
+        Assert.Equal(0, await Repeat(db, moved.AddMinutes(4)));
+        Assert.Equal(OldCarol, db.LikeActivities.Single().RemoteActorId);
+        Assert.Equal(1, await Repeat(db, moved.AddMinutes(5)));
+        Assert.Equal(Carol, db.LikeActivities.Single().RemoteActorId);
+        Assert.Equal($"{Carol}/inbox", db.FederatedActivities.Single().DestinationInbox);
+
+        db.LikeActivities.RemoveRange(db.LikeActivities);
+        db.FederatedActivities.RemoveRange(db.FederatedActivities);
+        await Late("2");
+        Assert.Equal(0, await Repeat(db, moved.AddMinutes(59)));
+        Assert.Equal(1, await Repeat(db, moved.AddMinutes(60)));
+        Assert.Equal(Carol, db.LikeActivities.Single().RemoteActorId);
+        Assert.Empty(db.ReplacedActorIds);
+
+        async Task Late(string id)
+        {
+            db.AddRange(new LikeActivity { PostId = post.Id, RemoteActorId = OldCarol, ActivityId = id },
+                new FederatedActivity { ActivityId = id, Username = "alice", Type = "Create", PayloadJson = "{}", Direction = ActivityDirection.Outbound, DestinationInbox = $"{OldCarol}/inbox" });
+            await db.SaveChangesAsync();
+        }
+    }
+
+    [Fact]
+    public async Task WhatIsSavedForSomeoneNewUnderAnOldId_IsLeftAlone()
+    {
+        var db = TestInbox.NewDb();
+        var post = new ImagePost();
+        db.AddRange(new LocalUser { Id = post.OwnerId, Username = "alice" }, post, new RemoteActor { Uri = Carol, Inbox = $"{Carol}/inbox" }, new RemoteActor { Uri = OldCarol, Inbox = $"{OldCarol}/inbox" },
+            new ReplacedActorId { OldUri = OldCarol, NewUri = Carol, OldInbox = $"{OldCarol}/inbox" }, new LikeActivity { PostId = post.Id, RemoteActorId = OldCarol, ActivityId = "1" });
+        await db.SaveChangesAsync();
+
+        await Repeat(db, DateTimeOffset.UtcNow);
+
+        Assert.Equal(OldCarol, db.LikeActivities.Single().RemoteActorId);
+        Assert.Empty(db.ReplacedActorIds);
+    }
+
+    [Fact]
+    public async Task AnActorMovedAgain_IsLookedForUnderEachOldId_ButNotTheOneItHasNow()
+    {
+        const string third = "https://remote.example/3/carol";
+        var db = TestInbox.NewDb();
+        db.Add(OldRow());
+        await db.SaveChangesAsync();
+        foreach (var (from, to) in new[] { (OldCarol, Carol), (Carol, third) })
+        {
+            await Move(from, to);
+        }
+
+        Assert.Equal([(OldCarol, third), (Carol, third)], db.ReplacedActorIds.AsEnumerable().Select(x => (x.OldUri, x.NewUri)).OrderByDescending(x => x.OldUri == OldCarol));
+
+        await Move(third, OldCarol);
+        Assert.Equal([(third, OldCarol), (Carol, OldCarol)], db.ReplacedActorIds.AsEnumerable().Select(x => (x.OldUri, x.NewUri)).OrderByDescending(x => x.OldUri == third));
+
+        async Task Move(string from, string to)
+        {
+            await RemoteActorIds.MoveAsync(db, from, new RemoteActor { Uri = to, Username = "carol", Domain = "remote.example", Inbox = $"{to}/inbox" }, new ActivityPubService(InteractionKit.Options()), null, []);
+            db.ChangeTracker.Clear();
+        }
+    }
+
+    private static async Task<int> Repeat(AppDbContext db, DateTimeOffset now)
+    {
+        var options = InteractionKit.Options();
+        var count = await new ReplacedActorIds(db, options, new PublicUrls(options), NullLogger<ReplacedActorIds>.Instance).RepeatDueAsync(now);
+        db.ChangeTracker.Clear();
+        return count;
+    }
+
+    [Fact]
     public async Task WhatIsSavedDuringAMove_GoesToTheNewId_WhenTheRequestIsGivenUp()
     {
         using var request = new CancellationTokenSource();
@@ -610,6 +692,71 @@ public sealed class FederationHttpTests
         db.ChangeTracker.Clear();
         Assert.Equal(Carol, Assert.Single(db.RemoteActors).Uri);
         Assert.Equal(Carol, Assert.Single(db.LikeActivities).RemoteActorId);
+    }
+
+    [Fact]
+    public async Task Actor_StoredByAnotherRequestMeanwhile_IsThatOne_AndTheCallersChangesAreKept()
+    {
+        var before = new SaveHook();
+        var db = Hooked(before);
+        var stored = new RemoteActor { Uri = Carol, Username = "carol", Domain = "remote.example", Inbox = $"{Carol}/inbox" };
+        before.Saving = context =>
+        {
+            if (!context.ChangeTracker.Entries<RemoteActor>().Any(x => x.State == EntityState.Added))
+            {
+                return;
+            }
+
+            before.Saving = null;
+            using var other = RemoteActorIds.NewContext((AppDbContext)context);
+            other.RemoteActors.Add(stored);
+            other.SaveChanges();
+            throw new DbUpdateException("refused", new PostgresException("refused", "ERROR", "ERROR", PostgresErrorCodes.UniqueViolation));
+        };
+        db.LocalUsers.Add(new LocalUser { Username = "alice" });
+
+        var actor = await Actors(db, new Web().Page(Carol, Actor(Carol, "KEY"), ActivityJson)).GetAsync(Carol);
+
+        Assert.Equal(stored.Id, actor!.Id);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.Equal(stored.Id, Assert.Single(db.RemoteActors).Id);
+        Assert.Equal("alice", Assert.Single(db.LocalUsers).Username);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Actor_WhoseRowIsMergedWhileItsFetched_IsTheOneThatStays(bool newInbox)
+    {
+        var before = new SaveHook();
+        var db = Hooked(before);
+        var (row, kept) = (new RemoteActor { Uri = Carol, Username = "carol", Domain = "remote.example", Inbox = newInbox ? "https://remote.example/old" : $"{Carol}/inbox" }, OldRow());
+        db.RemoteActors.Add(row);
+        await db.SaveChangesAsync();
+        before.Saving = context =>
+        {
+            before.Saving = null;
+            using var other = RemoteActorIds.NewContext((AppDbContext)context);
+            other.RemoteActors.Remove(other.RemoteActors.Single());
+            other.SaveChanges();
+            kept.Uri = Carol;
+            other.RemoteActors.Add(kept);
+            other.SaveChanges();
+        };
+        var actors = Actors(db, new Web().Page(Carol, Actor(Carol, "KEY"), ActivityJson));
+
+        // With a new inbox it's all in one transaction, which only Postgres has.
+        if (newInbox)
+        {
+            await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => actors.GetAsync(Carol, refresh: true));
+            Assert.Empty(db.ChangeTracker.Entries<RemoteActor>());
+            return;
+        }
+
+        Assert.Equal(kept.Id, (await actors.GetAsync(Carol, refresh: true))!.Id);
+        db.ChangeTracker.Clear();
+        Assert.Equal(kept.Id, Assert.Single(db.RemoteActors).Id);
     }
 
     [Fact]

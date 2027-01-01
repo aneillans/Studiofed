@@ -247,7 +247,7 @@ public sealed partial class RemoteActors(
 
         if ((string.IsNullOrEmpty(inbox) || inbox == actor.Inbox) && (string.IsNullOrEmpty(sharedInbox) || sharedInbox == actor.SharedInbox))
         {
-            await db.SaveChangesAsync(cancellationToken);
+            actor = await SaveAsync(actor, cancellationToken);
         }
         else
         {
@@ -264,7 +264,7 @@ public sealed partial class RemoteActors(
                     await transaction.CommitAsync(cancellationToken);
                 }
             }
-            catch
+            catch (Exception ex)
             {
                 // None of it was saved, and the caller may go on to save something else.
                 foreach (var entry in db.ChangeTracker.Entries().Where(x => !before.Contains(x.Entity)).ToList())
@@ -273,12 +273,86 @@ public sealed partial class RemoteActors(
                 }
 
                 db.Entry(actor).State = EntityState.Detached;
-                throw;
+                if (transaction is null || ex is not DbUpdateConcurrencyException)
+                {
+                    throw;
+                }
+
+                // Another request has just stored the same, and moved the deliveries.
+                await transaction.RollbackAsync(cancellationToken);
+                if (await ReplacedByAsync(actor, cancellationToken) is not { } stored)
+                {
+                    throw;
+                }
+
+                actor = stored;
             }
         }
 
         await CustomEmojis.KeepAsync(db, parsed.Domain, parsed.EmojiTags, cancellationToken);
         return others.Count == 0 ? actor : await MoveFromOldIdsAsync(actor, others, cancellationToken);
+    }
+
+    // Saves the actor, and whatever else the caller has changed. If another request stored the actor first, or has just
+    // removed this row for the one of an older id, gives the row there is now. What else there was to save is then still
+    // to be saved.
+    private async Task<RemoteActor> SaveAsync(RemoteActor actor, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            return actor;
+        }
+        catch (DbUpdateException ex) when (ex is DbUpdateConcurrencyException || ex.IsDuplicate())
+        {
+            if (await ReplacedByAsync(actor, cancellationToken) is not { } stored)
+            {
+                throw;
+            }
+
+            return stored;
+        }
+    }
+
+    // The row stored for the actor, if that's another than this one, which this context then no longer holds.
+    private async Task<RemoteActor?> ReplacedByAsync(RemoteActor actor, CancellationToken cancellationToken)
+    {
+        var (id, uri) = (actor.Id, actor.Uri);
+        if (await db.RemoteActors.FirstOrDefaultAsync(x => x.Uri == uri && x.Id != id, cancellationToken) is not { } stored)
+        {
+            return null;
+        }
+
+        Release(actor, stored);
+        return stored;
+    }
+
+    // For a row that's gone. What this context holds for it goes to the one that's kept first, as it has in the database,
+    // or it would be removed along with it at the next save.
+    private void Release(RemoteActor gone, RemoteActor? kept)
+    {
+        if (kept is not null)
+        {
+            Repoint(db.ChangeTracker.Entries<RemotePost>(), nameof(RemotePost.RemoteActorId));
+            Repoint(db.ChangeTracker.Entries<RemoteFollow>(), nameof(RemoteFollow.RemoteActorId));
+            Repoint(db.ChangeTracker.Entries<RemoteBoost>(), nameof(RemoteBoost.BoosterId));
+        }
+
+        db.Entry(gone).State = EntityState.Detached;
+
+        void Repoint<T>(IEnumerable<Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry<T>> entries, string name)
+            where T : class
+        {
+            foreach (var property in entries.Select(x => x.Property<Guid>(name)).Where(x => x.CurrentValue == gone.Id).ToList())
+            {
+                property.CurrentValue = kept.Id;
+                if (property.EntityEntry.State != EntityState.Added)
+                {
+                    property.OriginalValue = kept.Id;
+                    property.IsModified = false;
+                }
+            }
+        }
     }
 
     private async Task<RemoteActor?> MovedAsync(RemoteActor parsed, CancellationToken cancellationToken)
@@ -339,7 +413,7 @@ public sealed partial class RemoteActors(
         // Saved first, so that others asking for the actor meanwhile don't all do the same.
         var others = await OthersNamedAsync(actor, cancellationToken);
         actor.OldIdsDueUtc = NextOldIds(finished: others.Count == 0);
-        await db.SaveChangesAsync(cancellationToken);
+        actor = await SaveAsync(actor, cancellationToken);
         return others.Count == 0 ? actor : await MoveFromOldIdsAsync(actor, others, cancellationToken);
     }
 
@@ -387,14 +461,22 @@ public sealed partial class RemoteActors(
         var activityPub = new ActivityPubService(options);
         var configured = urls.BaseUrl is { } baseUrl ? Accounts.RequestFor(baseUrl) : null;
         RemoteActorIds.OldInboxes? inboxes;
-        try
+        for (var attempt = 1; ; attempt++)
         {
-            inboxes = await RemoteActorIds.MoveAsync(db, oldUri, actor, activityPub, configured, options.Value.RelayInboxes, addressSays, cancellationToken);
-        }
-        catch (Exception ex) when (IsDatabaseError(ex))
-        {
-            logger.LogWarning(ex, "Moving {Old} to its new id {Actor} failed", oldUri, actor.Uri);
-            return false;
+            try
+            {
+                inboxes = await RemoteActorIds.MoveAsync(db, oldUri, actor, activityPub, configured, options.Value.RelayInboxes, addressSays, cancellationToken);
+                break;
+            }
+            catch (DbUpdateException ex) when (ex.IsDuplicate() && attempt < 3)
+            {
+                // Another request stored the new id meanwhile: there are two rows to merge now.
+            }
+            catch (Exception ex) when (IsDatabaseError(ex))
+            {
+                logger.LogWarning(ex, "Moving {Old} to its new id {Actor} failed", oldUri, actor.Uri);
+                return false;
+            }
         }
 
         // Nothing is stored under the old id now, so nothing would bring these up again: this is done even if the request
@@ -429,16 +511,7 @@ public sealed partial class RemoteActors(
                 continue;
             }
 
-            // The row is gone. What this context holds for it goes to the one that's kept first, as it has in the database,
-            // or it would be removed along with it at the next save.
-            if (kept is not null)
-            {
-                Repoint(db.ChangeTracker.Entries<RemotePost>(), nameof(RemotePost.RemoteActorId), entry.Entity.Id, kept.Id);
-                Repoint(db.ChangeTracker.Entries<RemoteFollow>(), nameof(RemoteFollow.RemoteActorId), entry.Entity.Id, kept.Id);
-                Repoint(db.ChangeTracker.Entries<RemoteBoost>(), nameof(RemoteBoost.BoosterId), entry.Entity.Id, kept.Id);
-            }
-
-            entry.State = EntityState.Detached;
+            Release(entry.Entity, kept);
         }
 
         foreach (var entry in db.ChangeTracker.Entries<LocalUser>().Where(x => x.State == EntityState.Unchanged).ToList())
@@ -448,20 +521,6 @@ public sealed partial class RemoteActors(
 
         logger.LogInformation("{Old} is now {Actor}: its server gave it a new id", oldUri, actor.Uri);
         return true;
-
-        static void Repoint<T>(IEnumerable<Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry<T>> entries, string name, Guid from, Guid to)
-            where T : class
-        {
-            foreach (var property in entries.Select(x => x.Property<Guid>(name)).Where(x => x.CurrentValue == from).ToList())
-            {
-                property.CurrentValue = to;
-                if (property.EntityEntry.State != EntityState.Added)
-                {
-                    property.OriginalValue = to;
-                    property.IsModified = false;
-                }
-            }
-        }
 
         static bool IsDatabaseError(Exception ex) => ex is DbUpdateException or System.Data.Common.DbException or InvalidOperationException;
     }
@@ -524,7 +583,7 @@ public sealed partial class RemoteActors(
         if (kept is not null && left == 0)
         {
             kept.OldIdsDueUtc = NextOldIds(finished: true);
-            await db.SaveChangesAsync(cancellationToken);
+            kept = await SaveAsync(kept, cancellationToken);
         }
 
         return kept;
