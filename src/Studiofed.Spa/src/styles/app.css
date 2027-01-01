@@ -2143,3 +2143,9 @@ span.sensitive__cover { cursor: inherit; }
 @media (max-width: 480px) {
   .emoji-picker { position: fixed; inset: auto 8px 72px; display: flex; justify-content: center; }
 }
+
+/* In place of a page that broke while rendering. */
+.crash { max-width: 520px; margin: 0 auto; padding: 60px 24px; text-align: center; color: var(--muted); }
+.crash__title { margin: 0 0 12px; font-size: 24px; color: var(--fg); }
+.crash__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin: 20px 0; }
+.crash__version { font-size: 13px; }

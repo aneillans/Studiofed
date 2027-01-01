@@ -53,11 +53,17 @@ export function reportError(kind, error, attributes = {}) {
   else if (pending.length < MAX_PENDING) pending.push(item);
 }
 
+// Logged whether or not telemetry is on: React leaves that to these hooks once they're given.
+const reactError = kind => (error, info) => {
+  console.error(error, info?.componentStack);
+  reportError(kind, error, { 'react.component_stack': info?.componentStack ?? '' });
+};
+
 /** React 19 root error hooks: errors that unmount the app, and those an error boundary caught. */
 export const reactErrorHandlers = {
-  onUncaughtError: (error, info) => reportError('react.uncaught', error, { 'react.component_stack': info?.componentStack ?? '' }),
-  onCaughtError: (error, info) => reportError('react.caught', error, { 'react.component_stack': info?.componentStack ?? '' }),
-  onRecoverableError: (error, info) => reportError('react.recoverable', error, { 'react.component_stack': info?.componentStack ?? '' })
+  onUncaughtError: reactError('react.uncaught'),
+  onCaughtError: reactError('react.caught'),
+  onRecoverableError: reactError('react.recoverable')
 };
 
 /**

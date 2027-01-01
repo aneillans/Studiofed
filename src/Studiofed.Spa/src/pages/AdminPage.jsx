@@ -161,7 +161,7 @@ function Overview() {
             <>
               <p className="muted">Overall: <strong>{health.status}</strong></p>
               <ul className="admin-health">
-                {health.checks.map(c => (
+                {(health.checks ?? []).map(c => (
                   <li key={c.name}>
                     <span className={`admin-dot admin-dot--${c.status}`} aria-hidden="true" />
                     <span>{c.name}</span>
@@ -169,6 +169,7 @@ function Overview() {
                   </li>
                 ))}
               </ul>
+              {!health.checks?.length && <p className="admin-empty">No details were given.</p>}
             </>
           )}
         </Section>

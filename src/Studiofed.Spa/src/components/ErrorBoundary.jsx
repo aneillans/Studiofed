@@ -1,0 +1,32 @@
+import { Component } from 'react';
+import { webVersion } from '../api/instance';
+
+// Shown in place of something that broke while rendering, so the rest of the app carries on. Uses no router or context,
+// as those may be what broke. A change of resetKey (the page's address, say) tries again. The error itself is logged and
+// reported by reactErrorHandlers in telemetry.js.
+export class ErrorBoundary extends Component {
+  state = { failed: false, resetKey: this.props.resetKey };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  static getDerivedStateFromProps({ resetKey }, state) {
+    return resetKey === state.resetKey ? null : { failed: false, resetKey };
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <main className="crash" role="alert">
+        <h1 className="crash__title">Something went wrong</h1>
+        <p>This page couldn’t be shown. Reloading may fix it.</p>
+        <div className="crash__actions">
+          <button className="btn btn--primary" type="button" onClick={() => window.location.reload()}>Reload</button>
+          <a className="btn" href="/">Go to the home page</a>
+        </div>
+        <p className="crash__version">If it keeps happening, tell whoever runs this server. Web app version {webVersion()}.</p>
+      </main>
+    );
+  }
+}
