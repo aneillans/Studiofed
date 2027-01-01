@@ -151,15 +151,25 @@ public sealed class Registrations(
             return RegisterResult.Fail(taken);
         }
 
-        if (invite is not null)
+        var passwordHash = Passwords.Hash(form.Password);
+
+        // One transaction: if the name turns out to be taken, the invite isn't used up, and the email of whoever took
+        // it is left alone.
+        await using var transaction = db.Database.IsNpgsql() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        if (invite is not null && !await UseInviteAsync(invite, cancellationToken))
         {
-            invite.Uses++;
+            return RegisterResult.Fail("This invite link is invalid or has expired.");
         }
 
-        var passwordHash = Passwords.Hash(form.Password);
         if (!needsApproval && !ConfirmationRequired)
         {
-            return await CreateAccountAsync(request, username, address, passwordHash, invite, DateTimeOffset.UtcNow, cancellationToken);
+            var created = await CreateAccountAsync(request, username, address, passwordHash, invite, DateTimeOffset.UtcNow, cancellationToken);
+            if (created.Success && transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            return created;
         }
 
         var signUp = new SignUp
@@ -175,8 +185,6 @@ public sealed class Registrations(
             EmailConfirmedUtc = ConfirmationRequired ? null : DateTimeOffset.UtcNow
         };
 
-        // One transaction: if the name turns out to be taken, the email of whoever took it is left alone.
-        await using var transaction = db.Database.IsNpgsql() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
         var confirmToken = ConfirmationRequired ? Passwords.NewToken() : null;
         if (confirmToken is not null)
         {
@@ -436,7 +444,7 @@ public sealed class Registrations(
 
         try
         {
-            // Saves the account with anything else pending: the sign-up's removal, the invite's use.
+            // Saves the account with anything else pending, such as the sign-up's removal.
             await users.CreateAsync(user, cancellationToken);
         }
         catch (DbUpdateException)
@@ -502,6 +510,26 @@ public sealed class Registrations(
         return invite is { CreatedBy: not null } && invite.IsUsable(DateTimeOffset.UtcNow) && Invites.MayInvite(Options.Invites, invite.CreatedBy)
             ? invite
             : null;
+    }
+
+    // Counted by the database, so people signing up at once can't share an invite's last use.
+    private async Task<bool> UseInviteAsync(Invite invite, CancellationToken cancellationToken)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (db.Database.IsNpgsql())
+        {
+            return await db.Invites
+                .Where(x => x.Id == invite.Id && (x.MaxUses == null || x.Uses < x.MaxUses) && (x.ExpiresUtc == null || x.ExpiresUtc > now))
+                .ExecuteUpdateAsync(x => x.SetProperty(i => i.Uses, i => i.Uses + 1), cancellationToken) == 1;
+        }
+
+        if (!invite.IsUsable(now))
+        {
+            return false;
+        }
+
+        invite.Uses++;
+        return true;
     }
 
     private async Task<SignUp?> ByReplyTokenAsync(string? token, CancellationToken cancellationToken)
