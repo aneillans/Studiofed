@@ -6,7 +6,7 @@ import reactRefresh from 'eslint-plugin-react-refresh';
 
 export default [
   {
-    ignores: ['dist/**'],
+    ignores: ['dist/**', 'test-results/**'],
   },
   {
     files: ['**/*.{js,jsx}'],
@@ -40,6 +40,10 @@ export default [
       'no-restricted-properties': ['error', ...['window', 'globalThis', 'self'].flatMap(object =>
         ['localStorage', 'sessionStorage'].map(property => ({ object, property, message: 'Use src/storage.js.' })))],
     },
+  },
+  {
+    files: ['*.config.js'],
+    languageOptions: { globals: globals.node },
   },
   {
     files: ['src/storage.js'],

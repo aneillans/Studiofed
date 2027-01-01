@@ -483,3 +483,6 @@ $RECYCLE.BIN/
 # Vim temporary swap files
 *.swp
 /src/Studiofed.Spa/dist/
+
+# Playwright's traces of failed tests
+src/Studiofed.Spa/test-results/
