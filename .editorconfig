@@ -1,0 +1,35 @@
+root = true
+
+# The .NET analysis rules are AnalysisLevel's (Directory.Build.props), less these.
+[*.cs]
+
+# ToLower() inside a query becomes SQL's lower(), and the overloads these ask for can't be translated. In plain C#, use
+# ToLowerInvariant() or an ordinal comparison.
+dotnet_diagnostic.CA1304.severity = none
+dotnet_diagnostic.CA1311.severity = none
+dotnet_diagnostic.CA1862.severity = none
+
+# Logging speed: a generated method for each message, for a saving that doesn't show here.
+dotnet_diagnostic.CA1848.severity = none
+dotnet_diagnostic.CA1873.severity = none
+
+# Small speed-ups that make code harder to read: concrete types in private signatures, and fields for short arrays.
+dotnet_diagnostic.CA1859.severity = none
+dotnet_diagnostic.CA1861.severity = none
+
+# Names that other languages reserve, or that sound like a collection or a type. Nothing outside uses this code.
+dotnet_diagnostic.CA1711.severity = none
+dotnet_diagnostic.CA1716.severity = none
+dotnet_diagnostic.CA1720.severity = none
+
+[src/Studiofed.Web/Data/Migrations/*.cs]
+generated_code = true
+
+[tests/**.cs]
+# Test names use underscores.
+dotnet_diagnostic.CA1707.severity = none
+# Test classes are cleaned up by IAsyncLifetime, and sample controllers need instance methods.
+dotnet_diagnostic.CA1001.severity = none
+dotnet_diagnostic.CA1822.severity = none
+# Options made for one serialisation are fine in a test.
+dotnet_diagnostic.CA1869.severity = none
