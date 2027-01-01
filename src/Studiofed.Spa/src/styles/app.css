@@ -20,7 +20,7 @@
   --border-strong: rgba(255, 255, 255, 0.16);
   --accent: oklch(78% 0.13 72);        /* golden-hour amber — the ONLY accent */
   --accent-ink: oklch(22% 0.06 70);
-  --danger: oklch(66% 0.20 20);
+  --danger: oklch(70% 0.18 20);
   --success: oklch(74% 0.13 155);
 
   --radius: 14px;

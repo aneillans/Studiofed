@@ -18,9 +18,11 @@ export class ErrorBoundary extends Component {
   render() {
     if (!this.state.failed) return this.props.children;
     return (
-      <main className="crash" role="alert">
-        <h1 className="crash__title">Something went wrong</h1>
-        <p>This page couldn’t be shown. Reloading may fix it.</p>
+      <main className="crash">
+        <div role="alert">
+          <h1 className="crash__title">Something went wrong</h1>
+          <p>This page couldn’t be shown. Reloading may fix it.</p>
+        </div>
         <div className="crash__actions">
           <button className="btn btn--primary" type="button" onClick={() => window.location.reload()}>Reload</button>
           <a className="btn" href="/">Go to the home page</a>

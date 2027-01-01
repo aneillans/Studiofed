@@ -73,7 +73,7 @@ function FeedCard({ post, index, token }) {
       </div>
 
       <div className={`photo ${moodForIndex(index)}`} style={{ aspectRatio: '4 / 5' }} {...hover}>
-        <Link ref={opener} className="feed-card__open" to={postPath(post)} aria-label={`Open image by @${post.username}`}>
+        <Link ref={opener} className="feed-card__open" to={postPath(post)} aria-label={`Open image by @${post.username}${post.mediaCount > 1 ? `, ${post.mediaCount} images` : ''}`}>
           {post.mediaHidden ? <HiddenMedia post={post} /> : (
           <SensitiveCover post={post} state={sensitivity} interactive={false} label={false}>
             <MediaImage
@@ -244,11 +244,10 @@ export function FeedPage() {
                     key={tag}
                     className="chip chip--tag"
                     to={`/explore?tag=${encodeURIComponent(tag)}`}
-                    aria-label={`#${tag}, ${count} ${count === 1 ? 'image' : 'images'}`}
                     title={`${count} ${count === 1 ? 'image' : 'images'} in the last 30 days`}
                   >
-                    {tag}
-                    <span className="feed-tags__count">{count}</span>
+                    {tag}{' '}
+                    <span className="feed-tags__count">{count}<span className="sr-only"> {count === 1 ? 'image' : 'images'}</span></span>
                   </Link>
                 ))}
               </div>

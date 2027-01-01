@@ -173,7 +173,7 @@ export function RegisterForm({ inviteCode: initialInvite = '', onSignIn }) {
           )}
           {rules.length > 0 && (
             <div className="register-rules">
-              <h3 className="register-rules__title">Server rules</h3>
+              <h2 className="register-rules__title">Server rules</h2>
               <ol className="rules-list rules-list--compact">
                 {rules.map(rule => (
                   <li key={rule.id}>
