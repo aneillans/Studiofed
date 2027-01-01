@@ -192,7 +192,7 @@ builder.Services.AddRateLimiter(options =>
             context.HttpContext.Response.Headers.RetryAfter = ((int)Math.Ceiling(wait.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
 
-        await context.HttpContext.Response.WriteAsJsonAsync(new { error = "Too many requests. Wait a minute, then try again." }, cancellationToken);
+        await context.HttpContext.Response.WriteAsJsonAsync(new { error = "Too many requests. Wait a minute, then try again.", code = "rate_limited" }, cancellationToken);
     };
     options.AddPolicy(Studiofed.Web.Controllers.TelemetryController.RateLimitPolicy, context =>
     {
