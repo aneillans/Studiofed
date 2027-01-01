@@ -20,8 +20,8 @@ function Buttons({ post }) {
 const button = name => screen.getByRole('button', { name });
 
 describe('likes and boosts', () => {
-  async function likeWith(answer, user = USER) {
-    serve([['/auth/me', json(user)], ['POST /images/p1/like', answer], ['DELETE /images/p1/boost', answer]]);
+  async function likeWith(answer) {
+    serve([['/auth/me', json(USER)], ['POST /images/p1/like', answer], ['DELETE /images/p1/boost', answer]]);
     renderPage(<Buttons post={POST} />, { signedIn: true });
     await act(async () => {});
     fireEvent.click(button(/Like/));
@@ -57,7 +57,7 @@ describe('likes and boosts', () => {
   });
 
   it('links a moved account to its settings', async () => {
-    await likeWith(json({ error: 'This account has moved.' }, 403), { ...USER, movedToUri: 'https://elsewhere.example/ada' });
+    await likeWith(json({ error: 'This account has moved.', code: 'account_moved' }, 403));
     expect(screen.getByText('This account has moved.')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Settings' }).getAttribute('href')).toBe('/profile?tab=settings');
   });

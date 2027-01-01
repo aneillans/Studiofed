@@ -1,13 +1,12 @@
 import { useState } from 'react';
-import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 
 const NOT_SAVED = 'Couldn’t save that. Try again.';
 
 // What to tell someone whose change wasn't saved, as a toast.
-function explain(error, moved) {
+function explain(error) {
   if (error.status === 401) return { text: 'Your session has ended. Sign in and try again.', to: '/auth', linkText: 'Sign in' };
-  if (error.status === 403 && moved) return { text: error.message, to: '/profile?tab=settings', linkText: 'Settings' };
+  if (error.code === 'account_moved') return { text: error.message, to: '/profile?tab=settings', linkText: 'Settings' };
   if (error.status === 404 || error.status === 410) return { text: 'This post isn’t available any more.' };
   // Anything else the server refused, it explains.
   return { text: error.status >= 400 && error.status < 500 ? error.message : NOT_SAVED };
@@ -18,7 +17,6 @@ function explain(error, moved) {
 // which has the same two fields; if the request fails it goes back and says why. save(token, post, on) sends it, and
 // has to stay the same.
 export function useOptimisticToggle(post, token, { mine, total, save }) {
-  const { user } = useAuth();
   const showToast = useToast();
 
   const fromPost = () => {
@@ -54,7 +52,7 @@ export function useOptimisticToggle(post, token, { mine, total, save }) {
       if (result[mine] !== next) showToast({ text: NOT_SAVED, failed: true });
     } catch (error) {
       setState(s => (s.id === id ? s.newer ?? { ...s, on: state.on, count: state.count } : s));
-      showToast({ ...explain(error, Boolean(user?.movedToUri)), failed: true });
+      showToast({ ...explain(error), failed: true });
     } finally {
       setBusy(null);
     }
