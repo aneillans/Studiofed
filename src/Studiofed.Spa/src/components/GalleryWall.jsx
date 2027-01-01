@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { formatVisibility, isRestrictedVisibility } from '../contexts/AuthContext';
+import { visibilityLabel } from '../config/postOptions';
 import { getDecoratorClassByIndex } from '../config/photoPresentation';
 import { MediaImage } from './MediaImage';
 import { HiddenMedia } from './HiddenMedia';
@@ -62,7 +63,7 @@ function GalleryTile({ post, index, columnWidth, token, showAuthor, showVisibili
           </span>
         )}
         {!post.boostedBy && showVisibility && post.visibility && post.visibility !== 'Public' && (
-          <span className="gallery-badge">{formatVisibility(post.visibility)}</span>
+          <span className="gallery-badge">{visibilityLabel(formatVisibility(post.visibility))}</span>
         )}
         {showAuthor && (
           <div className="photo__meta">

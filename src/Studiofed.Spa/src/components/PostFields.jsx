@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { MAX_CONTENT_WARNING_LENGTH, MAX_TAGS, VISIBILITY_HINTS, normalizeTag } from '../config/postOptions';
+import { MAX_CONTENT_WARNING_LENGTH, MAX_TAGS, VISIBILITY_HINTS, normalizeTag, visibilityLabel } from '../config/postOptions';
 import { LICENSES } from '../config/licenses';
 import { isComposing } from '../utils/keyboard';
 import { EmojiButton } from './EmojiButton';
@@ -53,7 +53,7 @@ export function TagInput({ id, tags, onChange }) {
   );
 }
 
-// value is one of VISIBILITY_HINTS' keys. A value outside them (a Private post) shows no chip as selected.
+// value is one of VISIBILITY_HINTS' keys.
 export function VisibilityPicker({ value, onChange }) {
   return (
     <>
@@ -66,7 +66,7 @@ export function VisibilityPicker({ value, onChange }) {
             aria-pressed={value === v}
             onClick={() => onChange(v)}
           >
-            {v}
+            {visibilityLabel(v)}
           </button>
         ))}
       </div>

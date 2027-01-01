@@ -21,4 +21,10 @@ export const VISIBILITY_HINTS = {
   Public: 'Anyone on this server or federated platforms, and appears in Explore.',
   Followers: 'Only people who follow you can see this work.',
   Unlisted: 'Only people with the link can view — hidden from Explore.',
+  Private: 'Nobody else can see this work, here or on other servers. People you mention aren’t told.',
 };
+
+// What to call a visibility. Mastodon says "private" for followers only, so a post for its author alone isn't called that.
+export function visibilityLabel(visibility) {
+  return visibility === 'Private' ? 'Only you' : visibility;
+}

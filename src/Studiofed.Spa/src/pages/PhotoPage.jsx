@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useAuth, formatVisibility, isRestrictedVisibility, mediaUrlAt } from '../contexts/AuthContext';
+import { visibilityLabel } from '../config/postOptions';
 import { useBranding } from '../contexts/BrandingContext';
 import { request } from '../api/request';
 import { isShown, postImages } from '../api/posts';
@@ -481,7 +482,7 @@ export function PhotoPage({ remote = false }) {
                   )}
                   <div className="exif__row">
                     <dt className="exif__label">Visibility</dt>
-                    <dd className="exif__value">{formatVisibility(post.visibility)}</dd>
+                    <dd className="exif__value">{visibilityLabel(formatVisibility(post.visibility))}</dd>
                   </div>
                   {post.remote && (
                     <div className="exif__row">
