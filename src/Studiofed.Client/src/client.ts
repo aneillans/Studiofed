@@ -4,8 +4,8 @@ import { LICENSES } from './licenses.js';
 import { refreshTokens } from './oauth.js';
 import { normalise, resolve, segment } from './urls.js';
 import type {
-  Account, Album, AlbumChanges, AlbumChoice, BoostState, LikeState, Comment, FileData, ImageInput, License, NewAlbum, NewPost, Page, Post, PostChanges,
-  PostLimits, ProfileChanges, Tokens, Visibility,
+  Account, AccountCard, Album, AlbumChanges, AlbumChoice, BoostState, Comment, FileData, ImageInput, License, LikeState, LocalPost, NewAlbum, NewPost, Page,
+  Post, PostChanges, PostLimits, PostRef, ProfileChanges, ProfileDetails, Tokens, Visibility,
 } from './types.js';
 
 export interface ClientOptions {
@@ -210,7 +210,7 @@ export class Posts {
   constructor(private readonly client: Studiofed) {}
 
   /** Publishes a post and answers it as the server stored it. */
-  async create(post: NewPost, options: CallOptions = {}): Promise<Post> {
+  async create(post: NewPost, options: CallOptions = {}): Promise<LocalPost> {
     if (!post.images?.length) throw new TypeError('A post needs at least one image.');
     const form = new FormData();
     form.set('caption', post.caption ?? '');
@@ -226,16 +226,16 @@ export class Posts {
 
     // The server answers with the post itself, so a token with write:posts but not read can post. Servers before that
     // answered only the id, which needs a read back.
-    const created = await this.client.request<Post | { id: string }>('/api/images', { ...call(options), method: 'POST', form });
+    const created = await this.client.request<LocalPost | { id: string }>('/api/images', { ...call(options), method: 'POST', form });
     return 'media' in created ? created : this.get(created.id, options);
   }
 
-  async get(id: string, options: CallOptions = {}): Promise<Post> {
+  async get(id: string, options: CallOptions = {}): Promise<LocalPost> {
     return this.client.request(`/api/images/${segment(id)}`, call(options));
   }
 
   /** Changes a post you own. Fields left out stay as they are. */
-  async update(id: string, changes: PostChanges, options: CallOptions = {}): Promise<Post> {
+  async update(id: string, changes: PostChanges, options: CallOptions = {}): Promise<LocalPost> {
     return this.client.request(`/api/images/${segment(id)}`, { ...call(options), method: 'PATCH', json: changes });
   }
 
@@ -244,7 +244,7 @@ export class Posts {
   }
 
   /** Public posts on this server, newest first, optionally with a tag. */
-  async list(options: CallOptions & Page & { tag?: string } = {}): Promise<Post[]> {
+  async list(options: CallOptions & Page & { tag?: string } = {}): Promise<LocalPost[]> {
     return this.client.request('/api/images', { ...call(options), query: { ...page(options), tag: options.tag } });
   }
 
@@ -252,6 +252,8 @@ export class Posts {
    * An account's posts that the token's account may see. With `boosts`, the posts they boosted are mixed in, each
    * with `boostedBy`; page on from the last post's `boostedUtc ?? createdUtc`.
    */
+  async byUser(username: string, options?: CallOptions & Page & { boosts?: false }): Promise<LocalPost[]>;
+  async byUser(username: string, options: CallOptions & Page & { boosts?: boolean }): Promise<Post[]>;
   async byUser(username: string, options: CallOptions & Page & { boosts?: boolean } = {}): Promise<Post[]> {
     return this.client.request(`/api/images/user/${segment(username)}`, {
       ...call(options),
@@ -259,25 +261,28 @@ export class Posts {
     });
   }
 
-  /** Likes a post. `remote` for a post from another server, whose author's server is told. */
-  async like(id: string, options: { remote?: boolean } & CallOptions = {}): Promise<LikeState> {
-    return this.client.request(`${postPath(id, options.remote)}/like`, { ...call(options), method: 'POST' });
+  /**
+   * Likes a post: the post itself, or its id, with `remote` if it's from another server. The author's server is told.
+   */
+  async like(post: PostRef, options: { remote?: boolean } & CallOptions = {}): Promise<LikeState> {
+    return this.client.request(`${postPath(post, options.remote)}/like`, { ...call(options), method: 'POST' });
   }
 
-  async unlike(id: string, options: { remote?: boolean } & CallOptions = {}): Promise<LikeState> {
-    return this.client.request(`${postPath(id, options.remote)}/like`, { ...call(options), method: 'DELETE' });
+  async unlike(post: PostRef, options: { remote?: boolean } & CallOptions = {}): Promise<LikeState> {
+    return this.client.request(`${postPath(post, options.remote)}/like`, { ...call(options), method: 'DELETE' });
   }
 
   /**
-   * Boosts a public or unlisted post, your own included, to your followers. `remote` for a post from another server,
-   * whose author's server is told. Boosting twice keeps one boost; unboost and boost again to put it back at the top.
+   * Boosts a public or unlisted post, your own included, to your followers: the post itself, or its id, with
+   * `remote` if it's from another server. The author's server is told. Boosting twice keeps one boost; unboost and
+   * boost again to put it back at the top.
    */
-  async boost(id: string, options: { remote?: boolean } & CallOptions = {}): Promise<BoostState> {
-    return this.client.request(`${postPath(id, options.remote)}/boost`, { ...call(options), method: 'POST' });
+  async boost(post: PostRef, options: { remote?: boolean } & CallOptions = {}): Promise<BoostState> {
+    return this.client.request(`${postPath(post, options.remote)}/boost`, { ...call(options), method: 'POST' });
   }
 
-  async unboost(id: string, options: { remote?: boolean } & CallOptions = {}): Promise<BoostState> {
-    return this.client.request(`${postPath(id, options.remote)}/boost`, { ...call(options), method: 'DELETE' });
+  async unboost(post: PostRef, options: { remote?: boolean } & CallOptions = {}): Promise<BoostState> {
+    return this.client.request(`${postPath(post, options.remote)}/boost`, { ...call(options), method: 'DELETE' });
   }
 }
 
@@ -299,7 +304,7 @@ export class Albums {
   }
 
   /** The album's posts: a hand-filled album in its order, a tag album newest first. */
-  async posts(id: string, options: CallOptions & Page & { after?: number } = {}): Promise<Post[]> {
+  async posts(id: string, options: CallOptions & Page & { after?: number } = {}): Promise<LocalPost[]> {
     return this.client.request(`/api/albums/${segment(id)}/posts`, { ...call(options), query: { ...page(options), after: options.after } });
   }
 
@@ -335,9 +340,9 @@ export class Albums {
 export class Comments {
   constructor(private readonly client: Studiofed) {}
 
-  /** A post's comments. `remote` for a post from another server (as timelines mark them). */
-  async list(postId: string, options: { remote?: boolean } & CallOptions = {}): Promise<Comment[]> {
-    return this.client.request(`${postPath(postId, options.remote)}/comments`, call(options));
+  /** A post's comments: give the post itself, or its id, with `remote` if it's from another server. */
+  async list(post: PostRef, options: { remote?: boolean } & CallOptions = {}): Promise<Comment[]> {
+    return this.client.request(`${postPath(post, options.remote)}/comments`, call(options));
   }
 
   /**
@@ -345,11 +350,11 @@ export class Comments {
    * author and the people the comment mentions. Left out it's as visible as the post, and it's never wider.
    */
   async add(
-    postId: string,
+    post: PostRef,
     content: string,
     options: { contentWarning?: string; visibility?: Visibility; remote?: boolean } & CallOptions = {},
   ): Promise<Comment> {
-    return this.client.request(`${postPath(postId, options.remote)}/comments`, {
+    return this.client.request(`${postPath(post, options.remote)}/comments`, {
       ...call(options),
       method: 'POST',
       json: {
@@ -364,15 +369,6 @@ export class Comments {
   async delete(commentId: string, options: CallOptions = {}): Promise<void> {
     return this.client.request(`/api/comments/${segment(commentId)}`, { ...call(options), method: 'DELETE' });
   }
-}
-
-export interface AccountCard {
-  handle: string;
-  state?: string;
-  avatarUrl?: string | null;
-  /** The wide picture across the top of their profile, or null. */
-  headerUrl?: string | null;
-  [key: string]: unknown;
 }
 
 /** Following accounts here and on other servers. Writing needs `write:follows`. */
@@ -393,7 +389,7 @@ export class Follows {
     return this.client.request('/api/follows', { ...call(options), method: 'POST', json: { handle } });
   }
 
-  async unfollow(handle: string, options: CallOptions = {}): Promise<void> {
+  async unfollow(handle: string, options: CallOptions = {}): Promise<AccountCard> {
     return this.client.request('/api/follows', { ...call(options), method: 'DELETE', query: { handle } });
   }
 }
@@ -417,17 +413,17 @@ export class Timelines {
 export class Profile {
   constructor(private readonly client: Studiofed) {}
 
-  async get(options: CallOptions = {}): Promise<Record<string, unknown>> {
+  async get(options: CallOptions = {}): Promise<ProfileDetails> {
     return this.client.request('/api/profile', call(options));
   }
 
-  async update(changes: ProfileChanges, options: CallOptions = {}): Promise<Record<string, unknown>> {
-    const body = await this.client.request<Record<string, unknown>>('/api/profile', { ...call(options), method: 'PUT', json: changes });
-    return (body?.user as Record<string, unknown> | undefined) ?? body;
+  async update(changes: ProfileChanges, options: CallOptions = {}): Promise<ProfileDetails> {
+    const body = await this.client.request<{ user: ProfileDetails }>('/api/profile', { ...call(options), method: 'PUT', json: changes });
+    return body.user;
   }
 
   /** Sets the profile picture. The server keeps it as a square, cropped from the centre. Answers the profile. */
-  async setAvatar(image: ImageInput, options: CallOptions = {}): Promise<Record<string, unknown>> {
+  async setAvatar(image: ImageInput, options: CallOptions = {}): Promise<ProfileDetails> {
     return this.#upload('/api/profile/image', image, 'avatar', options);
   }
 
@@ -435,21 +431,21 @@ export class Profile {
    * Sets the wide picture across the top of the profile, also shown in Mastodon apps and on other servers. The
    * server keeps it at most 1500 pixels wide; 3:1 pictures fit best. Answers the profile.
    */
-  async setHeader(image: ImageInput, options: CallOptions = {}): Promise<Record<string, unknown>> {
+  async setHeader(image: ImageInput, options: CallOptions = {}): Promise<ProfileDetails> {
     return this.#upload('/api/profile/header', image, 'header', options);
   }
 
   /** Removes the profile's header picture. Answers the profile. */
-  async removeHeader(options: CallOptions = {}): Promise<Record<string, unknown>> {
-    const body = await this.client.request<Record<string, unknown>>('/api/profile/header', { ...call(options), method: 'DELETE' });
-    return (body?.user as Record<string, unknown> | undefined) ?? body;
+  async removeHeader(options: CallOptions = {}): Promise<ProfileDetails> {
+    const body = await this.client.request<{ user: ProfileDetails }>('/api/profile/header', { ...call(options), method: 'DELETE' });
+    return body.user;
   }
 
-  async #upload(path: string, image: ImageInput, name: string, options: CallOptions): Promise<Record<string, unknown>> {
+  async #upload(path: string, image: ImageInput, name: string, options: CallOptions): Promise<ProfileDetails> {
     const form = new FormData();
     form.set('file', toBlob(image), image.filename ?? name);
-    const body = await this.client.request<Record<string, unknown>>(path, { ...call(options), method: 'POST', form });
-    return (body?.user as Record<string, unknown> | undefined) ?? body;
+    const body = await this.client.request<{ user: ProfileDetails }>(path, { ...call(options), method: 'POST', form });
+    return body.user;
   }
 }
 
@@ -467,8 +463,9 @@ function page(options: Page): Record<string, string | number | undefined> {
   };
 }
 
-function postPath(postId: string, remote?: boolean): string {
-  return `/api/${remote ? 'remote-posts' : 'images'}/${segment(postId)}`;
+function postPath(post: PostRef, remote?: boolean): string {
+  const { id, remote: elsewhere = remote } = typeof post === 'string' ? { id: post } : post;
+  return `/api/${elsewhere ? 'remote-posts' : 'images'}/${segment(id)}`;
 }
 
 function toBlob(image: ImageInput): Blob {

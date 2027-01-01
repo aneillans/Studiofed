@@ -126,6 +126,30 @@ public sealed class BoostsTests
     }
 
     [Fact]
+    public async Task Feed_AnswersPostsAsTheClientLibraryTypesThem()
+    {
+        var (db, boosts, remote) = New();
+        var alice = FollowCarol(db);
+        AddPost(db, alice);
+        var note = PhotoNote(Dave, DaveNote);
+        note["content"] = "<p>With <a href=\"https://other.example/users/erin\" class=\"mention\">@erin</a></p>";
+        note["tag"] = new JsonArray(new JsonObject { ["type"] = "Mention", ["href"] = "https://other.example/users/erin", ["name"] = "@erin@other.example" });
+        remote.Objects[DaveNote] = note.ToJsonString();
+        await boosts.HandleAsync(Request(), Announce(Carol, DaveNote));
+
+        var feed = JsonArray(await Feed(db, alice).Get(cancellationToken: CancellationToken.None));
+
+        var elsewhere = Assert.Single(feed, x => x.TryGetProperty("remote", out _));
+        ClientShapes.Matches("RemotePost", elsewhere);
+        ClientShapes.Matches("RemoteMedia", elsewhere.GetProperty("media")[0]);
+        ClientShapes.Matches("BoostedBy", elsewhere.GetProperty("boostedBy"));
+        ClientShapes.Matches("Mention", elsewhere.GetProperty("mentions")[0]);
+        var here = Assert.Single(feed, x => !x.TryGetProperty("remote", out _));
+        ClientShapes.Matches("LocalPost", here);
+        ClientShapes.Matches("Media", here.GetProperty("media")[0]);
+    }
+
+    [Fact]
     public async Task BoostByAnAccountNobodyHereFollows_IsIgnored_WithoutFetching()
     {
         var (db, boosts, remote) = New();

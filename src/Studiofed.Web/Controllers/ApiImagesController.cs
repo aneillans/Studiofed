@@ -654,6 +654,7 @@ public sealed class ApiImagesController : ControllerBase
     // and boostedUtc. Image URLs carry the watermark's tag (?v=), so browsers fetch afresh when the licence or
     // watermark changes. license is the licence's code, name and link. federated is only given to the owner, for a single
     // post: whether another server has been sent it, so that restricting it can't be fully undone.
+    // In @studiofed/client it's LocalPost, in types.ts.
     internal static object ToResponse(ImagePost post, LikeStats likes, string handleDomain, BoostStats boosts = default, BoostedBy? boost = null, bool? federated = null)
     {
         var cover = post.Cover;

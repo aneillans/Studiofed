@@ -1,0 +1,10 @@
+{
+  "LocalPost": ["altText", "animated", "avatarUrl", "blurHash", "boostCount", "boostedBy", "boostedByMe", "boostedUtc", "caption", "contentWarning", "createdUtc", "displayName", "emojis", "exif", "federated", "height", "id", "license", "likeCount", "likedByMe", "media", "mediaCount", "mediaUrl", "sensitive", "tags", "updatedUtc", "username", "visibility", "width"],
+  "Media": ["altText", "animated", "blurHash", "exif", "height", "id", "url", "width"],
+  "RemotePost": ["altText", "animated", "avatarUrl", "blurHash", "boostCount", "boostedBy", "boostedByMe", "boostedUtc", "caption", "contentWarning", "createdUtc", "displayName", "domain", "emojis", "exif", "height", "id", "license", "likeCount", "likedByMe", "media", "mediaCount", "mediaHidden", "mediaKind", "mediaUrl", "mentions", "remote", "sensitive", "tags", "updatedUtc", "url", "username", "visibility", "width"],
+  "RemoteMedia": ["altText", "animated", "blurHash", "exif", "height", "id", "kind", "url", "width"],
+  "AccountCard": ["avatarUrl", "displayName", "emojis", "handle", "headerUrl", "kind", "manuallyApprovesFollowers", "mentions", "profileUrl", "state", "summary", "username"],
+  "ProfileDetails": ["autoPlayAnimations", "defaultLicense", "displayName", "email", "expandContentWarnings", "headerUrl", "iconUrl", "id", "isAdmin", "isStaff", "manuallyApprovesFollowers", "markSensitiveByDefault", "role", "showSensitiveMedia", "summary", "username", "watermarkHandle", "watermarkLicense", "watermarkPosition", "watermarkSize", "watermarkStyle"],
+  "Mention": ["handle", "written"],
+  "BoostedBy": ["avatarUrl", "displayName", "emojis", "handle", "profileUrl"]
+}

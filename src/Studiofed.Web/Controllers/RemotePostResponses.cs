@@ -9,6 +9,7 @@ namespace Studiofed.Web.Controllers;
 /// likeCount and boostCount only count likes and boosts from people here: other servers' aren't known. In the feed,
 /// a post there because someone boosted it has <c>boostedBy</c> (the booster) and <c>boostedUtc</c>. A post from a
 /// server blocked with reject media has <c>mediaHidden</c> and no image URLs: the SPA links to <c>url</c> instead.
+/// In @studiofed/client it's RemotePost, in types.ts.
 /// </summary>
 internal static class RemotePostResponses
 {

@@ -490,6 +490,7 @@ public sealed class ApiProfileController(
     }
 
     // The signed-in user's own view: what the SPA keeps as its user, plus the editable profile settings.
+    // In @studiofed/client it's ProfileDetails, in types.ts.
     private static object BuildProfile(LocalUser user) => new
     {
         user.Id,

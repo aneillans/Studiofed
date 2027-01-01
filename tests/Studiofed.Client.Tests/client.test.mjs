@@ -104,6 +104,25 @@ test('posts.update, delete, list, byUser and likes use the right calls', async (
   ]);
 });
 
+test('likes, boosts and comments take a post from a timeline and know where it is from', async () => {
+  const server = fakeServer([request => (request.path.startsWith('/api/') ? json({}) : undefined)]);
+  const api = client(server);
+  const here = { id: 'p1' };
+  const elsewhere = { id: 'r1', remote: true };
+  await api.posts.like(here);
+  await api.posts.like(elsewhere);
+  await api.posts.unlike(elsewhere);
+  await api.posts.boost(elsewhere);
+  await api.posts.unboost(here);
+  await api.comments.list(elsewhere);
+  await api.comments.add(elsewhere, 'Lovely');
+  await api.posts.like({ id: 'r2' }, { remote: true });
+  assert.deepEqual(server.requests.map(r => `${r.method} ${r.path}`), [
+    'POST /api/images/p1/like', 'POST /api/remote-posts/r1/like', 'DELETE /api/remote-posts/r1/like', 'POST /api/remote-posts/r1/boost',
+    'DELETE /api/images/p1/boost', 'GET /api/remote-posts/r1/comments', 'POST /api/remote-posts/r1/comments', 'POST /api/remote-posts/r2/like',
+  ]);
+});
+
 test('albums cover creating, filling, ordering and deleting', async () => {
   const server = fakeServer([
     route('POST', '/api/albums', request => json({ id: 'a1', ...JSON.parse(request.body) }, 201)),
@@ -138,7 +157,7 @@ test('comments, follows, timelines and profile', async () => {
     route('GET', '/api/images/p1/comments', () => json([])),
     route('DELETE', '/api/comments/c1', () => noContent()),
     route('POST', '/api/follows', request => json({ ...JSON.parse(request.body), state: 'pending' })),
-    route('DELETE', '/api/follows', () => json({})),
+    route('DELETE', '/api/follows', request => json({ handle: request.url.searchParams.get('handle'), state: 'none' })),
     route('GET', '/api/follows/lookup', request => json({ handle: request.url.searchParams.get('q') })),
     route('GET', '/api/feed', () => json([])),
     route('GET', '/api/timelines/federated', () => json([])),
@@ -151,7 +170,7 @@ test('comments, follows, timelines and profile', async () => {
   await api.comments.list('p1');
   await api.comments.delete('c1');
   assert.equal((await api.follows.follow('@bob@elsewhere.example')).state, 'pending');
-  await api.follows.unfollow('@bob@elsewhere.example');
+  assert.equal((await api.follows.unfollow('@bob@elsewhere.example')).state, 'none');
   assert.equal((await api.follows.lookup('@bob@elsewhere.example')).handle, '@bob@elsewhere.example');
   await api.timelines.home({ limit: 10 });
   await api.timelines.federated({ tag: 'sky' });

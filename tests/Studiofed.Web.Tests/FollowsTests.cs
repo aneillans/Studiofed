@@ -743,6 +743,10 @@ public sealed class FollowsTests
 
         var list = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await controller.List(CancellationToken.None)).Value);
         Assert.Equal("bob", Assert.Single(list.EnumerateArray()).GetProperty("username").GetString());
+
+        var unfollowed = InteractionKit.Json(await controller.Unfollow("bob", CancellationToken.None));
+        Assert.Equal("none", unfollowed.GetProperty("state").GetString());
+        ClientShapes.Matches("AccountCard", unfollowed);
     }
 
     [Fact]
