@@ -1,10 +1,11 @@
-import { errorFrom, StudiofedError } from './errors.js';
+import { StudiofedError } from './errors.js';
+import { exchange, parse, type Transport } from './http.js';
 import type { Scope, Tokens } from './types.js';
+import { normalise } from './urls.js';
 
 /** For apps that can't receive a redirect, such as command-line tools: the person is shown a code to paste. */
 export const OUT_OF_BAND = 'urn:ietf:wg:oauth:2.0:oob';
 
-type Fetch = typeof fetch;
 
 export interface RegisteredApp {
   id: string;
@@ -17,7 +18,7 @@ export interface RegisteredApp {
   clientSecret: string;
 }
 
-export interface RegisterAppOptions {
+export interface RegisterAppOptions extends Transport {
   name: string;
   /** Where people are sent back after approving. https, http://localhost or 127.0.0.1, an app's own scheme, or {@link OUT_OF_BAND}. */
   redirectUris: string[] | string;
@@ -30,7 +31,6 @@ export interface RegisterAppOptions {
    * app, which should use PKCE. Left out, tokens need the secret only if their code was swapped with it and no PKCE.
    */
   confidential?: boolean;
-  fetch?: Fetch;
 }
 
 /**
@@ -47,11 +47,11 @@ export async function registerApp(server: string, options: RegisterAppOptions): 
   };
   let body: Record<string, any>;
   try {
-    body = await postJson(server, '/api/apps', request, options.fetch);
+    body = await postJson(server, '/api/apps', request, options);
   } catch (error) {
     // Older servers register apps only at Mastodon's address.
     if (!(error instanceof StudiofedError) || (error.status !== 404 && error.status !== 405)) throw error;
-    body = await postJson(server, '/api/v1/apps', request, options.fetch);
+    body = await postJson(server, '/api/v1/apps', request, options);
   }
   return {
     id: body.id,
@@ -91,11 +91,13 @@ export interface AuthorizationUrlOptions {
   state?: string;
   /** From {@link createPkce}. Recommended for every app. */
   codeChallenge?: string;
+  /** Allows an http:// server other than localhost, for a test or home network. */
+  allowInsecure?: boolean;
 }
 
 /** Where to send the person to approve the app. They come back to `redirectUri` with `code` and `state`. */
 export function authorizationUrl(server: string, options: AuthorizationUrlOptions): string {
-  const url = new URL('/oauth/authorize', normalise(server));
+  const url = new URL('/oauth/authorize', normalise(server, options.allowInsecure));
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('client_id', options.clientId);
   url.searchParams.set('redirect_uri', options.redirectUri);
@@ -108,7 +110,7 @@ export function authorizationUrl(server: string, options: AuthorizationUrlOption
   return url.toString();
 }
 
-export interface ExchangeCodeOptions {
+export interface ExchangeCodeOptions extends Transport {
   clientId: string;
   redirectUri: string;
   code: string;
@@ -116,7 +118,6 @@ export interface ExchangeCodeOptions {
   codeVerifier?: string;
   /** For confidential apps, with PKCE or without. */
   clientSecret?: string;
-  fetch?: Fetch;
 }
 
 /** Swaps the code from the redirect for tokens. Each code works once, for 10 minutes. */
@@ -128,35 +129,34 @@ export async function exchangeCode(server: string, options: ExchangeCodeOptions)
     code: options.code,
     code_verifier: options.codeVerifier,
     client_secret: options.clientSecret,
-  }, options.fetch));
+  }, options));
 }
 
-export interface RefreshOptions {
+export interface RefreshOptions extends Transport {
   clientId: string;
   refreshToken: string;
   clientSecret?: string;
   /** Fewer scopes than granted, if wanted. Never more. */
   scopes?: Scope[];
-  fetch?: Fetch;
 }
 
 /** New tokens from a refresh token. Both change: keep the new refresh token, as the old one soon stops working. */
 export async function refreshTokens(server: string, options: RefreshOptions): Promise<Tokens> {
-  return tokensFrom(await postForm(server, '/oauth/token', {
+  // A server needn't give a new refresh token (RFC 6749 §6): then the old one stays.
+  return { refreshToken: options.refreshToken, ...tokensFrom(await postForm(server, '/oauth/token', {
     grant_type: 'refresh_token',
     client_id: options.clientId,
     refresh_token: options.refreshToken,
     client_secret: options.clientSecret,
     scope: options.scopes?.join(' '),
-  }, options.fetch));
+  }, options)) };
 }
 
-export interface RevokeOptions {
+export interface RevokeOptions extends Transport {
   clientId: string;
   /** The access or refresh token. Revoking either ends both. */
   token: string;
   clientSecret?: string;
-  fetch?: Fetch;
 }
 
 /** Signs the app out: the tokens stop working. */
@@ -165,17 +165,15 @@ export async function revokeToken(server: string, options: RevokeOptions): Promi
     client_id: options.clientId,
     token: options.token,
     client_secret: options.clientSecret,
-  }, options.fetch);
+  }, options);
 }
 
 // ---- helpers ----
 
-export function normalise(server: string): string {
-  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(server) ? server : `https://${server}`;
-  return new URL(withScheme).origin;
-}
-
 function tokensFrom(body: Record<string, any>): Tokens {
+  if (typeof body.access_token !== 'string' || !body.access_token) {
+    throw new StudiofedError('The server answered without an access token.', 200, undefined, body);
+  }
   return {
     accessToken: body.access_token,
     ...(body.refresh_token ? { refreshToken: body.refresh_token } : {}),
@@ -184,28 +182,22 @@ function tokensFrom(body: Record<string, any>): Tokens {
   };
 }
 
-async function postJson(server: string, path: string, body: unknown, fetcher: Fetch = globalThis.fetch): Promise<Record<string, any>> {
-  const response = await fetcher(new URL(path, normalise(server)), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) throw await errorFrom(response);
-  return response.json() as Promise<Record<string, any>>;
+function postJson(server: string, path: string, body: unknown, transport: Transport): Promise<Record<string, any>> {
+  return post(server, path, 'application/json', JSON.stringify(body), transport);
 }
 
-async function postForm(server: string, path: string, fields: Record<string, string | undefined>, fetcher: Fetch = globalThis.fetch): Promise<Record<string, any>> {
+function postForm(server: string, path: string, fields: Record<string, string | undefined>, transport: Transport): Promise<Record<string, any>> {
   const form = new URLSearchParams();
   for (const [key, value] of Object.entries(fields)) {
     if (value !== undefined && value !== '') form.set(key, value);
   }
-  const response = await fetcher(new URL(path, normalise(server)), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
-    body: form,
-  });
-  if (!response.ok) throw await errorFrom(response);
-  return response.json() as Promise<Record<string, any>>;
+  return post(server, path, 'application/x-www-form-urlencoded', form, transport);
+}
+
+async function post(server: string, path: string, type: string, body: BodyInit, transport: Transport): Promise<Record<string, any>> {
+  const url = new URL(path, normalise(server, transport.allowInsecure));
+  const answer = parse(await exchange(url, { method: 'POST', headers: { 'Content-Type': type, Accept: 'application/json' }, body }, transport));
+  return typeof answer === 'object' && answer !== null ? answer : {};
 }
 
 function base64Url(bytes: Uint8Array): string {

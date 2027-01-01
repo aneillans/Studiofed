@@ -1,5 +1,14 @@
-/** Who can see a post. `followers` and `private` are the same: followers only. */
+/**
+ * Who can see a post. `followers`: approved followers. `private`: only you. This isn't Mastodon's `private`, which means
+ * followers only. Left out of a new post, it's public. Answers spell these as {@link PostVisibility}.
+ */
 export type Visibility = 'public' | 'unlisted' | 'followers' | 'private';
+
+/** Who can see a post, as the server answers it. `FollowersOnly` is sent as `followers`; `Private` is only its owner. */
+export type PostVisibility = 'Public' | 'Unlisted' | 'FollowersOnly' | 'Private';
+
+/** One of these, or a value a newer server has added. */
+export type OpenUnion<T extends string> = T | (string & {});
 
 /** A licence code. See {@link LICENSES}. */
 export type LicenseCode =
@@ -56,21 +65,23 @@ export interface Emoji {
   staticUrl: string;
 }
 
-/** A post. The top-level size, alt text and URL describe its first image; `media` lists them all. */
-export interface Post {
+/** A handle in some text and whose it is: `written` is as it stands there, `handle` the whole @name@server. */
+export interface Mention {
+  written: string;
+  handle: string;
+}
+
+/** What posts from here and from other servers have in common. */
+export interface BasePost {
   id: string;
-  username: string | null;
-  displayName: string | null;
   avatarUrl: string | null;
+  /** Empty when the post has none. */
   caption: string;
   altText: string | null;
-  /** As the server names it: Public, Unlisted or Private. */
-  visibility: string;
   sensitive: boolean;
   contentWarning: string | null;
   /** The custom emoji in the caption, content warning and author's name. */
   emojis: Emoji[];
-  license: License;
   tags: string[];
   createdUtc: string;
   updatedUtc: string | null;
@@ -78,20 +89,79 @@ export interface Post {
   height: number | null;
   blurHash: string | null;
   animated: boolean;
-  exif: Exif | null;
-  mediaUrl: string;
   mediaCount: number;
   likeCount: number;
   likedByMe: boolean;
   boostCount: number;
   boostedByMe: boolean;
   /** In a feed or a profile listed with boosts, who boosted the post into it. */
-  boostedBy?: BoostedBy | null;
-  boostedUtc?: string | null;
+  boostedBy: BoostedBy | null;
+  /** When they did. That's the post's place in the list, rather than `createdUtc`. */
+  boostedUtc: string | null;
+}
+
+/** A post on this server. The top-level size, alt text and URL describe its first image; `media` lists them all. */
+export interface LocalPost extends BasePost {
+  /** Never there: what tells it from a {@link RemotePost}. */
+  remote?: false;
+  username: string | null;
+  displayName: string | null;
+  visibility: PostVisibility;
+  license: License;
+  exif: Exif | null;
+  mediaUrl: string;
   media: Media[];
+  /** For one of your own posts, got by itself: whether another server has been sent it. Otherwise null. */
+  federated: boolean | null;
   /** In a hand-filled album's posts, where the post sits. */
   albumPosition?: number | null;
 }
+
+export type RemoteMediaKind = 'image' | 'video' | 'audio' | 'other' | 'gif';
+
+export interface RemoteMedia {
+  id: string;
+  /** On the author's server. Null when this server hides that server's media. */
+  url: string | null;
+  width: number | null;
+  height: number | null;
+  blurHash: string | null;
+  altText: string | null;
+  /** `gif` is a silent MP4, which is how Mastodon sends one. */
+  kind: OpenUnion<RemoteMediaKind>;
+  animated: boolean;
+  exif: null;
+}
+
+/** A post from another server. Likes and boosts count only people here. */
+export interface RemotePost extends BasePost {
+  remote: true;
+  /** name@server. */
+  username: string;
+  displayName: string;
+  /** The author's server. */
+  domain: string;
+  /** The post's own page on that server. */
+  url: string;
+  /** The handles in the caption: a bare @name there is someone on the author's server. */
+  mentions: Mention[];
+  visibility: 'Public' | 'Unlisted' | 'FollowersOnly';
+  /** Null when its server doesn't say. */
+  license: License | null;
+  exif: null;
+  /** Null when `mediaHidden`, or when the post has no media. */
+  mediaUrl: string | null;
+  mediaKind: OpenUnion<RemoteMediaKind> | null;
+  /** This server hides the author's server's media: link to `url` instead. */
+  mediaHidden: boolean;
+  media: RemoteMedia[];
+}
+
+/** A post from here or elsewhere. Check `post.remote` to tell which. */
+export type Post = LocalPost | RemotePost;
+
+/** A post, or a local post's id. */
+export type PostRef = string | Pick<Post, 'id' | 'remote'>;
 
 export interface Album {
   id: string;
@@ -102,7 +172,7 @@ export interface Album {
   kind: 'manual' | 'tags';
   tags: string[];
   postCount: number;
-  cover: Post | null;
+  cover: LocalPost | null;
   isOwner: boolean;
   createdUtc: string;
   updatedUtc: string;
@@ -151,8 +221,8 @@ export interface Comment {
   emojis: Emoji[];
   url: string | null;
   createdUtc: string;
-  /** Who can read it, in the server's casing. */
-  visibility: 'Public' | 'Unlisted' | 'FollowersOnly' | 'Private';
+  /** Who can read it, in the server's casing. `Private`: the post's author and the people it mentions. */
+  visibility: PostVisibility;
   [key: string]: unknown;
 }
 
@@ -182,9 +252,9 @@ export type FileData = Blob | ArrayBuffer | Uint8Array;
 
 export interface ImageInput {
   data: FileData;
-  /** Sent as the file's name. The server reads the file itself to tell what it is. */
+  /** Sent as the file's name; a File's own name unless given. The server reads the file itself to tell what it is. */
   filename?: string;
-  /** MIME type for raw bytes, such as image/jpeg. A Blob keeps its own. */
+  /** MIME type, such as image/jpeg, for raw bytes or a Blob without one. A Blob that has a type keeps it. */
   type?: string;
   /** Describes the image for people who can't see it. */
   altText?: string;
@@ -234,21 +304,85 @@ export interface AlbumChanges {
 
 export interface Page {
   limit?: number;
-  /** Posts older than this (an ISO time, or a Date), for the next page. */
+  /**
+   * Posts placed before this time. To go on by hand, give the last post's `boostedUtc ?? createdUtc` as the string it
+   * is, as a Date drops its microseconds. The `…Pages` methods do it for you, and skip nothing.
+   */
   before?: string | Date;
 }
 
+export type WatermarkPosition = 'bottom-right' | 'bottom-left' | 'bottom-center';
+export type WatermarkStyle = 'strip' | 'box' | 'shadow';
+export type WatermarkSize = 'small' | 'medium' | 'large';
+
+/** Fields left out stay as they are. */
 export interface ProfileChanges {
   displayName?: string;
   summary?: string;
   manuallyApprovesFollowers?: boolean;
+  /** Show images marked sensitive straight away, in the web app. */
+  showSensitiveMedia?: boolean;
+  /** Show what's behind a content warning straight away, in the web app. */
+  expandContentWarnings?: boolean;
+  /** Play animated images by themselves, in the web app. */
+  autoPlayAnimations?: boolean;
   markSensitiveByDefault?: boolean;
   defaultLicense?: LicenseCode;
   watermarkLicense?: boolean;
   watermarkHandle?: boolean;
-  watermarkPosition?: string;
-  watermarkStyle?: string;
-  watermarkSize?: string;
+  watermarkPosition?: WatermarkPosition;
+  watermarkStyle?: WatermarkStyle;
+  watermarkSize?: WatermarkSize;
+}
+
+/** The token's account's profile and settings. */
+export interface ProfileDetails {
+  id: string;
+  username: string;
+  email: string | null;
+  isAdmin: boolean;
+  /** An admin or a moderator. */
+  isStaff: boolean;
+  role: OpenUnion<'User' | 'Moderator' | 'Admin'>;
+  /** The profile picture's address on the server, or null. */
+  iconUrl: string | null;
+  /** The wide picture across the top of the profile, or null. */
+  headerUrl: string | null;
+  displayName: string;
+  summary: string;
+  manuallyApprovesFollowers: boolean;
+  showSensitiveMedia: boolean;
+  expandContentWarnings: boolean;
+  autoPlayAnimations: boolean;
+  markSensitiveByDefault: boolean;
+  defaultLicense: LicenseCode;
+  watermarkLicense: boolean;
+  watermarkHandle: boolean;
+  watermarkPosition: OpenUnion<WatermarkPosition>;
+  watermarkStyle: OpenUnion<WatermarkStyle>;
+  watermarkSize: OpenUnion<WatermarkSize>;
+}
+
+/** An account, and whether the token's account follows it. */
+export interface AccountCard {
+  kind: 'local' | 'remote';
+  /** @name@server. */
+  handle: string;
+  username: string;
+  displayName: string;
+  summary: string;
+  /** The handles in the summary: a bare @name there is someone on the account's server. */
+  mentions: Mention[];
+  /** The custom emoji in the name and summary. */
+  emojis: Emoji[];
+  avatarUrl: string | null;
+  /** The wide picture across the top of their profile, or null. */
+  headerUrl: string | null;
+  /** A path on this server for someone here, or their page on their own. */
+  profileUrl: string | null;
+  manuallyApprovesFollowers: boolean;
+  /** Null for the token's own account. */
+  state: OpenUnion<'none' | 'pending' | 'following'> | null;
 }
 
 /** Tokens from the server. `expiresAt` is a time in milliseconds since 1970; absent for tokens that don't expire. */

@@ -674,6 +674,17 @@ public sealed class PostVisibilityAndTagsTests
     }
 
     [Fact]
+    public async Task Update_CanTakeTheCaptionAway()
+    {
+        var post = OwnedPost(PostVisibility.Public);
+        var harness = new ApiHarness(viewer: Alice, post);
+
+        Assert.IsType<OkObjectResult>(await harness.Controller.Update(post.Id, new UpdatePostRequest("", null, null, null), CancellationToken.None));
+
+        Assert.Equal("", harness.Posting.LastEdits!.Caption);
+    }
+
+    [Fact]
     public async Task Update_ForwardsSensitivity_AndShowsItInTheResponse()
     {
         var post = OwnedPost(PostVisibility.Public);
@@ -692,7 +703,6 @@ public sealed class PostVisibilityAndTagsTests
     }
 
     [Theory]
-    [InlineData("blank caption")]
     [InlineData("long caption")]
     [InlineData("long alt text")]
     [InlineData("unknown visibility")]
@@ -703,7 +713,6 @@ public sealed class PostVisibilityAndTagsTests
         var harness = new ApiHarness(viewer: Alice, post);
         var body = problem switch
         {
-            "blank caption" => new UpdatePostRequest("  ", null, null, null),
             "long caption" => new UpdatePostRequest(new string('a', PostLimits.MaxCaptionLength + 1), null, null, null),
             "long alt text" => new UpdatePostRequest(null, new string('a', PostLimits.MaxAltTextLength + 1), null, null),
             "unknown visibility" => new UpdatePostRequest(null, null, null, "everyone"),

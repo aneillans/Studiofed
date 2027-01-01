@@ -91,6 +91,7 @@ public sealed class ApiFollowsController(
         return Ok(Card(target, FollowState.None));
     }
 
+    // In @studiofed/client it's AccountCard, in types.ts.
     private object Card(FollowTarget target, FollowState? state)
     {
         var local = target.Local;

@@ -34,7 +34,7 @@ public sealed class MastodonTimelinesController(
         }
 
         var page = await MastodonPage.ReadAsync(Request, id => lookup.StatusTimeAsync(id, cancellationToken));
-        var entries = await Timelines.HomeAsync(db, localBoosts, viewer.Id, page.Limit, page.Before, cancellationToken);
+        var (entries, _) = await Timelines.HomeAsync(db, localBoosts, viewer.Id, page.Limit, page.Before, cancellationToken);
         return await RespondAsync(page, entries, viewer, cancellationToken);
     }
 
@@ -51,7 +51,7 @@ public sealed class MastodonTimelinesController(
     {
         var (remoteAllowed, viewer) = await ApiRemotePostsController.ReaderAsync(authService, Request, options, cancellationToken);
         var page = await MastodonPage.ReadAsync(Request, id => lookup.StatusTimeAsync(id, cancellationToken));
-        var entries = await Timelines.PublicAsync(
+        var (entries, _) = await Timelines.PublicAsync(
             db, images, viewer?.Id, remoteAllowed, page.Limit, tag, page.Before, includeLocal: !remote, includeRemote: !local, cancellationToken: cancellationToken);
         return await RespondAsync(page, entries, viewer, cancellationToken);
     }

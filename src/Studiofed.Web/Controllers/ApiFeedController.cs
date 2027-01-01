@@ -10,7 +10,7 @@ namespace Studiofed.Web.Controllers;
 /// The signed-in user's home feed, newest first: their own posts, those of people here they follow, those kept from
 /// remote accounts they follow, and posts boosted by any of these, themselves included (placed by when they were
 /// boosted). Followed accounts' unlisted and followers-only posts are included; private posts never are. A post shows
-/// once, at its newest place.
+/// once, at its newest place. The Link header has the next page's address.
 /// </summary>
 [AppScopes(Read = AppScopes.Read)]
 [ApiController]
@@ -27,7 +27,8 @@ public sealed class ApiFeedController(AppDbContext db, IAuthService authService,
         }
 
         limit = Math.Clamp(limit, 1, 100);
-        var entries = await Timelines.HomeAsync(db, localBoosts, viewer.Id, limit, before, cancellationToken);
+        var (entries, next) = await Timelines.HomeAsync(db, localBoosts, viewer.Id, limit, before, cancellationToken);
+        NextPage.SetLink(Request, next);
 
         var localIds = entries.Where(e => e.Post is not null).Select(e => e.PostId).ToList();
         var remoteIds = entries.Where(e => e.Post is null).Select(e => e.PostId).ToList();

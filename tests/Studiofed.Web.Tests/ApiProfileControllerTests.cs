@@ -38,6 +38,17 @@ public sealed class ApiProfileControllerTests
     }
 
     [Fact]
+    public async Task Profile_IsAnsweredAsTheClientLibraryTypesIt()
+    {
+        var user = new LocalUser { Id = Guid.NewGuid(), Username = "alice" };
+        var controller = BuildController(userRepo: new FakeUserRepository(user), authUser: AuthFor(user));
+
+        ClientShapes.Matches("ProfileDetails", InteractionKit.Json(await controller.Get(CancellationToken.None)));
+        var updated = InteractionKit.Json(await controller.Update(new UpdateProfileRequest(DisplayName: "Alice"), CancellationToken.None));
+        ClientShapes.Matches("ProfileDetails", updated.GetProperty("user"));
+    }
+
+    [Fact]
     public async Task Followers_ReturnsUnauthorized_WhenNotAuthenticated()
     {
         var controller = BuildController(authUser: null);

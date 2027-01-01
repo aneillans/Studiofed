@@ -1,3 +1,4 @@
+using Microsoft.Net.Http.Headers;
 using Amazon.Runtime;
 using Amazon.S3;
 using Studiofed.Web.Services;
@@ -192,7 +193,7 @@ builder.Services.AddRateLimiter(options =>
             context.HttpContext.Response.Headers.RetryAfter = ((int)Math.Ceiling(wait.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
 
-        await context.HttpContext.Response.WriteAsJsonAsync(new { error = "Too many requests. Wait a minute, then try again." }, cancellationToken);
+        await context.HttpContext.Response.WriteAsJsonAsync(new { error = "Too many requests. Wait a minute, then try again.", code = "rate_limited" }, cancellationToken);
     };
     options.AddPolicy(Studiofed.Web.Controllers.TelemetryController.RateLimitPolicy, context =>
     {
@@ -237,7 +238,8 @@ builder.Services.AddHealthChecks()
 builder.Services.AddCors(options =>
 {
     options.AddDefaultPolicy(policy =>
-        policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod().WithExposedHeaders(SubmissionKeys.ReplayedHeader));
+        policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()
+            .WithExposedHeaders(SubmissionKeys.ReplayedHeader, HeaderNames.Link, HeaderNames.RetryAfter));
 });
 
 var app = builder.Build();

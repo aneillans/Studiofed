@@ -15,6 +15,9 @@ public sealed record TimelineEntry(DateTimeOffset At, ImagePost? Post, RemotePos
     public Guid PostId => Post?.Id ?? RemotePost!.Id;
 }
 
+/// <summary>A page of a timeline, and the time the next one comes before: null on the last.</summary>
+public sealed record TimelinePage(IReadOnlyList<TimelineEntry> Entries, DateTimeOffset? Next);
+
 /// <summary>
 /// The posts of the home feed and the federated timeline, newest first, for the web app's API and the Mastodon API
 /// alike. Custom emoji are attached and media from servers blocked with reject media are hidden.
@@ -27,7 +30,7 @@ public static class Timelines
     /// accounts' unlisted and followers-only posts are included; private posts never are. A post shows once, at its
     /// newest place.
     /// </summary>
-    public static async Task<IReadOnlyList<TimelineEntry>> HomeAsync(
+    public static async Task<TimelinePage> HomeAsync(
         AppDbContext db, ILocalBoosts localBoosts, Guid viewerId, int limit, DateTimeOffset? before, CancellationToken cancellationToken = default)
     {
         var followed = db.FollowRequests
@@ -47,7 +50,7 @@ public static class Timelines
 
         var posts = await query
             .OrderByDescending(x => x.CreatedUtc)
-            .Take(limit)
+            .Take(limit + 1)
             .ToListAsync(cancellationToken);
 
         var remote = ApiRemotePostsController.VisibleTo(db, viewerId, followedOnly: true);
@@ -58,27 +61,26 @@ public static class Timelines
 
         var remotePosts = await remote
             .OrderByDescending(x => x.PublishedUtc)
-            .Take(limit)
+            .Take(limit + 1)
             .ToListAsync(cancellationToken);
 
-        var boosts = await RemoteBoostsFor(db, viewerId, before).Take(limit).ToListAsync(cancellationToken);
+        var boosts = await RemoteBoostsFor(db, viewerId, before).Take(limit + 1).ToListAsync(cancellationToken);
         var boostersHere = await followed.ToListAsync(cancellationToken);
         boostersHere.Add(viewerId);
-        var ownBoosts = await localBoosts.ListAsync(boostersHere, before, limit, cancellationToken);
+        var ownBoosts = await localBoosts.ListAsync(boostersHere, before, limit + 1, cancellationToken);
 
         await DomainBlocks.HideRejectedMediaAsync(db, [.. remotePosts, .. boosts.Select(b => b.RemotePost)], cancellationToken);
         await CustomEmojis.AttachAsync(db, [.. posts, .. remotePosts, .. boosts.Select(b => b.RemotePost), .. boosts.Select(b => b.Booster)], cancellationToken);
 
-        // Each list is newest first; the page is the newest of them, so "before" the last entry continues it.
-        return posts.Select(p => new TimelineEntry(p.CreatedUtc, p, null))
-            .Concat(remotePosts.Select(p => new TimelineEntry(p.PublishedUtc, null, p)))
-            .Concat(boosts.Select(b => new TimelineEntry(b.BoostedUtc, null, b.RemotePost, RemoteBoost: b)))
-            .Concat(ownBoosts.Select(b => new TimelineEntry(b.BoostedUtc, b.Post, b.RemotePost, LocalBoost: b)))
-            .GroupBy(x => x.PostId)
-            .Select(g => g.MaxBy(x => x.At)!)
-            .OrderByDescending(x => x.At)
-            .Take(limit)
-            .ToList();
+        var (entries, next) = NextPage.Of(
+            limit,
+            x => x.PostId,
+            x => x.At,
+            [.. posts.Select(p => new TimelineEntry(p.CreatedUtc, p, null))],
+            [.. remotePosts.Select(p => new TimelineEntry(p.PublishedUtc, null, p))],
+            [.. boosts.Select(b => new TimelineEntry(b.BoostedUtc, null, b.RemotePost, RemoteBoost: b))],
+            [.. ownBoosts.Select(b => new TimelineEntry(b.BoostedUtc, b.Post, b.RemotePost, LocalBoost: b))]);
+        return new TimelinePage(entries, next);
     }
 
     /// <summary>
@@ -87,7 +89,7 @@ public static class Timelines
     /// and <paramref name="includeRemote"/>, public posts kept from other servers. Accounts and servers that are
     /// blocked or limited are left out.
     /// </summary>
-    public static async Task<IReadOnlyList<TimelineEntry>> PublicAsync(
+    public static async Task<TimelinePage> PublicAsync(
         AppDbContext db,
         IImageRepository images,
         Guid? viewerId,
@@ -99,7 +101,7 @@ public static class Timelines
         bool includeRemote = true,
         CancellationToken cancellationToken = default)
     {
-        var local = includeLocal ? await images.ListPublicAsync(limit, tag, before, cancellationToken) : [];
+        var local = includeLocal ? await images.ListPublicAsync(limit + 1, tag, before, cancellationToken) : [];
 
         List<RemotePost> remote = [];
         if (remoteAllowed && includeRemote)
@@ -120,17 +122,18 @@ public static class Timelines
                 query = query.Where(x => x.PublishedUtc < cursor);
             }
 
-            remote = await query.OrderByDescending(x => x.PublishedUtc).Take(limit).ToListAsync(cancellationToken);
+            remote = await query.OrderByDescending(x => x.PublishedUtc).Take(limit + 1).ToListAsync(cancellationToken);
             await DomainBlocks.HideRejectedMediaAsync(db, remote, cancellationToken);
             await CustomEmojis.AttachAsync(db, remote, cancellationToken);
         }
 
-        // Both lists are newest first; the page is the newest of them, so "before" the last entry continues it.
-        return local.Select(p => new TimelineEntry(p.CreatedUtc, p, null))
-            .Concat(remote.Select(p => new TimelineEntry(p.PublishedUtc, null, p)))
-            .OrderByDescending(x => x.At)
-            .Take(limit)
-            .ToList();
+        var (entries, next) = NextPage.Of(
+            limit,
+            x => x.PostId,
+            x => x.At,
+            [.. local.Select(p => new TimelineEntry(p.CreatedUtc, p, null))],
+            [.. remote.Select(p => new TimelineEntry(p.PublishedUtc, null, p))]);
+        return new TimelinePage(entries, next);
     }
 
     // Boosts by remote accounts the viewer follows, of posts the viewer may read, newest first.

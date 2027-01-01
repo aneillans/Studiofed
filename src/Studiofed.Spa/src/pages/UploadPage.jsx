@@ -183,7 +183,6 @@ function UploadForm() {
   }
 
   async function handlePublish() {
-    if (!caption.trim()) { setError('Caption is required.'); return; }
     if (items.length === 0) { setError('Please select at least one image.'); return; }
 
     setError('');
@@ -268,7 +267,7 @@ function UploadForm() {
     }
   }
 
-  const canPublish = caption.trim() && items.length > 0 && !copying && !submitting && !published;
+  const canPublish = items.length > 0 && !copying && !submitting && !published;
 
   return (
     <main>
@@ -416,7 +415,7 @@ function UploadForm() {
           {/* Right: details */}
           <div className="stack">
             <div className="field">
-              <label htmlFor="caption">Caption</label>
+              <label htmlFor="caption">Caption <span className="muted">(optional)</span></label>
               <textarea
                 className="textarea"
                 id="caption"

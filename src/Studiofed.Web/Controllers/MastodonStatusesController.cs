@@ -209,11 +209,6 @@ public sealed class MastodonStatusesController(
             return await AlreadyMadeAsync(made, viewer, cancellationToken);
         }
 
-        if (caption.Length == 0)
-        {
-            return MastodonErrors.Unprocessable("Validation failed: Studiofed posts need a caption.");
-        }
-
         if ((ApiImagesController.ValidateText(caption, null) ?? ApiImagesController.ValidateWarning(warning)) is { } textError)
         {
             return MastodonErrors.Unprocessable($"Validation failed: {textError}");
@@ -316,11 +311,6 @@ public sealed class MastodonStatusesController(
         var parameters = await MastodonParameters.ReadAsync(Request, cancellationToken);
         var caption = parameters.Values.GetValueOrDefault("status")?.Trim();
         var warning = parameters.Values.GetValueOrDefault("spoiler_text")?.Trim();
-        if (caption is { Length: 0 })
-        {
-            return MastodonErrors.Unprocessable("Validation failed: Studiofed posts need a caption.");
-        }
-
         if ((ApiImagesController.ValidateText(caption, null) ?? ApiImagesController.ValidateWarning(warning)) is { } textError)
         {
             return MastodonErrors.Unprocessable($"Validation failed: {textError}");

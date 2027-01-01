@@ -990,7 +990,7 @@ public sealed class RemotePostsTests
     }
 
     private static async Task<int> FeedCountAsync(AppDbContext db)
-        => (await Timelines.HomeAsync(db, TestBoosts.For(db), db.RemoteFollows.First().LocalUserId, 10, null)).Count;
+        => (await Timelines.HomeAsync(db, TestBoosts.For(db), db.RemoteFollows.First().LocalUserId, 10, null)).Entries.Count;
 
     [Fact]
     public async Task AnEdit_WhoseVideoCanNeverBeChecked_DoesntLeaveTheOldPhotosForGood()

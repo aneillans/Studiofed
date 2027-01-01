@@ -1,5 +1,6 @@
 export { Studiofed, Posts, Albums, Comments, Follows, Timelines, Profile } from './client.js';
-export type { ClientOptions, AccountCard } from './client.js';
+export type { ClientOptions, RequestOptions } from './client.js';
+export type { CallOptions } from './http.js';
 export { StudiofedError } from './errors.js';
 export { LICENSES } from './licenses.js';
 export {

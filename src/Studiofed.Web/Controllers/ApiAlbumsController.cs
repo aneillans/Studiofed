@@ -1,3 +1,4 @@
+using System.Globalization;
 using Studiofed.Web.Middleware;
 using Microsoft.AspNetCore.Mvc;
 using Studiofed.Web.Models;
@@ -69,7 +70,21 @@ public sealed class ApiAlbumsController(Albums albums, IUserRepository users, IF
             return NotFound();
         }
 
-        var (posts, positions) = await albums.PostsAsync(album, audience, Math.Clamp(limit, 1, 100), before, after, cancellationToken);
+        limit = Math.Clamp(limit, 1, 100);
+        var (found, positions) = await albums.PostsAsync(album, audience, limit + 1, before, after, cancellationToken);
+        var posts = found.Take(limit).ToList();
+        if (found.Count > limit)
+        {
+            if (positions.TryGetValue(posts[^1].Id, out var last))
+            {
+                NextPage.SetLink(Request, "after", last.ToString(CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                NextPage.SetLink(Request, posts[^1].CreatedUtc);
+            }
+        }
+
         var stats = await likes.ForPostsAsync([.. posts.Select(p => p.Id)], viewer?.Id, cancellationToken);
         var boostStats = await boosts.ForPostsAsync([.. posts.Select(p => p.Id)], viewer?.Id, cancellationToken);
         var domain = Watermarks.HandleDomain(Request);

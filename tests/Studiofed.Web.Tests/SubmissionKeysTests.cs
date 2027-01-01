@@ -18,6 +18,25 @@ public sealed class SubmissionKeysTests
 {
     // ---- POST /api/images ----
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(" ")]
+    public async Task Upload_NeedsNoCaption_AndSendsAValidNote(string? caption)
+    {
+        var host = new Kit();
+        var alice = host.User("alice");
+
+        var (result, _) = await host.UploadAsync(alice, null, caption);
+
+        Assert.Equal(string.Empty, Json(Assert.IsType<CreatedAtActionResult>(result)).GetProperty("caption").GetString());
+        await using var db = host.NewContext();
+        var post = await db.ImagePosts.Include(x => x.Owner).Include(x => x.Media).SingleAsync();
+        Assert.Equal(string.Empty, post.Caption);
+        var note = JsonSerializer.SerializeToElement(new ActivityPubService(InteractionKit.Options()).BuildImageObject(Request(), post, 0, 0, 0));
+        Assert.Equal(string.Empty, note.GetProperty("content").GetString());
+        Assert.Equal(1, note.GetProperty("attachment").GetArrayLength());
+    }
+
     [Fact]
     public async Task Upload_SentAgainWithItsKey_AnswersWithTheFirstPost()
     {
@@ -116,7 +135,7 @@ public sealed class SubmissionKeysTests
         var kit = new Kit();
         var alice = kit.User("alice");
 
-        Assert.IsType<ObjectResult>((await kit.UploadAsync(alice, "k1", caption: " ")).Result);
+        Assert.IsType<ObjectResult>((await kit.UploadAsync(alice, "k1", caption: new string('a', PostLimits.MaxCaptionLength + 1))).Result);
         kit.Race.Fail = new DbUpdateException("No room.");
         await Assert.ThrowsAsync<DbUpdateException>(() => kit.UploadAsync(alice, "k1"));
         Assert.Empty(kit.Storage.Objects);
@@ -420,7 +439,7 @@ public sealed class SubmissionKeysTests
         public static DbUpdateException Duplicate()
             => new("Twice.", new PostgresException("duplicate key", "ERROR", "ERROR", PostgresErrorCodes.UniqueViolation));
 
-        public async Task<(IActionResult Result, bool Replayed)> UploadAsync(LocalUser viewer, string? key, string caption = "A photo")
+        public async Task<(IActionResult Result, bool Replayed)> UploadAsync(LocalUser viewer, string? key, string? caption = "A photo")
         {
             await using var db = NewContext();
             var controller = new ApiImagesController(new PostgresImageRepository(db), Media(db).Posting, TestLikes.For(db), new PostgresAnnounceActivityRepository(db),

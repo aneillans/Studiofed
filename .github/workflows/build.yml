@@ -48,13 +48,28 @@ jobs:
           persist-credentials: false
 
       - name: Build the test image (the SDK with production's libvips)
-        run: docker build -f src/Studiofed.Web/Dockerfile --target test -t studiofed-api-tests .
+        run: docker build -f src/Studiofed.Web/Dockerfile --target test -t studiofed-api-tests -t studiofed-api-tests:local .
 
       - name: Run tests
         run: >
           docker run --rm -v "$PWD:/workspace" -w /workspace studiofed-api-tests
           dotnet test tests/Studiofed.Web.Tests/Studiofed.Web.Tests.csproj --configuration Release
           --logger "trx;LogFileName=test-results.trx"
+
+      # In this job because it needs the image built above, which takes most of the time.
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: src/Studiofed.Client/package-lock.json
+
+      - name: Test the client library against the API
+        run: |
+          docker compose -f docker-compose.test.yml up -d --wait --no-build api || { docker compose -f docker-compose.test.yml logs api; exit 1; }
+          cd src/Studiofed.Client
+          npm ci
+          STUDIOFED_URL=http://localhost:18080 npm run test:api || { docker compose -f ../../docker-compose.test.yml logs --tail 200 api; exit 1; }
 
       - name: Publish test results
         if: always()

@@ -4,7 +4,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
-import { LICENSES, Studiofed, StudiofedError } from '../../src/Studiofed.Client/dist/esm/index.js';
+import { authorizationUrl, exchangeCode, LICENSES, Studiofed, StudiofedError } from '../../src/Studiofed.Client/dist/esm/index.js';
 import { imageFromPath } from '../../src/Studiofed.Client/dist/esm/node.js';
 import { fakeServer, json, noContent, post, route } from './fake-server.mjs';
 
@@ -104,6 +104,95 @@ test('posts.update, delete, list, byUser and likes use the right calls', async (
   ]);
 });
 
+test('likes, boosts and comments take a post from a timeline and know where it is from', async () => {
+  const server = fakeServer([request => (request.path.startsWith('/api/') ? json({}) : undefined)]);
+  const api = client(server);
+  const here = { id: 'p1' };
+  const elsewhere = { id: 'r1', remote: true };
+  await api.posts.like(here);
+  await api.posts.like(elsewhere);
+  await api.posts.unlike(elsewhere);
+  await api.posts.boost(elsewhere);
+  await api.posts.unboost(here);
+  await api.comments.list(elsewhere);
+  await api.comments.add(elsewhere, 'Lovely');
+  await api.posts.like({ id: 'r2' }, { remote: true });
+  assert.deepEqual(server.requests.map(r => `${r.method} ${r.path}`), [
+    'POST /api/images/p1/like', 'POST /api/remote-posts/r1/like', 'DELETE /api/remote-posts/r1/like', 'POST /api/remote-posts/r1/boost',
+    'DELETE /api/images/p1/boost', 'GET /api/remote-posts/r1/comments', 'POST /api/remote-posts/r1/comments', 'POST /api/remote-posts/r2/like',
+  ]);
+});
+
+test('uploads keep a File\'s name, and give a Blob without a type the one passed', async () => {
+  const sent = [];
+  const fetch = async (url, init) => { sent.push(...init.body.values()); return json(post('p1'), 201); };
+  const bytes = new Uint8Array([1, 2, 3]);
+  await client({ fetch }).posts.create({
+    images: [
+      { data: new File([bytes], 'sunset.jpg', { type: 'image/jpeg' }), type: 'image/png' },
+      { data: new File([bytes], 'sunset.jpg'), filename: 'mine.png', type: 'image/png' },
+      { data: new Blob([bytes]), type: 'image/webp' },
+      { data: bytes, type: 'image/gif' },
+    ],
+  });
+  const files = sent.filter(x => x instanceof Blob);
+  assert.deepEqual(files.map(x => [x.name, x.type, x.size]), [
+    ['sunset.jpg', 'image/jpeg', 3], ['mine.png', 'image/png', 3], ['image-3', 'image/webp', 3], ['image-4', 'image/gif', 3],
+  ]);
+});
+
+const ids = async pages => {
+  const all = [];
+  for await (const posts of pages) all.push(posts.map(p => p.id));
+  return all;
+};
+
+test('pages go on from where the server says, give each post once, and stop when it says no more', async () => {
+  const next = (body, link) => new Response(JSON.stringify(body), { headers: link ? { Link: `<${link}>; rel="next"` } : {} });
+  const server = fakeServer([
+    route('GET', '/api/feed', request => (request.url.searchParams.get('before') === 'T1'
+      ? next([post('b'), post('c')])
+      : next([post('a'), post('b')], '/api/feed?limit=2&before=T1'))),
+  ]);
+  assert.deepEqual(await ids(client(server).timelines.homePages({ limit: 2 })), [['a', 'b'], ['c']]);
+  assert.deepEqual(server.requests.map(r => r.url.search), ['?limit=2', '?limit=2&before=T1']);
+  assert.ok(server.requests.every(r => r.headers.get('authorization') === 'Bearer sfa_token'));
+});
+
+test('a next page on another server is refused', async () => {
+  const server = fakeServer([route('GET', '/api/feed', () => new Response(JSON.stringify([post('a')]), { headers: { Link: '<https://evil.example/api/feed>; rel="next"' } }))]);
+  await assert.rejects(ids(client(server).timelines.homePages()), TypeError);
+  assert.equal(server.requests.length, 1);
+});
+
+test('without the header, pages go on from when a post was boosted, or its place in an album', async () => {
+  const feed = { '': [{ ...post('old'), createdUtc: 'T1', boostedUtc: 'T9' }], T9: [{ ...post('new'), createdUtc: 'T8', boostedUtc: null }], T8: [] };
+  const album = { '': [{ ...post('x'), albumPosition: 0 }], 0: [{ ...post('y'), albumPosition: 4 }], 4: [] };
+  const server = fakeServer([
+    route('GET', '/api/images/user/alice', r => json(feed[r.url.searchParams.get('before') ?? ''])),
+    route('GET', '/api/albums/a1/posts', r => json(album[r.url.searchParams.get('after') ?? ''])),
+  ]);
+  const api = client(server);
+  assert.deepEqual(await ids(api.posts.byUserPages('alice', { boosts: true })), [['old'], ['new']]);
+  assert.ok(server.requests.every(r => r.url.searchParams.get('boosts') === 'true'));
+  assert.deepEqual(await ids(api.albums.postsPages('a1')), [['x'], ['y']]);
+});
+
+test('every list has pages, which take a signal', async () => {
+  const server = fakeServer([request => (request.path.startsWith('/api/') ? json([]) : undefined)]);
+  const api = client(server);
+  const lists = [
+    o => api.posts.listPages({ tag: 't', ...o }), o => api.posts.byUserPages('alice', o), o => api.albums.postsPages('a1', o),
+    o => api.timelines.homePages(o), o => api.timelines.federatedPages({ tag: 't', ...o }),
+  ];
+  for (const list of lists) {
+    assert.deepEqual(await ids(list({})), []);
+    await assert.rejects(ids(list({ signal: AbortSignal.abort(new Error('closed')) })), /^Error: closed$/);
+  }
+  assert.deepEqual(server.requests.map(r => r.path + r.url.search), ['/api/images?tag=t', '/api/images/user/alice', '/api/albums/a1/posts', '/api/feed', '/api/timelines/federated?tag=t']);
+  await assert.rejects(ids(api.albums.postsPages('..')), TypeError);
+});
+
 test('albums cover creating, filling, ordering and deleting', async () => {
   const server = fakeServer([
     route('POST', '/api/albums', request => json({ id: 'a1', ...JSON.parse(request.body) }, 201)),
@@ -138,7 +227,7 @@ test('comments, follows, timelines and profile', async () => {
     route('GET', '/api/images/p1/comments', () => json([])),
     route('DELETE', '/api/comments/c1', () => noContent()),
     route('POST', '/api/follows', request => json({ ...JSON.parse(request.body), state: 'pending' })),
-    route('DELETE', '/api/follows', () => json({})),
+    route('DELETE', '/api/follows', request => json({ handle: request.url.searchParams.get('handle'), state: 'none' })),
     route('GET', '/api/follows/lookup', request => json({ handle: request.url.searchParams.get('q') })),
     route('GET', '/api/feed', () => json([])),
     route('GET', '/api/timelines/federated', () => json([])),
@@ -151,7 +240,7 @@ test('comments, follows, timelines and profile', async () => {
   await api.comments.list('p1');
   await api.comments.delete('c1');
   assert.equal((await api.follows.follow('@bob@elsewhere.example')).state, 'pending');
-  await api.follows.unfollow('@bob@elsewhere.example');
+  assert.equal((await api.follows.unfollow('@bob@elsewhere.example')).state, 'none');
   assert.equal((await api.follows.lookup('@bob@elsewhere.example')).handle, '@bob@elsewhere.example');
   await api.timelines.home({ limit: 10 });
   await api.timelines.federated({ tag: 'sky' });
@@ -281,6 +370,42 @@ test('refresh() called directly shares a renewal that is running', async () => {
   assert.equal(server.renewals(), 1);
 });
 
+test('tokens that could not be stored are stored before the next request, without renewing again', async () => {
+  const server = renewingServer();
+  server.answerSlow();
+  const full = new Error('disk full');
+  const given = [];
+  const onTokens = async tokens => { given.push(tokens); if (given.length === 1) throw full; };
+  const api = client(server, { refreshToken: 'sfr_old', clientId: 'cid', onTokens });
+
+  await assert.rejects(api.me(), e => e instanceof StudiofedError && e.code === 'token_storage_failed' && e.cause === full);
+  // Using the new token would have ended the old ones, which are all that's stored.
+  assert.ok(!server.requests.some(x => x.headers.get('authorization') === 'Bearer sfa_1'));
+  assert.equal(api.tokens.refreshToken, 'sfr_1');
+
+  await Promise.all([api.me(), api.limits()]);
+
+  assert.equal(server.renewals(), 1);
+  assert.deepEqual(given.map(x => x.refreshToken), ['sfr_1', 'sfr_1']);
+  await api.me();
+  assert.equal(given.length, 2);
+});
+
+test('a request made while new tokens are being stored waits for them', async () => {
+  const server = renewingServer();
+  let stored;
+  const api = client(server, { refreshToken: 'sfr_old', clientId: 'cid', onTokens: () => new Promise(resolve => { stored = resolve; }) });
+
+  const renewing = api.refresh();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const late = api.limits();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(server.requests.length, 1);
+  stored();
+  await Promise.all([renewing, late]);
+  assert.equal(server.renewals(), 1);
+});
+
 test('without a refresh token a 401 is an error, and insufficient_scope keeps its code', async () => {
   const server = fakeServer([
     route('GET', '/api/auth/me', () => json({ error: 'Authentication required.' }, 401)),
@@ -291,6 +416,51 @@ test('without a refresh token a 401 is an error, and insufficient_scope keeps it
   await assert.rejects(api.me(), e => e instanceof StudiofedError && e.status === 401 && e.message === 'Authentication required.');
   await assert.rejects(api.albums.delete('a1'), e => e.status === 403 && e.code === 'insufficient_scope' && e.body.scope === 'write:albums');
   assert.equal(server.requests.length, 2);
+});
+
+test('an id that would change the path is refused before anything is sent', async () => {
+  const server = fakeServer([]);
+  const api = client(server);
+  for (const id of ['', '.', '..', undefined]) {
+    await assert.rejects(api.albums.removePost('a1', id), TypeError);
+    await assert.rejects(api.albums.delete(id), TypeError);
+    await assert.rejects(api.posts.get(id), TypeError);
+    await assert.rejects(api.posts.byUser(id), TypeError);
+    await assert.rejects(api.comments.add(id, 'Hello'), TypeError);
+    await assert.rejects(api.comments.delete(id), TypeError);
+  }
+  assert.equal(server.requests.length, 0);
+
+  // Anything else stays one part of the path.
+  await assert.rejects(api.posts.get('../albums/a1?x#y'), StudiofedError);
+  assert.equal(server.requests[0].path, '/api/images/..%2Falbums%2Fa1%3Fx%23y');
+});
+
+test('request() sends the token only to the client\'s own server', async () => {
+  const server = fakeServer([route('GET', '/api/x', () => json({ ok: true }))]);
+  const api = client(server);
+  for (const address of ['https://other.example/x', '//other.example/x', 'http://photos.example/x', '\\\\other.example/x']) {
+    await assert.rejects(api.request(address), TypeError);
+  }
+  assert.equal(server.requests.length, 0);
+  assert.deepEqual(await api.request('https://photos.example/api/x'), { ok: true });
+});
+
+test('an http server needs allowInsecure, unless it is this computer', async () => {
+  const options = { accessToken: 'sfa_token' };
+  assert.throws(() => new Studiofed({ ...options, server: 'http://photos.example' }), TypeError);
+  assert.throws(() => new Studiofed({ ...options, server: 'http://localhost.example' }), TypeError);
+  assert.throws(() => new Studiofed({ ...options, server: 'ftp://localhost' }), TypeError);
+  for (const server of ['http://localhost:5000', 'http://127.0.0.1:5000', 'http://[::1]:5000']) {
+    assert.equal(new Studiofed({ ...options, server }).server, server);
+  }
+  assert.equal(new Studiofed({ ...options, server: 'http://nas.lan', allowInsecure: true }).server, 'http://nas.lan');
+
+  const server = fakeServer([route('POST', '/oauth/token', () => json({ access_token: 'sfa_a' }))]);
+  const exchange = { clientId: 'cid', redirectUri: 'app:/cb', code: 'c', fetch: server.fetch };
+  await assert.rejects(exchangeCode('http://nas.lan', exchange), TypeError);
+  assert.equal((await exchangeCode('http://nas.lan', { ...exchange, allowInsecure: true })).accessToken, 'sfa_a');
+  assert.throws(() => authorizationUrl('http://nas.lan', { clientId: 'cid', redirectUri: 'app:/cb' }), TypeError);
 });
 
 test('server names are normalised and an access token is required', () => {
