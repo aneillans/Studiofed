@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
 import { request } from '../api/request';
@@ -7,6 +7,8 @@ import { getStored, setStored } from '../storage';
 import { GalleryWall } from '../components/GalleryWall';
 import { LoadError } from '../components/LoadError';
 import { LoadMore } from '../components/LoadMore';
+import { SectionNav } from '../components/SectionNav';
+import { useSection } from '../hooks/useSection';
 import { usePagedPosts } from '../hooks/usePagedPosts';
 import { useResource } from '../hooks/useResource';
 import { useReloadOnRecovery } from '../hooks/useReloadOnRecovery';
@@ -17,6 +19,9 @@ import { EmojiText } from '../components/EmojiText';
 import { lookupAccount } from '../api/follows';
 import { ProfileAlbums } from '../components/ProfileAlbums';
 import '../styles/profile-page.css';
+
+const SECTIONS = [{ id: 'posts', label: 'Posts' }, { id: 'albums', label: 'Albums' }];
+const SECTION_IDS = SECTIONS.map(x => x.id);
 
 const HOME_SERVER_KEY = 'studiofed_home_server';
 
@@ -174,7 +179,8 @@ export function PublicProfilePage() {
     signal => request(`/users/${encodeURIComponent(username)}`, { token, signal }),
   );
   const [followOpen, setFollowOpen] = useState(false);
-  const [tab, setTab] = useState('Posts');
+  const section = useSection(SECTION_IDS);
+  const { search } = useLocation();
 
   useEffect(() => { setFollowOpen(false); }, [username]);
 
@@ -186,8 +192,8 @@ export function PublicProfilePage() {
 
   // One address per person: /devuser and /@DevUser both settle on /@devuser.
   useEffect(() => {
-    if (profile && handle !== `@${profile.username}`) navigate(`/@${profile.username}`, { replace: true });
-  }, [profile, handle, navigate]);
+    if (profile && handle !== `@${profile.username}`) navigate(`/@${profile.username}${search}`, { replace: true });
+  }, [profile, handle, search, navigate]);
 
   useEffect(() => {
     if (!profile) return undefined;
@@ -252,16 +258,11 @@ export function PublicProfilePage() {
           {followOpen && !profile.isSelf && <RemoteFollowPanel profile={profile} />}
         </ProfileHeader>
 
-        <div className="profile-tabs" role="tablist" aria-label="Profile sections">
-          {['Posts', 'Albums'].map(name => (
-            <button key={name} type="button" role="tab" className={tab === name ? 'is-active' : ''} aria-selected={tab === name} onClick={() => setTab(name)}>
-              {name}
-            </button>
-          ))}
-        </div>
+        <SectionNav label="Profile sections" current={section} sections={SECTIONS} />
 
-        {tab === 'Posts' ? (
-          <section role="tabpanel" aria-label={`${profile.displayName}’s gallery`}>
+        {section === 'posts' ? (
+          <section>
+            <h2 className="sr-only">Posts</h2>
             {paged.items.length > 0
               ? <GalleryWall posts={paged.items} token={token} showVisibility={profile.isSelf || followState === 'following'} />
               : paged.loading
@@ -272,7 +273,8 @@ export function PublicProfilePage() {
             {!paged.loading && <LoadMore paged={paged} />}
           </section>
         ) : (
-          <section role="tabpanel" aria-label={`${profile.displayName}’s albums`}>
+          <section>
+            <h2 className="sr-only">Albums</h2>
             <ProfileAlbums key={followState} username={profile.username} token={token} isSelf={profile.isSelf} />
           </section>
         )}

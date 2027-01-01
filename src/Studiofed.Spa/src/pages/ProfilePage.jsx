@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { request } from '../api/request';
 import { AccountLoading } from '../components/SessionNotice';
@@ -23,14 +23,22 @@ import { EmojiButton } from '../components/EmojiButton';
 import { EmojiText } from '../components/EmojiText';
 import { LoadError } from '../components/LoadError';
 import { LoadMore } from '../components/LoadMore';
+import { SectionNav } from '../components/SectionNav';
+import { useSection } from '../hooks/useSection';
 import { usePagedPosts } from '../hooks/usePagedPosts';
 import { useResource } from '../hooks/useResource';
 import { useReloadOnRecovery } from '../hooks/useReloadOnRecovery';
 import { DEFAULT_LICENSE } from '../config/licenses';
 import '../styles/profile-page.css';
 
-const TABS = ['Gallery', 'Albums', 'Settings', 'Followers', 'Following'];
-const TAB_PARAMS = { albums: 'Albums', settings: 'Settings', followers: 'Followers', following: 'Following' };
+const SECTIONS = [
+  { id: 'gallery', label: 'Gallery' },
+  { id: 'albums', label: 'Albums' },
+  { id: 'settings', label: 'Settings' },
+  { id: 'followers', label: 'Followers' },
+  { id: 'following', label: 'Following' },
+];
+const SECTION_IDS = SECTIONS.map(x => x.id);
 
 // The settings form's fields, from the profile the API sends.
 function settingsFrom(data) {
@@ -54,9 +62,8 @@ function settingsFrom(data) {
 export function ProfilePage() {
   const { user, token, sessionPending, logout, updateProfile, updateProfileImage, updateProfileHeader } = useAuth();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const section = useSection(SECTION_IDS);
 
-  const [activeTab, setActiveTab] = useState(() => TAB_PARAMS[searchParams.get('tab')] || 'Gallery');
   const [settings, setSettings] = useState(null);
   const [pendingImage, setPendingImage] = useState(null);
   const [profileSaving, setProfileSaving] = useState(false);
@@ -306,26 +313,15 @@ export function ProfilePage() {
           />
         )}
 
-        {/* Tabs */}
-        <div className="profile-tabs" role="tablist" aria-label="Profile sections">
-          {TABS.map(tab => (
-            <button
-              key={tab}
-              type="button"
-              role="tab"
-              className={activeTab === tab ? 'is-active' : ''}
-              aria-selected={activeTab === tab}
-              onClick={() => setActiveTab(tab)}
-            >
-              {tab}
-              {tab === 'Followers' && pendingCount > 0 && <span className="profile-tabs__badge">{pendingCount} waiting</span>}
-            </button>
-          ))}
-        </div>
+        <SectionNav
+          label="Profile sections"
+          current={section}
+          sections={SECTIONS.map(x => (x.id === 'followers' && pendingCount > 0 ? { ...x, badge: `${pendingCount} waiting` } : x))}
+        />
 
-        {/* Gallery panel */}
-        {activeTab === 'Gallery' && (
-          <section role="tabpanel" aria-label="Gallery">
+        {section === 'gallery' && (
+          <section>
+            <h2 className="sr-only">Gallery</h2>
             {loading && (
               <div className="profile-panel-empty">
                 Loading…
@@ -343,14 +339,16 @@ export function ProfilePage() {
           </section>
         )}
 
-        {activeTab === 'Albums' && (
-          <section role="tabpanel" aria-label="Albums">
+        {section === 'albums' && (
+          <section>
+            <h2 className="sr-only">Albums</h2>
             <ProfileAlbums username={user.username} token={token} isSelf />
           </section>
         )}
 
-        {activeTab === 'Settings' && (
-          <section role="tabpanel" aria-label="Settings">
+        {section === 'settings' && (
+          <section>
+            <h2 className="sr-only">Settings</h2>
             <div className="profile-x-about stack stack--lg">
               {profileError && <div className="auth-error">{profileError}</div>}
               {profileMessage && <div className="auth-message" role="status">{profileMessage}</div>}
@@ -562,8 +560,9 @@ export function ProfilePage() {
           </section>
         )}
 
-        {activeTab === 'Followers' && (
-          <section role="tabpanel" aria-label="Followers">
+        {section === 'followers' && (
+          <section>
+            <h2 className="sr-only">Followers</h2>
             <div className="stack stack--md profile-followers-panel">
               {followersError && <div className="auth-error">{followersError}</div>}
               {followersLoading && <div className="profile-panel-empty">Loading followers…</div>}
@@ -634,8 +633,9 @@ export function ProfilePage() {
           </section>
         )}
 
-        {activeTab === 'Following' && (
-          <section role="tabpanel" aria-label="Following">
+        {section === 'following' && (
+          <section>
+            <h2 className="sr-only">Following</h2>
             <FollowingPanel token={token} onChange={reloadHeader} />
           </section>
         )}

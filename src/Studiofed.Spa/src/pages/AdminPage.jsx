@@ -8,13 +8,25 @@ import { fetchPolicyPage, POLICY_PAGES } from '../api/policies';
 import { removeLogo, saveBranding, uploadLogo } from '../api/branding';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DomainBlockImport } from '../components/DomainBlockImport';
+import { SectionNav } from '../components/SectionNav';
+import { useSection } from '../hooks/useSection';
 import { AccountLoading } from '../components/SessionNotice';
 import { formatDate } from '../utils/dates';
 import '../styles/admin-page.css';
 
-const TABS = ['Overview', 'Users', 'Sign-ups', 'Follow requests', 'Moderation', 'Federation', 'Rules & policies', 'Announcements', 'Branding', 'Emoji'];
-// Moderators see these; the rest are for admins (see the README's "User roles").
-const MODERATOR_TABS = ['Overview', 'Users', 'Sign-ups', 'Moderation'];
+// Moderators see those marked so; the rest are for admins (see the README's "User roles").
+const SECTIONS = [
+  { id: 'overview', label: 'Overview', moderators: true, Content: Overview },
+  { id: 'users', label: 'Users', moderators: true, Content: Users },
+  { id: 'sign-ups', label: 'Sign-ups', moderators: true, Content: SignUps },
+  { id: 'follow-requests', label: 'Follow requests', Content: FollowRequests },
+  { id: 'moderation', label: 'Moderation', moderators: true, Content: Moderation },
+  { id: 'federation', label: 'Federation', Content: Federation },
+  { id: 'rules-policies', label: 'Rules & policies', Content: PoliciesAdmin },
+  { id: 'announcements', label: 'Announcements', Content: AnnouncementsAdmin },
+  { id: 'branding', label: 'Branding', Content: BrandingAdmin },
+  { id: 'emoji', label: 'Emoji', Content: EmojiAdmin },
+];
 const ROLES = ['User', 'Moderator', 'Admin'];
 // Domain block severities, as on Mastodon (whose "silence" its admin pages call "limit").
 const SEVERITIES = [
@@ -1903,12 +1915,10 @@ function EmojiList({ title, remote = false, refreshKey, onChanged }) {
 
 export function AdminPage() {
   const { user, sessionPending } = useAuth();
-  const tabs = user?.isAdmin ? TABS : MODERATOR_TABS;
-  // ?tab=sign-ups (the link in review emails) opens that tab.
-  const [tab, setTab] = useState(() => {
-    const wanted = new URLSearchParams(window.location.search).get('tab');
-    return tabs.find(t => t.toLowerCase().replace(/\s+/g, '-') === wanted) ?? tabs[0];
-  });
+  const sections = SECTIONS.filter(x => user?.isAdmin || x.moderators);
+  // Which sections there are depends on the account, so the address is left alone until it's loaded.
+  const section = useSection(sections.map(x => x.id), Boolean(user));
+  const { Content } = sections.find(x => x.id === section);
 
   if (!user?.isStaff) {
     return (
@@ -1929,31 +1939,9 @@ export function AdminPage() {
         <h1 className="topbar__title">Administration</h1>
       </header>
 
-      <div className="admin-tabs" role="tablist" aria-label="Administration sections">
-        {tabs.map(t => (
-          <button
-            key={t}
-            className={`chip${tab === t ? ' is-on' : ''}`}
-            type="button"
-            role="tab"
-            aria-selected={tab === t}
-            onClick={() => setTab(t)}
-          >
-            {t}
-          </button>
-        ))}
-      </div>
+      <SectionNav label="Administration sections" sections={sections} current={section} chips />
 
-      {tab === 'Overview' && <Overview />}
-      {tab === 'Users' && <Users />}
-      {tab === 'Sign-ups' && <SignUps />}
-      {tab === 'Follow requests' && user.isAdmin && <FollowRequests />}
-      {tab === 'Moderation' && <Moderation />}
-      {tab === 'Federation' && user.isAdmin && <Federation />}
-      {tab === 'Rules & policies' && user.isAdmin && <PoliciesAdmin />}
-      {tab === 'Announcements' && user.isAdmin && <AnnouncementsAdmin />}
-      {tab === 'Branding' && user.isAdmin && <BrandingAdmin />}
-      {tab === 'Emoji' && user.isAdmin && <EmojiAdmin />}
+      <Content />
     </main>
   );
 }

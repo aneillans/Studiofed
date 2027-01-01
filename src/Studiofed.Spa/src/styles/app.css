@@ -1028,10 +1028,12 @@ img.avatar { object-fit: cover; }
   gap: 4px;
   border-bottom: 1px solid var(--border);
   margin-bottom: 24px;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
-.profile-tabs button,
 .profile-tabs a {
+  flex: none;
   padding: 14px 18px;
   font-size: 12px;
   font-weight: 550;
@@ -1039,16 +1041,17 @@ img.avatar { object-fit: cover; }
   text-transform: uppercase;
   color: var(--muted);
   border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
   transition: color 0.18s var(--ease), border-color 0.18s var(--ease);
 }
 
-.profile-tabs button:hover,
 .profile-tabs a:hover {
   color: var(--fg);
 }
 
-.profile-tabs .is-active {
+/* Drawn inside: the row scrolls, so it would cut off the ring around a link. */
+.profile-tabs a:focus-visible { outline-offset: -2px; }
+
+.profile-tabs a[aria-current="page"] {
   color: var(--fg);
   border-bottom-color: var(--fg);
 }
@@ -1418,8 +1421,7 @@ img.avatar { object-fit: cover; }
 }
 
 @media (max-width: 430px) {
-  .profile-tabs button,
-  .profile-tabs a { padding: 12px 12px; flex: 1; text-align: center; }
+  .profile-tabs a { padding: 12px 12px; flex: 1 0 auto; text-align: center; }
 }
 
 /* --------------------------------------------------------------------------
