@@ -1,3 +1,4 @@
+using Microsoft.Net.Http.Headers;
 using Amazon.Runtime;
 using Amazon.S3;
 using Studiofed.Web.Services;
@@ -237,7 +238,8 @@ builder.Services.AddHealthChecks()
 builder.Services.AddCors(options =>
 {
     options.AddDefaultPolicy(policy =>
-        policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod().WithExposedHeaders(SubmissionKeys.ReplayedHeader));
+        policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()
+            .WithExposedHeaders(SubmissionKeys.ReplayedHeader, HeaderNames.Link, HeaderNames.RetryAfter));
 });
 
 var app = builder.Build();

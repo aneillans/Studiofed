@@ -51,7 +51,8 @@ public sealed class ApiImagesController : ControllerBase
     public async Task<IActionResult> List([FromQuery] int limit = 50, [FromQuery] string? tag = null, [FromQuery] DateTimeOffset? before = null, CancellationToken cancellationToken = default)
     {
         limit = Math.Clamp(limit, 1, 200);
-        var posts = await _imageRepository.ListPublicAsync(limit, tag, before, cancellationToken);
+        var (posts, next) = NextPage.Of(limit, p => p.Id, p => p.CreatedUtc, await _imageRepository.ListPublicAsync(limit + 1, tag, before, cancellationToken));
+        NextPage.SetLink(Request, next);
         return Ok(await ToResponsesAsync(posts, await GetViewerAsync(cancellationToken), cancellationToken));
     }
 
@@ -450,8 +451,7 @@ public sealed class ApiImagesController : ControllerBase
 
     /// <summary>
     /// A user's posts, newest first. With <c>boosts=true</c> their boosts are mixed in, placed by when they were
-    /// boosted, each with <c>boostedBy</c> and <c>boostedUtc</c>; page those with <c>before</c> set to the last item's
-    /// boostedUtc, or createdUtc when it has none.
+    /// boosted, each with <c>boostedBy</c> and <c>boostedUtc</c>. The Link header has the next page's address.
     /// </summary>
     [HttpGet("user/{username}")]
     public async Task<IActionResult> ListForUser(string username, [FromQuery] int limit = 50, [FromQuery] DateTimeOffset? before = null, [FromQuery] bool boosts = false, CancellationToken cancellationToken = default)
@@ -460,13 +460,15 @@ public sealed class ApiImagesController : ControllerBase
         var viewer = await GetViewerAsync(cancellationToken);
         var audience = await _follows.AudienceAsync(username, viewer, cancellationToken);
 
-        var posts = await _imageRepository.ListForUserAsync(username, limit, audience, before, cancellationToken);
+        var posts = await _imageRepository.ListForUserAsync(username, limit + 1, audience, before, cancellationToken);
         if (!boosts)
         {
-            return Ok(await ToResponsesAsync(posts, viewer, cancellationToken));
+            var (own, more) = NextPage.Of(limit, p => p.Id, p => p.CreatedUtc, posts);
+            NextPage.SetLink(Request, more);
+            return Ok(await ToResponsesAsync(own, viewer, cancellationToken));
         }
 
-        var boosted = await _boosts.ListForUserAsync(username, before, limit, cancellationToken);
+        var boosted = await _boosts.ListForUserAsync(username, before, limit + 1, cancellationToken);
         var localIds = posts.Select(p => p.Id).Concat(boosted.Where(b => b.Post is not null).Select(b => b.PostId)).Distinct().ToList();
         var remoteIds = boosted.Where(b => b.RemotePost is not null).Select(b => b.PostId).Distinct().ToList();
         var likes = await _likes.ForPostsAsync(localIds, viewer?.Id, cancellationToken);
@@ -476,17 +478,16 @@ public sealed class ApiImagesController : ControllerBase
         var domain = Watermarks.HandleDomain(Request);
 
         // A post they boosted shows once, at its newest place.
-        var page = posts.Select(p => (Key: p.Id, At: p.CreatedUtc, Response: ToResponse(p, likes.GetValueOrDefault(p.Id), domain, boostStats.GetValueOrDefault(p.Id))))
-            .Concat(boosted.Select(b => (Key: b.PostId, At: b.BoostedUtc, Response: b.Post is null
+        var (page, next) = NextPage.Of<(Guid Key, DateTimeOffset At, object Response)>(
+            limit,
+            x => x.Key,
+            x => x.At,
+            [.. posts.Select(p => (p.Id, p.CreatedUtc, ToResponse(p, likes.GetValueOrDefault(p.Id), domain, boostStats.GetValueOrDefault(p.Id))))],
+            [.. boosted.Select(b => (b.PostId, b.BoostedUtc, b.Post is null
                 ? BoostedBy.ToResponse(b, remoteLikes.GetValueOrDefault(b.PostId), remoteBoostStats.GetValueOrDefault(b.PostId), domain)
-                : BoostedBy.ToResponse(b, likes.GetValueOrDefault(b.PostId), boostStats.GetValueOrDefault(b.PostId), domain))))
-            .GroupBy(x => x.Key)
-            .Select(g => g.MaxBy(x => x.At))
-            .OrderByDescending(x => x.At)
-            .Take(limit)
-            .Select(x => x.Response)
-            .ToList();
-        return Ok(page);
+                : BoostedBy.ToResponse(b, likes.GetValueOrDefault(b.PostId), boostStats.GetValueOrDefault(b.PostId), domain)))]);
+        NextPage.SetLink(Request, next);
+        return Ok(page.Select(x => x.Response));
     }
 
     /// <summary>
