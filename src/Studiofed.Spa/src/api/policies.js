@@ -1,7 +1,7 @@
 import { request } from './request';
 
 // The server rules, in order: [{ id, text, hint }].
-export const fetchRules = () => request('/instance/rules');
+export const fetchRules = signal => request('/instance/rules', { signal });
 
 // 'about', 'privacy-policy' or 'terms-of-service': { title, markdown, html, published, updatedUtc, effectiveDate, changelog }.
 export const fetchPolicyPage = (slug, signal) => request(`/instance/${slug}`, { signal });
