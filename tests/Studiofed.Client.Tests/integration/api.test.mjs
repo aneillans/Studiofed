@@ -77,7 +77,7 @@ before(async () => {
 after(async () => {
   if (!api) return;
   await revokeToken(server, { clientId: app.clientId, token: api.tokens.accessToken });
-  await assert.rejects(new Studiofed({ server, accessToken: api.tokens.accessToken }).me(), e => e instanceof StudiofedError && e.status === 401);
+  await assert.rejects(new Studiofed({ server, accessToken: api.tokens.accessToken }).me(), e => e instanceof StudiofedError && e.status === 401 && e.code === 'unauthenticated');
 });
 
 test('the token is for the account that approved', async () => {
@@ -120,7 +120,7 @@ test('a post: made, changed, liked, boosted, commented on and deleted', async ()
   assert.deepEqual(await api.comments.list(post), []);
 
   await api.posts.delete(post.id);
-  await assert.rejects(api.posts.get(post.id), e => e instanceof StudiofedError && e.status === 404);
+  await assert.rejects(api.posts.get(post.id), e => e instanceof StudiofedError && e.status === 404 && e.code === 'not_found');
 });
 
 test('an album, and lists walked a page at a time', async () => {
