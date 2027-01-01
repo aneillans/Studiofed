@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { request } from '../api/request';
+import { LoadError } from './LoadError';
 import { StaleNotice } from './StaleNotice';
 
 function LinkTo({ account }) {
@@ -28,9 +29,13 @@ export function AccountMove() {
     setStale(false);
   }, [token]);
 
-  useEffect(() => {
-    load().catch(err => setStatus(s => ({ ...s, error: err.message })));
+  // Nothing can be shown until the details have loaded once.
+  const [loadError, setLoadError] = useState(null);
+  const start = useCallback(() => {
+    setLoadError(null);
+    load().catch(setLoadError);
   }, [load]);
+  useEffect(start, [start]);
 
   async function run(kind, action, notice) {
     setStatus({ busy: kind, error: '', notice: '' });
@@ -89,7 +94,14 @@ export function AccountMove() {
   const removeAlias = uri => run('alias', () => request(`/profile/aliases?uri=${encodeURIComponent(uri)}`, { method: 'DELETE', token }), 'Alias removed.');
   const cancelMove = () => run('cancel', () => request('/profile/move', { method: 'DELETE', token }), 'Move cancelled. This account works again.');
 
-  if (state.loading) return null;
+  if (state.loading) {
+    return loadError && (
+      <section className="stack stack--md account-move" aria-label="Moving accounts">
+        <span className="eyebrow">Moving accounts</span>
+        <LoadError error={loadError} onRetry={start}>The details of moving accounts couldn’t be loaded.</LoadError>
+      </section>
+    );
+  }
 
   return (
     <section className="stack stack--md account-move" aria-label="Moving accounts">
