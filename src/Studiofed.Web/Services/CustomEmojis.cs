@@ -285,7 +285,7 @@ public sealed partial class CustomEmojis(
     public async Task PurgeDomainAsync(string domain, CancellationToken cancellationToken = default)
     {
         var suffix = "." + domain;
-        while (await db.CustomEmojis.Where(x => x.Domain == domain || x.Domain.EndsWith(suffix)).Take(200).ToListAsync(cancellationToken) is { Count: > 0 } page)
+        while (await db.CustomEmojis.Where(x => x.Domain == domain || x.Domain.EndsWith(suffix)).OrderBy(x => x.Id).Take(200).ToListAsync(cancellationToken) is { Count: > 0 } page)
         {
             db.CustomEmojis.RemoveRange(page);
             await db.SaveChangesAsync(cancellationToken);

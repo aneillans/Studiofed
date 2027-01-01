@@ -211,6 +211,7 @@ public sealed class Accounts(
             var cutoff = DateTimeOffset.UtcNow.AddDays(-days);
             var expired = await db.LocalUsers.IgnoreQueryFilters()
                 .Where(x => x.SuspendedUtc != null && x.SuspendedUtc < cutoff && x.DeletedUtc == null)
+                .OrderBy(x => x.SuspendedUtc)
                 .Take(maxAccounts)
                 .ToListAsync(cancellationToken);
             foreach (var user in expired)
@@ -252,6 +253,7 @@ public sealed class Accounts(
             var posts = await db.ImagePosts.IgnoreQueryFilters()
                 .Include(x => x.Media)
                 .Where(x => x.OwnerId == userId)
+                .OrderBy(x => x.Id)
                 .Take(PostsPerPage)
                 .ToListAsync(cancellationToken);
             if (posts.Count == 0)

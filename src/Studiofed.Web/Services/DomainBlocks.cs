@@ -557,6 +557,7 @@ public sealed class DomainBlocks(AppDbContext db, IActivityPubService activityPu
             var posts = await db.RemotePosts
                 .Include(x => x.Media)
                 .Where(x => actorIds.Contains(x.RemoteActorId))
+                .OrderBy(x => x.Id)
                 .Take(PageSize)
                 .ToListAsync(cancellationToken);
             if (posts.Count == 0)

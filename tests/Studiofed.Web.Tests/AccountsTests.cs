@@ -375,6 +375,24 @@ public sealed class AccountsTests
     }
 
     [Fact]
+    public async Task ExpiredSuspensions_AreDeleted_LongestSuspendedFirst()
+    {
+        var h = new Harness(new AccountOptions { SuspendedDeletionDays = 30 });
+        foreach (var (name, days) in new[] { ("later", 40), ("first", 60), ("middle", 50) })
+        {
+            var user = h.User(name);
+            user.SuspendedUtc = DateTimeOffset.UtcNow.AddDays(-days);
+            user.LifecycleBaseUrl = Base;
+        }
+
+        await h.Db.SaveChangesAsync();
+
+        await h.Accounts.RunDueAsync(maxAccounts: 1);
+
+        Assert.Equal(["first"], await h.Db.LocalUsers.IgnoreQueryFilters().Where(x => x.DeletedUtc != null).Select(x => x.Username).ToListAsync());
+    }
+
+    [Fact]
     public async Task InactiveAccounts_KeepTheirUsernames_AndOnlyTheAdminListShowsThem_WhenAsked()
     {
         var h = new Harness();
