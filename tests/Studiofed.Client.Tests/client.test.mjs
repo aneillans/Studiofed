@@ -281,6 +281,42 @@ test('refresh() called directly shares a renewal that is running', async () => {
   assert.equal(server.renewals(), 1);
 });
 
+test('tokens that could not be stored are stored before the next request, without renewing again', async () => {
+  const server = renewingServer();
+  server.answerSlow();
+  const full = new Error('disk full');
+  const given = [];
+  const onTokens = async tokens => { given.push(tokens); if (given.length === 1) throw full; };
+  const api = client(server, { refreshToken: 'sfr_old', clientId: 'cid', onTokens });
+
+  await assert.rejects(api.me(), e => e instanceof StudiofedError && e.code === 'token_storage_failed' && e.cause === full);
+  // Using the new token would have ended the old ones, which are all that's stored.
+  assert.ok(!server.requests.some(x => x.headers.get('authorization') === 'Bearer sfa_1'));
+  assert.equal(api.tokens.refreshToken, 'sfr_1');
+
+  await Promise.all([api.me(), api.limits()]);
+
+  assert.equal(server.renewals(), 1);
+  assert.deepEqual(given.map(x => x.refreshToken), ['sfr_1', 'sfr_1']);
+  await api.me();
+  assert.equal(given.length, 2);
+});
+
+test('a request made while new tokens are being stored waits for them', async () => {
+  const server = renewingServer();
+  let stored;
+  const api = client(server, { refreshToken: 'sfr_old', clientId: 'cid', onTokens: () => new Promise(resolve => { stored = resolve; }) });
+
+  const renewing = api.refresh();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const late = api.limits();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(server.requests.length, 1);
+  stored();
+  await Promise.all([renewing, late]);
+  assert.equal(server.renewals(), 1);
+});
+
 test('without a refresh token a 401 is an error, and insufficient_scope keeps its code', async () => {
   const server = fakeServer([
     route('GET', '/api/auth/me', () => json({ error: 'Authentication required.' }, 401)),

@@ -2,7 +2,7 @@
 export class StudiofedError extends Error {
   /** HTTP status; 0 when there was no answer, and then `cause` is what went wrong. */
   readonly status: number;
-  /** The server's error code where it gives one, such as invalid_grant or insufficient_scope. This library adds `timeout`. */
+  /** The server's error code where it gives one, such as invalid_grant or insufficient_scope. This library adds `timeout` and `token_storage_failed`. */
   readonly code: string | undefined;
   /** The response body, parsed as JSON when it was. */
   readonly body: unknown;

@@ -19,7 +19,13 @@ export interface ClientOptions {
   expiresAt?: number;
   clientId?: string;
   clientSecret?: string;
-  /** Called with new tokens after a refresh. Store them: the old refresh token no longer works. */
+  /**
+   * Called with new tokens after a refresh. Finish storing them before it resolves: the old ones end when the new ones
+   * are first used, so requests wait for it. Don't make requests with this client from it, as they would wait for it too.
+   * If it throws, the request that needed the tokens fails with code `token_storage_failed`, and it's called again with
+   * the same tokens before the next. `tokens` has them meanwhile. Processes that share one refresh token need a lock
+   * around refreshing, or they sign each other out.
+   */
   onTokens?: (tokens: Tokens) => void | Promise<void>;
   /** Allows an http:// server other than localhost, for a test or home network. Tokens are then sent unencrypted. */
   allowInsecure?: boolean;
@@ -65,6 +71,8 @@ export class Studiofed {
 
   #tokens: Tokens;
   #refreshing: Promise<void> | undefined;
+  // The tokens in use haven't been stored by onTokens yet.
+  #unsaved = false;
   readonly #options: ClientOptions;
 
   constructor(options: ClientOptions) {
@@ -110,7 +118,7 @@ export class Studiofed {
       if (value !== undefined) url.searchParams.set(key, String(value));
     }
 
-    if (this.#canRefresh() && this.#tokens.expiresAt !== undefined && this.#tokens.expiresAt - REFRESH_MARGIN_MS <= Date.now()) {
+    if (this.#unsaved || (this.#canRefresh() && this.#expired())) {
       await waitFor(this.refresh(), options.signal);
     }
 
@@ -118,15 +126,18 @@ export class Studiofed {
     let answer = await this.#send(url, options);
     if (answer.response.status === 401 && this.#canRefresh()) {
       // Another request may have renewed the token while this one was on its way. Renewing again would replace the
-      // token that request is using. A renewal still running is waited for, so its tokens are stored before they're used.
-      if (this.#refreshing || this.#tokens.accessToken === used) await waitFor(this.refresh(), options.signal);
+      // token that request is using. New tokens are waited for until they're stored, as using them ends the old ones.
+      if (this.#refreshing || this.#unsaved || this.#tokens.accessToken === used) await waitFor(this.refresh(), options.signal);
       answer = await this.#send(url, options);
     }
 
     return parse(answer) as T;
   }
 
-  /** Renews the access token with the refresh token. Requests do this by themselves when needed. */
+  /**
+   * Renews the access token with the refresh token. Requests do this by themselves when needed. If `onTokens` couldn't
+   * store the last new tokens, it's given those again instead.
+   */
   refresh(): Promise<void> {
     if (!this.#canRefresh()) {
       return Promise.reject(new StudiofedError('Refreshing needs refreshToken and clientId.', 0));
@@ -135,22 +146,37 @@ export class Studiofed {
     // Several requests finding the token expired share one refresh.
     this.#refreshing ??= (async () => {
       try {
-        const tokens = await refreshTokens(this.server, {
-          clientId: this.#options.clientId!,
-          refreshToken: this.#tokens.refreshToken!,
-          ...(this.#options.clientSecret ? { clientSecret: this.#options.clientSecret } : {}),
-          ...(this.#options.fetch ? { fetch: this.#options.fetch } : {}),
-          // Always limited, and by no one call's signal: every request that needs the new token waits for it.
-          timeout: this.#options.timeout || TIMEOUT_MS,
-          ...(this.#options.allowInsecure ? { allowInsecure: true } : {}),
-        });
-        this.#tokens = tokens;
-        await this.#options.onTokens?.({ ...tokens });
+        if (!this.#unsaved || this.#expired()) {
+          this.#tokens = await refreshTokens(this.server, {
+            clientId: this.#options.clientId!,
+            refreshToken: this.#tokens.refreshToken!,
+            ...(this.#options.clientSecret ? { clientSecret: this.#options.clientSecret } : {}),
+            ...(this.#options.fetch ? { fetch: this.#options.fetch } : {}),
+            // Always limited, and by no one call's signal: every request that needs the new token waits for it.
+            timeout: this.#options.timeout || TIMEOUT_MS,
+            ...(this.#options.allowInsecure ? { allowInsecure: true } : {}),
+          });
+          this.#unsaved = this.#options.onTokens !== undefined;
+        }
+        if (this.#unsaved) await this.#store();
       } finally {
         this.#refreshing = undefined;
       }
     })();
     return this.#refreshing;
+  }
+
+  async #store(): Promise<void> {
+    try {
+      await this.#options.onTokens?.(this.tokens);
+      this.#unsaved = false;
+    } catch (cause) {
+      throw new StudiofedError("onTokens couldn't store the new tokens, so the request wasn't sent.", 0, 'token_storage_failed', undefined, { cause });
+    }
+  }
+
+  #expired(): boolean {
+    return this.#tokens.expiresAt !== undefined && this.#tokens.expiresAt - REFRESH_MARGIN_MS <= Date.now();
   }
 
   #canRefresh(): boolean {
