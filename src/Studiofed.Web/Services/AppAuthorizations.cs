@@ -34,8 +34,8 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
     public const string OutOfBand = "urn:ietf:wg:oauth:2.0:oob";
 
     /// <summary>
-    /// How long a refresh token still works after its replacement was first used: an app's overlapping requests can
-    /// each renew with it.
+    /// How long an access or refresh token still works after its replacement was first used: an app's overlapping
+    /// requests may already be on their way with the old access token, or each renew with the old refresh token.
     /// </summary>
     public static readonly TimeSpan RefreshOverlap = TimeSpan.FromMinutes(1);
 
@@ -62,10 +62,24 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
             return null;
         }
 
-        var hash = Passwords.HashToken(raw);
+        return await FindByAccessHashAsync(db, Passwords.HashToken(raw), cancellationToken);
+    }
+
+    /// <summary>
+    /// The token an access token's hash belongs to, if it still works. One that was replaced does for
+    /// <see cref="RefreshOverlap"/>, unless the app revoked it or everything its approval gave has ended.
+    /// </summary>
+    public static Task<AppToken?> FindByAccessHashAsync(AppDbContext db, string hash, CancellationToken cancellationToken)
+    {
         var now = DateTimeOffset.UtcNow;
-        return await db.AppTokens.AsNoTracking()
-            .FirstOrDefaultAsync(x => x.AccessTokenHash == hash && x.RevokedUtc == null && (x.AccessExpiresUtc == null || x.AccessExpiresUtc > now), cancellationToken);
+        var overlap = now - RefreshOverlap;
+        return db.AppTokens.AsNoTracking().FirstOrDefaultAsync(
+            x => x.AccessTokenHash == hash
+                && (x.AccessExpiresUtc == null || x.AccessExpiresUtc > now)
+                && (x.RevokedUtc == null
+                    || (x.ReplacedUtc > overlap && x.RefreshTokenHash != null
+                        && db.AppTokens.Any(y => y.GrantId == x.GrantId && y.RevokedUtc == null))),
+            cancellationToken);
     }
 
     /// <summary>
@@ -315,8 +329,8 @@ public sealed class AppAuthorizations(AppDbContext db, IOptions<AppsOptions> opt
 
     /// <summary>
     /// Renews an app's tokens with its refresh token (RFC 6749 §6). The old ones keep working until the new ones are
-    /// first used, as on Mastodon's OAuth server (Doorkeeper), and the old refresh token for <see cref="RefreshOverlap"/>
-    /// more. After that it's taken as stolen, and everything the approval gave ends (RFC 9700 §4.14.2). Fewer scopes may
+    /// first used, as on Mastodon's OAuth server (Doorkeeper), and for <see cref="RefreshOverlap"/> more. After that the
+    /// old refresh token is taken as stolen, and everything the approval gave ends (RFC 9700 §4.14.2). Fewer scopes may
     /// be asked for, never more.
     /// </summary>
     public async Task<(TokenGrant? Grant, OAuthError? Error)> RefreshAsync(
