@@ -51,7 +51,7 @@ public sealed class ApiCommentsController(
         var viewer = await ViewerAsync(cancellationToken);
         if (viewer is null)
         {
-            return Unauthorized(new { error = "Authentication required." });
+            return Unauthorized(ApiErrors.Unauthenticated);
         }
 
         if (Validate(body) is { } error)
@@ -119,7 +119,7 @@ public sealed class ApiCommentsController(
         var viewer = await ViewerAsync(cancellationToken);
         if (viewer is null)
         {
-            return Unauthorized(new { error = "Authentication required." });
+            return Unauthorized(ApiErrors.Unauthenticated);
         }
 
         var comment = await comments.FindAsync(id, cancellationToken);

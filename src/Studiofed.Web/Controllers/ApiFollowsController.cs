@@ -41,7 +41,7 @@ public sealed class ApiFollowsController(
         var target = string.IsNullOrWhiteSpace(q) ? null : await follows.ResolveAsync(q, Request, cancellationToken);
         if (target is null)
         {
-            return NotFound(new { error = "No account found for that handle." });
+            return NotFound(ApiErrors.NotFound("No account found for that handle."));
         }
 
         var state = target.Local?.Id == viewer.Id ? (FollowState?)null : await follows.StateAsync(viewer.Id, target, cancellationToken);
@@ -60,7 +60,7 @@ public sealed class ApiFollowsController(
         var target = string.IsNullOrWhiteSpace(body.Handle) ? null : await follows.ResolveAsync(body.Handle, Request, cancellationToken);
         if (target is null)
         {
-            return NotFound(new { error = "No account found for that handle." });
+            return NotFound(ApiErrors.NotFound("No account found for that handle."));
         }
 
         if (target.Local?.Id == viewer.Id)
@@ -84,7 +84,7 @@ public sealed class ApiFollowsController(
         var target = string.IsNullOrWhiteSpace(handle) ? null : await follows.ResolveAsync(handle, Request, cancellationToken);
         if (target is null)
         {
-            return NotFound(new { error = "No account found for that handle." });
+            return NotFound(ApiErrors.NotFound("No account found for that handle."));
         }
 
         await follows.UnfollowAsync(Request, viewer, target, cancellationToken);

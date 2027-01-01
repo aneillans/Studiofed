@@ -193,7 +193,7 @@ builder.Services.AddRateLimiter(options =>
             context.HttpContext.Response.Headers.RetryAfter = ((int)Math.Ceiling(wait.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
 
-        await context.HttpContext.Response.WriteAsJsonAsync(new { error = "Too many requests. Wait a minute, then try again.", code = "rate_limited" }, cancellationToken);
+        await context.HttpContext.Response.WriteAsJsonAsync(ApiErrors.RateLimited, cancellationToken);
     };
     options.AddPolicy(Studiofed.Web.Controllers.TelemetryController.RateLimitPolicy, context =>
     {
@@ -228,7 +228,7 @@ builder.Services.AddRateLimiter(options =>
 });
 
 // Unhandled errors answer with a problem document carrying the trace id, so a report can be matched to its trace.
-builder.Services.AddProblemDetails();
+builder.Services.AddApiErrors();
 
 builder.Services.AddHealthChecks()
     .AddCheck<PostgresHealthCheck>("postgres", tags: ["ready"])

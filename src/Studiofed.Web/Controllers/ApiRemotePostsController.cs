@@ -110,7 +110,7 @@ public sealed class ApiRemotePostsController(AppDbContext db, IAuthService authS
         // Followers-only posts can't be boosted; a boost can always be undone.
         if (boost && post.Visibility == RemotePostVisibility.FollowersOnly)
         {
-            return UnprocessableEntity(new { error = "Only public and unlisted posts can be boosted." });
+            return UnprocessableEntity(ApiErrors.NotBoostable);
         }
 
         var stats = boost

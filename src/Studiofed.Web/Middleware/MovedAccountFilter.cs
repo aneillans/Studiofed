@@ -38,7 +38,7 @@ public sealed class MovedAccountFilter(IAuthService authService) : IAsyncActionF
         var user = await authService.GetUserFromBearerTokenAsync(request.Headers.Authorization.ToString(), context.HttpContext.RequestAborted);
         if (user?.MovedToUri is not null)
         {
-            context.Result = new ObjectResult(new { error = "This account has moved. Cancel the move in Settings to use it here again." })
+            context.Result = new ObjectResult(ApiErrors.AccountMoved)
             {
                 StatusCode = StatusCodes.Status403Forbidden
             };
