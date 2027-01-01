@@ -137,6 +137,7 @@ builder.Services.AddScoped<MastodonInstance>();
 builder.Services.AddScoped<MastodonEntities>();
 builder.Services.AddScoped<MastodonLookup>();
 builder.Services.AddScoped<MediaUploads>();
+builder.Services.AddHostedService<MediaUploadCleanupService>();
 builder.Services.AddScoped<SubmissionKeys>();
 builder.Services.AddHostedService<SubmissionKeyCleanupService>();
 builder.Services.AddScoped<InstanceStatistics>();

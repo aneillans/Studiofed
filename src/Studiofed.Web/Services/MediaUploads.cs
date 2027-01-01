@@ -9,7 +9,8 @@ namespace Studiofed.Web.Services;
 
 /// <summary>
 /// Images uploaded ahead of a post, as Mastodon apps upload them (see <see cref="PendingMedia"/>). Each is checked and
-/// converted as a post's images are, and kept until a post takes it or it's a day old. Someone can hold at most
+/// converted as a post's images are, and kept until a post takes it or it's a day old, when
+/// <see cref="MediaUploadCleanupService"/> removes it. Someone can hold at most
 /// <see cref="MaxPending"/> at once.
 /// </summary>
 public sealed class MediaUploads(AppDbContext db, IMediaStorage storage, IOptions<PostOptions> postOptions, ILogger<MediaUploads> logger, IImageProcessor? imageProcessor = null)
@@ -18,10 +19,13 @@ public sealed class MediaUploads(AppDbContext db, IMediaStorage storage, IOption
     public const string KeyPrefix = "pending/";
     public static readonly TimeSpan Lifetime = TimeSpan.FromDays(1);
 
+    // Left alone a while longer, for a post that opened its uploads just before they expired.
+    private static readonly TimeSpan Grace = TimeSpan.FromHours(1);
+    private const int BatchSize = 100;
+
     /// <summary>Keeps an upload for <paramref name="userId"/>. Answers it, or why it was refused.</summary>
     public async Task<(PendingMedia? Media, string? Error)> UploadAsync(Guid userId, IFormFile file, string? description, CancellationToken cancellationToken = default)
     {
-        await RemoveExpiredAsync(userId, cancellationToken);
         if (file.Length <= 0)
         {
             return (null, "The file is empty.");
@@ -32,7 +36,8 @@ public sealed class MediaUploads(AppDbContext db, IMediaStorage storage, IOption
             return (null, descriptionError);
         }
 
-        if (await db.PendingMedia.CountAsync(x => x.LocalUserId == userId && x.PostedUtc == null, cancellationToken) >= MaxPending)
+        var since = DateTimeOffset.UtcNow - Lifetime;
+        if (await db.PendingMedia.CountAsync(x => x.LocalUserId == userId && x.PostedUtc == null && x.CreatedUtc > since, cancellationToken) >= MaxPending)
         {
             return (null, $"You have {MaxPending} uploads waiting to be posted. Post or remove some first.");
         }
@@ -173,26 +178,87 @@ public sealed class MediaUploads(AppDbContext db, IMediaStorage storage, IOption
         }
     }
 
-    // Uploads someone left for a day go when they next upload.
-    private async Task RemoveExpiredAsync(Guid userId, CancellationToken cancellationToken)
+    /// <summary>
+    /// Removes everyone's expired uploads, each file before its row, so one whose file can't be deleted is tried again
+    /// next time. Returns how many went.
+    /// </summary>
+    public async Task<int> RemoveExpiredAsync(CancellationToken cancellationToken = default)
     {
-        var before = DateTimeOffset.UtcNow - Lifetime;
-        var expired = await db.PendingMedia.Where(x => x.LocalUserId == userId && x.CreatedUtc <= before).ToListAsync(cancellationToken);
-        if (expired.Count > 0)
+        var before = DateTimeOffset.UtcNow - Lifetime - Grace;
+        var removed = 0;
+        Guid? after = null;
+        while (true)
         {
-            await RemoveAsync(expired, cancellationToken);
+            var batch = await db.PendingMedia.IgnoreQueryFilters()
+                .Where(x => x.CreatedUtc <= before && (after == null || x.Id.CompareTo(after.Value) > 0))
+                .OrderBy(x => x.Id)
+                .Take(BatchSize)
+                .ToListAsync(cancellationToken);
+            if (batch.Count == 0)
+            {
+                return removed;
+            }
+
+            after = batch[^1].Id;
+            var gone = new List<PendingMedia>();
+            foreach (var item in batch)
+            {
+                if (await DeleteFileAsync(item.ObjectKey))
+                {
+                    gone.Add(item);
+                }
+            }
+
+            db.PendingMedia.RemoveRange(gone);
+            await db.SaveChangesAsync(cancellationToken);
+            removed += gone.Count;
         }
     }
 
-    private async Task DeleteFileAsync(string objectKey)
+    // A file that's already gone counts as deleted: S3 answers the same.
+    private async Task<bool> DeleteFileAsync(string objectKey)
     {
         try
         {
             await storage.DeleteAsync(objectKey, CancellationToken.None);
+            return true;
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Couldn't delete the unposted upload {ObjectKey}.", objectKey);
+            return false;
         }
+    }
+}
+
+/// <summary>Removes uploads nobody posted, hourly, on one replica.</summary>
+public sealed class MediaUploadCleanupService(IServiceScopeFactory scopeFactory, IClusterLock clusterLock, ILogger<MediaUploadCleanupService> logger) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromHours(1));
+        do
+        {
+            try
+            {
+                await using var held = await clusterLock.TryAcquireAsync("media-upload-cleanup", stoppingToken);
+                if (held is null)
+                {
+                    continue;
+                }
+
+                using var scope = scopeFactory.CreateScope();
+                var removed = await scope.ServiceProvider.GetRequiredService<MediaUploads>().RemoveExpiredAsync(stoppingToken);
+                if (removed > 0)
+                {
+                    logger.LogInformation("Removed {Count} uploads that were never posted", removed);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "Upload cleanup failed");
+            }
+        }
+        while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 }
