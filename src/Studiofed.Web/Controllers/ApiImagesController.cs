@@ -128,7 +128,7 @@ public sealed class ApiImagesController : ControllerBase
         var authUser = await GetViewerAsync(cancellationToken);
         if (authUser is null)
         {
-            return Unauthorized(new { error = "Authentication required." });
+            return Unauthorized(ApiErrors.Unauthenticated);
         }
 
         var (key, keyError) = SubmissionKeys.Read(Request);
@@ -556,7 +556,7 @@ public sealed class ApiImagesController : ControllerBase
         var viewer = await GetViewerAsync(cancellationToken);
         if (viewer is null)
         {
-            return Unauthorized(new { error = "Authentication required." });
+            return Unauthorized(ApiErrors.Unauthenticated);
         }
 
         var post = await _imageRepository.FindAsync(id, cancellationToken);
@@ -576,7 +576,7 @@ public sealed class ApiImagesController : ControllerBase
         var viewer = await GetViewerAsync(cancellationToken);
         if (viewer is null)
         {
-            return Unauthorized(new { error = "Authentication required." });
+            return Unauthorized(ApiErrors.Unauthenticated);
         }
 
         var post = await _imageRepository.FindAsync(id, cancellationToken);
@@ -588,7 +588,7 @@ public sealed class ApiImagesController : ControllerBase
         // As on Mastodon, followers-only and private posts can't be boosted, but a boost can always be undone.
         if (boost && !post.Visibility.IsLinkReadable())
         {
-            return UnprocessableEntity(new { error = "Only public and unlisted posts can be boosted." });
+            return UnprocessableEntity(ApiErrors.NotBoostable);
         }
 
         var stats = boost
@@ -619,7 +619,7 @@ public sealed class ApiImagesController : ControllerBase
         var viewer = await GetViewerAsync(cancellationToken);
         if (viewer is null)
         {
-            return (null, Unauthorized(new { error = "Authentication required." }));
+            return (null, Unauthorized(ApiErrors.Unauthenticated));
         }
 
         var post = await _imageRepository.FindAsync(id, cancellationToken);

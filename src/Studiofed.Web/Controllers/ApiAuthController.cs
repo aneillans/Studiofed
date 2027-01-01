@@ -26,7 +26,7 @@ public sealed class ApiAuthController(IAuthService authService, Registrations re
     /// <summary>Who an invite link is from, so the sign-up page can say so; 404 when it can't be used.</summary>
     [HttpGet("invites/{code}")]
     public async Task<IActionResult> Invite(string code, CancellationToken cancellationToken)
-        => await registrations.CheckInviteAsync(code, cancellationToken) is { } invite ? Ok(invite) : NotFound(new { error = "This invite link is invalid or has expired." });
+        => await registrations.CheckInviteAsync(code, cancellationToken) is { } invite ? Ok(invite) : NotFound(ApiErrors.NotFound("This invite link is invalid or has expired."));
 
     /// <summary>
     /// Signs up. <c>status</c> says what happens next: <c>signed-in</c> (with <c>token</c> and <c>user</c>),
@@ -68,7 +68,7 @@ public sealed class ApiAuthController(IAuthService authService, Registrations re
     /// <summary>An applicant's view of their application, from the link in an admin's question.</summary>
     [HttpGet("application")]
     public async Task<IActionResult> Application([FromQuery] string? token, CancellationToken cancellationToken)
-        => await registrations.ThreadAsync(token, cancellationToken) is { } thread ? Ok(thread) : NotFound(new { error = "This link is invalid, or the application has been decided." });
+        => await registrations.ThreadAsync(token, cancellationToken) is { } thread ? Ok(thread) : NotFound(ApiErrors.NotFound("This link is invalid, or the application has been decided."));
 
     /// <summary>The applicant's answer to an admin's question.</summary>
     [HttpPost("application/reply")]

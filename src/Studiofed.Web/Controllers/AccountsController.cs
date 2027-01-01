@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using Studiofed.Web.Middleware;
 using Studiofed.Web.Models;
 using Studiofed.Web.Services;
 
@@ -116,7 +117,7 @@ public sealed class AccountsController(Accounts accounts, IAuthService authServi
         return error switch
         {
             null => NoContent(),
-            "Account not found." => NotFound(new { error }),
+            "Account not found." => NotFound(ApiErrors.NotFound(error)),
             _ => BadRequest(new { error })
         };
     }

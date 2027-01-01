@@ -173,6 +173,15 @@ export function AuthProvider({ children }) {
   // Tries to load the account now rather than at the next automatic attempt.
   const retryAuth = useCallback(() => setAuthAttempt(n => n + 1), []);
 
+  // For when the server refused a token while loading something in the background, such as an image: checks the session,
+  // which signs out here if it has ended. Once for each token, however many images say so.
+  const refusedRef = useRef('');
+  const reportRefused = useCallback((refused) => {
+    if (!refused || refusedRef.current === refused) return;
+    refusedRef.current = refused;
+    retryAuth();
+  }, [retryAuth]);
+
   // There is a saved session, but its account hasn't loaded yet.
   const sessionPending = Boolean(token) && !user;
 
@@ -286,7 +295,7 @@ export function AuthProvider({ children }) {
   }
 
   return (
-    <AuthContext.Provider value={{ token, user, authLoading, authFailed, sessionPending, recoveries, retryAuth, login, register, startSession, logout, forgotPassword, resetPassword, refreshUser, updateProfile, updateProfileImage, updateProfileHeader }}>
+    <AuthContext.Provider value={{ token, user, authLoading, authFailed, sessionPending, recoveries, retryAuth, reportRefused, login, register, startSession, logout, forgotPassword, resetPassword, refreshUser, updateProfile, updateProfileImage, updateProfileHeader }}>
       {children}
     </AuthContext.Provider>
   );

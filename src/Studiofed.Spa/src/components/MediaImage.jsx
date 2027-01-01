@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ANIMATED_WIDTHS, MEDIA_WIDTHS, animatedSrcSet, animatedUrlAt, mediaSrcSet, mediaUrlAt } from '../contexts/AuthContext';
+import { ANIMATED_WIDTHS, MEDIA_WIDTHS, animatedSrcSet, animatedUrlAt, mediaSrcSet, mediaUrlAt, useAuth } from '../contexts/AuthContext';
 import { isExternalUrl } from '../api/posts';
 import { blurHashUrl } from '../utils/blurhash';
 import { useNearViewport } from '../hooks/useNearViewport';
@@ -15,10 +15,21 @@ function fittingWidth(shown, max) {
   return Math.min(fits, max);
 }
 
-// Stands in for an image that couldn't be loaded. Small ones (in a grid, or a link) show an icon, with the words for
+const FAILED = {
+  missing: 'This image isn’t available any more.',
+  signedOut: 'Your session has ended. Sign in to see this image.',
+  failed: 'This image couldn’t be loaded.',
+};
+
+function reasonFor(status) {
+  if (status === 401) return 'signedOut';
+  return status === 404 || status === 410 ? 'missing' : 'failed';
+}
+
+// Stands in for an image that couldn't be loaded, for a reason in FAILED. Small ones (in a grid, or a link) show an icon, with the words for
 // screen readers; `detailed` ones say it. An empty alt means the image is decorative or covered, so nothing is said of it.
-function MediaFailed({ alt, missing, onRetry, detailed }) {
-  const text = missing ? 'This image isn’t available any more.' : 'This image couldn’t be loaded.';
+function MediaFailed({ alt, reason, onRetry, detailed }) {
+  const text = FAILED[reason];
   const icon = <svg aria-hidden="true"><use href="#i-image" /></svg>;
   if (!detailed) {
     return alt
@@ -59,7 +70,8 @@ export function MediaImage({ url, alt, title, restricted = false, token = '', lo
   const near = useNearViewport(element, { enabled: lazy && Boolean(url) });
   const ready = fetches && (!lazy || near);
   const [fetchWidth, setFetchWidth] = useState(null);
-  // The last failure: { url, missing }, missing when the server says the image isn't there.
+  const reportRefused = useAuth()?.reportRefused;
+  // The last failure: { url, token, reason }.
   const [failure, setFailure] = useState(null);
   const [attempt, setAttempt] = useState(0);
 
@@ -87,27 +99,30 @@ export function MediaImage({ url, alt, title, restricted = false, token = '', lo
         if (previous) URL.revokeObjectURL(previous);
       })
       .catch(err => {
+        if (cancelled) return;
+        if (err.status === 401) reportRefused?.(token);
         // With a picture on screen already, that stays.
-        if (!cancelled && !shownBlob.current) setFailure({ url, missing: err.status === 404 || err.status === 410 });
+        if (!shownBlob.current) setFailure({ url, token, reason: reasonFor(err.status) });
       });
 
     return () => { cancelled = true; };
-  }, [ready, url, token, fetchWidth, playing, attempt]);
+  }, [ready, url, token, fetchWidth, playing, attempt, reportRefused]);
 
   useEffect(() => () => {
     if (shownBlob.current) URL.revokeObjectURL(shownBlob.current);
   }, []);
 
   if (!url) return null;
-  if (failure?.url === url) {
+  // Signing in again is a new chance; being signed out isn't.
+  if (failure?.url === url && (!token || failure.token === token)) {
     const tryAgain = () => {
       setFailure(null);
       setAttempt(n => n + 1);
     };
-    return <MediaFailed alt={alt} missing={failure.missing} onRetry={retry && !failure.missing ? tryAgain : null} detailed={retry} />;
+    return <MediaFailed alt={alt} reason={failure.reason} onRetry={retry && failure.reason === 'failed' ? tryAgain : null} detailed={retry} />;
   }
   // The browser doesn't say why an image it loads itself failed.
-  const onError = () => setFailure({ url, missing: false });
+  const onError = () => setFailure({ url, token, reason: 'failed' });
   if (video) return <LoopingVideo url={url} alt={alt} title={title} playing={playing} blurHash={blurHash} lazy={lazy} onError={onError} />;
   const placeholder = loadedUrl === url ? null : blurHashUrl(blurHash);
   const style = placeholder ? { backgroundImage: `url(${placeholder})`, backgroundSize: '100% 100%' } : undefined;
