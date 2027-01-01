@@ -468,10 +468,7 @@ function UploadForm() {
               <TagInput id="tag-input" tags={tags} onChange={setTags} />
             </div>
 
-            <div className="field">
-              <label>Who can see this</label>
-              <VisibilityPicker value={visibility} onChange={setVisibility} />
-            </div>
+            <VisibilityPicker value={visibility} onChange={setVisibility} />
 
             <LicensePicker id="upload-license" value={license} onChange={setLicense} />
 

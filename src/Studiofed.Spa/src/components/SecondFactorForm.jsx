@@ -38,6 +38,10 @@ export function SecondFactorForm({ prompt, onSignedIn, onCancel }) {
           className="input"
           id="second-factor-code"
           {...secondFactorInput}
+          aria-invalid={Boolean(state.error)}
+          aria-describedby="second-factor-error"
+          // It replaces the form they just sent, so this is where they carry on.
+          // eslint-disable-next-line jsx-a11y/no-autofocus
           autoFocus={!hasPasskey}
           value={code}
           onChange={e => setCode(e.target.value)}

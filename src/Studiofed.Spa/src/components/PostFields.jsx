@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { MAX_CONTENT_WARNING_LENGTH, MAX_TAGS, VISIBILITY_HINTS, normalizeTag, visibilityLabel } from '../config/postOptions';
 import { LICENSES } from '../config/licenses';
 import { isComposing } from '../utils/keyboard';
@@ -53,11 +53,13 @@ export function TagInput({ id, tags, onChange }) {
   );
 }
 
-// value is one of VISIBILITY_HINTS' keys.
-export function VisibilityPicker({ value, onChange }) {
+// value is one of VISIBILITY_HINTS' keys. children go below, for what a choice would mean.
+export function VisibilityPicker({ value, onChange, children }) {
+  const labelId = useId();
   return (
-    <>
-      <div className="row" role="group" aria-label="Visibility">
+    <div className="field">
+      <span id={labelId} className="field__label">Who can see this</span>
+      <div className="row" role="group" aria-labelledby={labelId}>
         {Object.keys(VISIBILITY_HINTS).map(v => (
           <button
             key={v}
@@ -76,7 +78,8 @@ export function VisibilityPicker({ value, onChange }) {
           <span>{VISIBILITY_HINTS[value]}</span>
         </p>
       )}
-    </>
+      {children}
+    </div>
   );
 }
 
