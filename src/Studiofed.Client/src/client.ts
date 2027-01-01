@@ -1,6 +1,7 @@
 import { errorFrom, StudiofedError } from './errors.js';
 import { LICENSES } from './licenses.js';
-import { normalise, refreshTokens } from './oauth.js';
+import { refreshTokens } from './oauth.js';
+import { normalise, resolve, segment } from './urls.js';
 import type {
   Account, Album, AlbumChanges, AlbumChoice, BoostState, LikeState, Comment, FileData, ImageInput, License, NewAlbum, NewPost, Page, Post, PostChanges,
   PostLimits, ProfileChanges, Tokens, Visibility,
@@ -21,6 +22,8 @@ export interface ClientOptions {
   clientSecret?: string;
   /** Called with new tokens after a refresh. Store them: the old refresh token no longer works. */
   onTokens?: (tokens: Tokens) => void | Promise<void>;
+  /** Allows an http:// server other than localhost, for a test or home network. Tokens are then sent unencrypted. */
+  allowInsecure?: boolean;
   /** A fetch to use instead of the global one. */
   fetch?: Fetch;
   /** Sent as User-Agent where the runtime allows it. */
@@ -63,7 +66,7 @@ export class Studiofed {
 
   constructor(options: ClientOptions) {
     if (!options.accessToken) throw new TypeError('accessToken is required.');
-    this.server = normalise(options.server);
+    this.server = normalise(options.server, options.allowInsecure);
     this.#options = options;
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.#tokens = {
@@ -94,19 +97,27 @@ export class Studiofed {
     return this.request('/api/images/limits');
   }
 
-  /** Sends a request to the API with the token, renewing it first if needed. Answers the parsed JSON body. */
+  /**
+   * Sends a request to the API with the token, renewing it first if needed. Answers the parsed JSON body. `path` is on
+   * this server: an address anywhere else is refused, as the token would go with it.
+   */
   async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+    const url = resolve(path, this.server);
+    for (const [key, value] of Object.entries(options.query ?? {})) {
+      if (value !== undefined) url.searchParams.set(key, String(value));
+    }
+
     if (this.#canRefresh() && this.#tokens.expiresAt !== undefined && this.#tokens.expiresAt - REFRESH_MARGIN_MS <= Date.now()) {
       await this.refresh();
     }
 
     const used = this.#tokens.accessToken;
-    let response = await this.#send(path, options);
+    let response = await this.#send(url, options);
     if (response.status === 401 && this.#canRefresh()) {
       // Another request may have renewed the token while this one was on its way. Renewing again would replace the
       // token that request is using. A renewal still running is waited for, so its tokens are stored before they're used.
       if (this.#refreshing || this.#tokens.accessToken === used) await this.refresh();
-      response = await this.#send(path, options);
+      response = await this.#send(url, options);
     }
 
     if (!response.ok) throw await errorFrom(response);
@@ -129,6 +140,7 @@ export class Studiofed {
           refreshToken: this.#tokens.refreshToken!,
           ...(this.#options.clientSecret ? { clientSecret: this.#options.clientSecret } : {}),
           fetch: this.#fetch,
+          ...(this.#options.allowInsecure ? { allowInsecure: true } : {}),
         });
         this.#tokens = tokens;
         await this.#options.onTokens?.({ ...tokens });
@@ -143,12 +155,7 @@ export class Studiofed {
     return Boolean(this.#tokens.refreshToken && this.#options.clientId);
   }
 
-  #send(path: string, options: RequestOptions): Promise<Response> {
-    const url = new URL(path, this.server);
-    for (const [key, value] of Object.entries(options.query ?? {})) {
-      if (value !== undefined) url.searchParams.set(key, String(value));
-    }
-
+  #send(url: URL, options: RequestOptions): Promise<Response> {
     const headers: Record<string, string> = { Authorization: `Bearer ${this.#tokens.accessToken}`, Accept: 'application/json' };
     if (this.#options.userAgent) headers['User-Agent'] = this.#options.userAgent;
     let body: BodyInit | undefined;
@@ -191,21 +198,21 @@ export class Posts {
     return 'media' in created ? created : this.get(created.id);
   }
 
-  get(id: string): Promise<Post> {
-    return this.client.request(`/api/images/${encodeURIComponent(id)}`);
+  async get(id: string): Promise<Post> {
+    return this.client.request(`/api/images/${segment(id)}`);
   }
 
   /** Changes a post you own. Fields left out stay as they are. */
-  update(id: string, changes: PostChanges): Promise<Post> {
-    return this.client.request(`/api/images/${encodeURIComponent(id)}`, { method: 'PATCH', json: changes });
+  async update(id: string, changes: PostChanges): Promise<Post> {
+    return this.client.request(`/api/images/${segment(id)}`, { method: 'PATCH', json: changes });
   }
 
-  delete(id: string): Promise<void> {
-    return this.client.request(`/api/images/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  async delete(id: string): Promise<void> {
+    return this.client.request(`/api/images/${segment(id)}`, { method: 'DELETE' });
   }
 
   /** Public posts on this server, newest first, optionally with a tag. */
-  list(options: Page & { tag?: string } = {}): Promise<Post[]> {
+  async list(options: Page & { tag?: string } = {}): Promise<Post[]> {
     return this.client.request('/api/images', { query: { ...page(options), tag: options.tag } });
   }
 
@@ -213,18 +220,18 @@ export class Posts {
    * An account's posts that the token's account may see. With `boosts`, the posts they boosted are mixed in, each
    * with `boostedBy`; page on from the last post's `boostedUtc ?? createdUtc`.
    */
-  byUser(username: string, options: Page & { boosts?: boolean } = {}): Promise<Post[]> {
-    return this.client.request(`/api/images/user/${encodeURIComponent(username)}`, {
+  async byUser(username: string, options: Page & { boosts?: boolean } = {}): Promise<Post[]> {
+    return this.client.request(`/api/images/user/${segment(username)}`, {
       query: { ...page(options), boosts: options.boosts ? 'true' : undefined },
     });
   }
 
   /** Likes a post. `remote` for a post from another server, whose author's server is told. */
-  like(id: string, options: { remote?: boolean } = {}): Promise<LikeState> {
+  async like(id: string, options: { remote?: boolean } = {}): Promise<LikeState> {
     return this.client.request(`${postPath(id, options.remote)}/like`, { method: 'POST' });
   }
 
-  unlike(id: string, options: { remote?: boolean } = {}): Promise<LikeState> {
+  async unlike(id: string, options: { remote?: boolean } = {}): Promise<LikeState> {
     return this.client.request(`${postPath(id, options.remote)}/like`, { method: 'DELETE' });
   }
 
@@ -232,11 +239,11 @@ export class Posts {
    * Boosts a public or unlisted post, your own included, to your followers. `remote` for a post from another server,
    * whose author's server is told. Boosting twice keeps one boost; unboost and boost again to put it back at the top.
    */
-  boost(id: string, options: { remote?: boolean } = {}): Promise<BoostState> {
+  async boost(id: string, options: { remote?: boolean } = {}): Promise<BoostState> {
     return this.client.request(`${postPath(id, options.remote)}/boost`, { method: 'POST' });
   }
 
-  unboost(id: string, options: { remote?: boolean } = {}): Promise<BoostState> {
+  async unboost(id: string, options: { remote?: boolean } = {}): Promise<BoostState> {
     return this.client.request(`${postPath(id, options.remote)}/boost`, { method: 'DELETE' });
   }
 }
@@ -246,48 +253,48 @@ export class Albums {
   constructor(private readonly client: Studiofed) {}
 
   /** The token's account's hand-filled albums, for choosing where a post goes. With `postId`, says whether each holds it. */
-  mine(options: { postId?: string } = {}): Promise<AlbumChoice[]> {
+  async mine(options: { postId?: string } = {}): Promise<AlbumChoice[]> {
     return this.client.request('/api/albums/mine', { query: { postId: options.postId } });
   }
 
-  byUser(username: string): Promise<Album[]> {
-    return this.client.request(`/api/albums/user/${encodeURIComponent(username)}`);
+  async byUser(username: string): Promise<Album[]> {
+    return this.client.request(`/api/albums/user/${segment(username)}`);
   }
 
-  get(id: string): Promise<Album> {
-    return this.client.request(`/api/albums/${encodeURIComponent(id)}`);
+  async get(id: string): Promise<Album> {
+    return this.client.request(`/api/albums/${segment(id)}`);
   }
 
   /** The album's posts: a hand-filled album in its order, a tag album newest first. */
-  posts(id: string, options: Page & { after?: number } = {}): Promise<Post[]> {
-    return this.client.request(`/api/albums/${encodeURIComponent(id)}/posts`, { query: { ...page(options), after: options.after } });
+  async posts(id: string, options: Page & { after?: number } = {}): Promise<Post[]> {
+    return this.client.request(`/api/albums/${segment(id)}/posts`, { query: { ...page(options), after: options.after } });
   }
 
-  create(album: NewAlbum): Promise<Album> {
+  async create(album: NewAlbum): Promise<Album> {
     return this.client.request('/api/albums', { method: 'POST', json: { kind: 'manual', ...album } });
   }
 
-  update(id: string, changes: AlbumChanges): Promise<Album> {
-    return this.client.request(`/api/albums/${encodeURIComponent(id)}`, { method: 'PUT', json: changes });
+  async update(id: string, changes: AlbumChanges): Promise<Album> {
+    return this.client.request(`/api/albums/${segment(id)}`, { method: 'PUT', json: changes });
   }
 
   /** Deletes the album. Its posts stay. */
-  delete(id: string): Promise<void> {
-    return this.client.request(`/api/albums/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  async delete(id: string): Promise<void> {
+    return this.client.request(`/api/albums/${segment(id)}`, { method: 'DELETE' });
   }
 
   /** Adds one of your posts to a hand-filled album, at the end. */
-  addPost(id: string, postId: string): Promise<void> {
-    return this.client.request(`/api/albums/${encodeURIComponent(id)}/posts`, { method: 'POST', json: { postId } });
+  async addPost(id: string, postId: string): Promise<void> {
+    return this.client.request(`/api/albums/${segment(id)}/posts`, { method: 'POST', json: { postId } });
   }
 
-  removePost(id: string, postId: string): Promise<void> {
-    return this.client.request(`/api/albums/${encodeURIComponent(id)}/posts/${encodeURIComponent(postId)}`, { method: 'DELETE' });
+  async removePost(id: string, postId: string): Promise<void> {
+    return this.client.request(`/api/albums/${segment(id)}/posts/${segment(postId)}`, { method: 'DELETE' });
   }
 
   /** Puts a hand-filled album's posts in this order. List every post in it. */
-  reorder(id: string, postIds: string[]): Promise<void> {
-    return this.client.request(`/api/albums/${encodeURIComponent(id)}/order`, { method: 'PUT', json: { postIds } });
+  async reorder(id: string, postIds: string[]): Promise<void> {
+    return this.client.request(`/api/albums/${segment(id)}/order`, { method: 'PUT', json: { postIds } });
   }
 }
 
@@ -296,7 +303,7 @@ export class Comments {
   constructor(private readonly client: Studiofed) {}
 
   /** A post's comments. `remote` for a post from another server (as timelines mark them). */
-  list(postId: string, options: { remote?: boolean } = {}): Promise<Comment[]> {
+  async list(postId: string, options: { remote?: boolean } = {}): Promise<Comment[]> {
     return this.client.request(`${postPath(postId, options.remote)}/comments`);
   }
 
@@ -304,7 +311,7 @@ export class Comments {
    * Comments on a post. `visibility` says who can read it: `followers` are yours, and `private` is only the post's
    * author and the people the comment mentions. Left out it's as visible as the post, and it's never wider.
    */
-  add(
+  async add(
     postId: string,
     content: string,
     options: { contentWarning?: string; visibility?: Visibility; remote?: boolean } = {},
@@ -320,8 +327,8 @@ export class Comments {
   }
 
   /** Deletes your comment, or one on your post. */
-  delete(commentId: string): Promise<void> {
-    return this.client.request(`/api/comments/${encodeURIComponent(commentId)}`, { method: 'DELETE' });
+  async delete(commentId: string): Promise<void> {
+    return this.client.request(`/api/comments/${segment(commentId)}`, { method: 'DELETE' });
   }
 }
 
@@ -339,20 +346,20 @@ export class Follows {
   constructor(private readonly client: Studiofed) {}
 
   /** The accounts the token's account follows. */
-  list(): Promise<AccountCard[]> {
+  async list(): Promise<AccountCard[]> {
     return this.client.request('/api/follows');
   }
 
   /** Finds an account by handle (@name@server) or URL without following it. */
-  lookup(handle: string): Promise<AccountCard> {
+  async lookup(handle: string): Promise<AccountCard> {
     return this.client.request('/api/follows/lookup', { query: { q: handle } });
   }
 
-  follow(handle: string): Promise<AccountCard> {
+  async follow(handle: string): Promise<AccountCard> {
     return this.client.request('/api/follows', { method: 'POST', json: { handle } });
   }
 
-  unfollow(handle: string): Promise<void> {
+  async unfollow(handle: string): Promise<void> {
     return this.client.request('/api/follows', { method: 'DELETE', query: { handle } });
   }
 }
@@ -362,12 +369,12 @@ export class Timelines {
   constructor(private readonly client: Studiofed) {}
 
   /** The home feed: posts from accounts the token's account follows. */
-  home(options: Page = {}): Promise<Post[]> {
+  async home(options: Page = {}): Promise<Post[]> {
     return this.client.request('/api/feed', { query: page(options) });
   }
 
   /** Public posts from this server and others it knows of. */
-  federated(options: Page & { tag?: string } = {}): Promise<Post[]> {
+  async federated(options: Page & { tag?: string } = {}): Promise<Post[]> {
     return this.client.request('/api/timelines/federated', { query: { ...page(options), tag: options.tag } });
   }
 }
@@ -376,7 +383,7 @@ export class Timelines {
 export class Profile {
   constructor(private readonly client: Studiofed) {}
 
-  get(): Promise<Record<string, unknown>> {
+  async get(): Promise<Record<string, unknown>> {
     return this.client.request('/api/profile');
   }
 
@@ -386,7 +393,7 @@ export class Profile {
   }
 
   /** Sets the profile picture. The server keeps it as a square, cropped from the centre. Answers the profile. */
-  setAvatar(image: ImageInput): Promise<Record<string, unknown>> {
+  async setAvatar(image: ImageInput): Promise<Record<string, unknown>> {
     return this.#upload('/api/profile/image', image, 'avatar');
   }
 
@@ -394,7 +401,7 @@ export class Profile {
    * Sets the wide picture across the top of the profile, also shown in Mastodon apps and on other servers. The
    * server keeps it at most 1500 pixels wide; 3:1 pictures fit best. Answers the profile.
    */
-  setHeader(image: ImageInput): Promise<Record<string, unknown>> {
+  async setHeader(image: ImageInput): Promise<Record<string, unknown>> {
     return this.#upload('/api/profile/header', image, 'header');
   }
 
@@ -420,7 +427,7 @@ function page(options: Page): Record<string, string | number | undefined> {
 }
 
 function postPath(postId: string, remote?: boolean): string {
-  return `/api/${remote ? 'remote-posts' : 'images'}/${encodeURIComponent(postId)}`;
+  return `/api/${remote ? 'remote-posts' : 'images'}/${segment(postId)}`;
 }
 
 function toBlob(image: ImageInput): Blob {

@@ -4,7 +4,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
-import { LICENSES, Studiofed, StudiofedError } from '../../src/Studiofed.Client/dist/esm/index.js';
+import { authorizationUrl, exchangeCode, LICENSES, Studiofed, StudiofedError } from '../../src/Studiofed.Client/dist/esm/index.js';
 import { imageFromPath } from '../../src/Studiofed.Client/dist/esm/node.js';
 import { fakeServer, json, noContent, post, route } from './fake-server.mjs';
 
@@ -291,6 +291,51 @@ test('without a refresh token a 401 is an error, and insufficient_scope keeps it
   await assert.rejects(api.me(), e => e instanceof StudiofedError && e.status === 401 && e.message === 'Authentication required.');
   await assert.rejects(api.albums.delete('a1'), e => e.status === 403 && e.code === 'insufficient_scope' && e.body.scope === 'write:albums');
   assert.equal(server.requests.length, 2);
+});
+
+test('an id that would change the path is refused before anything is sent', async () => {
+  const server = fakeServer([]);
+  const api = client(server);
+  for (const id of ['', '.', '..', undefined]) {
+    await assert.rejects(api.albums.removePost('a1', id), TypeError);
+    await assert.rejects(api.albums.delete(id), TypeError);
+    await assert.rejects(api.posts.get(id), TypeError);
+    await assert.rejects(api.posts.byUser(id), TypeError);
+    await assert.rejects(api.comments.add(id, 'Hello'), TypeError);
+    await assert.rejects(api.comments.delete(id), TypeError);
+  }
+  assert.equal(server.requests.length, 0);
+
+  // Anything else stays one part of the path.
+  await assert.rejects(api.posts.get('../albums/a1?x#y'), StudiofedError);
+  assert.equal(server.requests[0].path, '/api/images/..%2Falbums%2Fa1%3Fx%23y');
+});
+
+test('request() sends the token only to the client\'s own server', async () => {
+  const server = fakeServer([route('GET', '/api/x', () => json({ ok: true }))]);
+  const api = client(server);
+  for (const address of ['https://other.example/x', '//other.example/x', 'http://photos.example/x', '\\\\other.example/x']) {
+    await assert.rejects(api.request(address), TypeError);
+  }
+  assert.equal(server.requests.length, 0);
+  assert.deepEqual(await api.request('https://photos.example/api/x'), { ok: true });
+});
+
+test('an http server needs allowInsecure, unless it is this computer', async () => {
+  const options = { accessToken: 'sfa_token' };
+  assert.throws(() => new Studiofed({ ...options, server: 'http://photos.example' }), TypeError);
+  assert.throws(() => new Studiofed({ ...options, server: 'http://localhost.example' }), TypeError);
+  assert.throws(() => new Studiofed({ ...options, server: 'ftp://localhost' }), TypeError);
+  for (const server of ['http://localhost:5000', 'http://127.0.0.1:5000', 'http://[::1]:5000']) {
+    assert.equal(new Studiofed({ ...options, server }).server, server);
+  }
+  assert.equal(new Studiofed({ ...options, server: 'http://nas.lan', allowInsecure: true }).server, 'http://nas.lan');
+
+  const server = fakeServer([route('POST', '/oauth/token', () => json({ access_token: 'sfa_a' }))]);
+  const exchange = { clientId: 'cid', redirectUri: 'app:/cb', code: 'c', fetch: server.fetch };
+  await assert.rejects(exchangeCode('http://nas.lan', exchange), TypeError);
+  assert.equal((await exchangeCode('http://nas.lan', { ...exchange, allowInsecure: true })).accessToken, 'sfa_a');
+  assert.throws(() => authorizationUrl('http://nas.lan', { clientId: 'cid', redirectUri: 'app:/cb' }), TypeError);
 });
 
 test('server names are normalised and an access token is required', () => {
