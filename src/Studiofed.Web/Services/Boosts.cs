@@ -85,8 +85,29 @@ public sealed class Boosts(AppDbContext db, IRemotePosts remotePosts, PublicUrls
             return;
         }
 
-        db.RemoteBoosts.Add(new RemoteBoost { RemotePostId = boosted.Id, BoosterId = booster.Id, ActivityId = activityId, BoostedUtc = boostedUtc });
-        await SaveIgnoringDuplicateAsync(cancellationToken);
+        try
+        {
+            await SaveAsync(booster.Id);
+        }
+        catch (DbUpdateException)
+        {
+            // The booster's two rows, from before and after their server gave them a new id, can have been made one just
+            // then: see RemoteActorIds.MoveAsync. The boost goes on the row that stayed.
+            db.ChangeTracker.Clear();
+            if (await db.RemoteActors.AnyAsync(x => x.Id == booster.Id, cancellationToken)
+                || await db.RemoteActors.AsNoTracking().FirstOrDefaultAsync(x => x.Uri == actor, cancellationToken) is not { } stayed)
+            {
+                throw;
+            }
+
+            await SaveAsync(stayed.Id);
+        }
+
+        Task SaveAsync(Guid boosterId)
+        {
+            db.RemoteBoosts.Add(new RemoteBoost { RemotePostId = boosted.Id, BoosterId = boosterId, ActivityId = activityId, BoostedUtc = boostedUtc });
+            return SaveIgnoringDuplicateAsync(cancellationToken);
+        }
     }
 
     // The Undo names the Announce by id, or embeds it; either way only the actor's own boosts are removed.
