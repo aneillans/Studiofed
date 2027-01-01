@@ -52,7 +52,7 @@ public sealed class MediaController(
         => GetMediaAsync(postId, mediaId, w, animated, cancellationToken);
 
     /// <summary>
-    /// The file as it was uploaded, for its owner to post anew. Anyone else gets 404. Not for apps: it's never watermarked,
+    /// The file as it was uploaded, for its owner to post anew. Anyone else gets 404, or 401 if their session has ended. Not for apps: it's never watermarked,
     /// and has whatever the file says about where it was taken.
     /// </summary>
     [HttpGet("/api/media/{postId:guid}/{mediaId:guid}/original")]
@@ -68,8 +68,16 @@ public sealed class MediaController(
         var post = viewer is null ? null : await imageRepository.FindAsync(postId, cancellationToken);
         return post?.OwnerId == viewer?.Id && post?.Media.FirstOrDefault(x => x.Id == mediaId) is { } media
             ? await StreamAsync(media.ObjectKey, media.ContentType, PrivateCacheControl, cancellationToken)
-            : NotFound();
+            : Missing(viewer);
     }
+
+    // For an image that isn't there, or isn't for this viewer. A token that no longer works gets 401, so its owner knows
+    // to sign in again. Both cases answer alike, so neither says whether the post exists. Public images never get here
+    // for the token's sake: they're served whatever is sent with the request.
+    private IActionResult Missing(AuthUser? viewer) =>
+        viewer is null && Request.Headers.Authorization.ToString().StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+            ? Unauthorized(ApiErrors.Unauthenticated)
+            : NotFound();
 
     private async Task<IActionResult> GetMediaAsync(Guid postId, Guid? mediaId, int? w, bool animated, CancellationToken cancellationToken)
     {
@@ -77,7 +85,7 @@ public sealed class MediaController(
         var media = mediaId is null ? post?.Cover : post?.Media.FirstOrDefault(x => x.Id == mediaId);
         if (post is null || media is null)
         {
-            return NotFound();
+            return Missing(await ViewerAsync(cancellationToken));
         }
 
         var cacheControl = PostCacheControl;
@@ -85,10 +93,10 @@ public sealed class MediaController(
         {
             // Followers-only media is readable by its owner and approved followers, private media only by its
             // owner, and neither is ever cached by shared caches.
-            var viewer = await authService.GetUserFromBearerTokenAsync(Request.Headers.Authorization.ToString(), cancellationToken);
+            var viewer = await ViewerAsync(cancellationToken);
             if (!post.Visibility.CanOpen(await follows.AudienceAsync(post.OwnerId, viewer?.Id, cancellationToken)))
             {
-                return NotFound();
+                return Missing(viewer);
             }
 
             cacheControl = PrivateCacheControl;
@@ -127,6 +135,9 @@ public sealed class MediaController(
 
         return await StreamAsync(media.ObjectKey, media.ContentType, cacheControl, cancellationToken);
     }
+
+    private Task<AuthUser?> ViewerAsync(CancellationToken cancellationToken) =>
+        authService.GetUserFromBearerTokenAsync(Request.Headers.Authorization.ToString(), cancellationToken);
 
     // The owner asked for a watermark, so the original isn't served in its place. Never cached, so the image shows as
     // soon as a copy can be made.
