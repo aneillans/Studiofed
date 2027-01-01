@@ -1,5 +1,9 @@
 import { useEffect, useRef } from 'react';
 
+// While a page's script loads, React keeps the one before it in the document, hidden.
+const shown = element => element.checkVisibility?.() ?? true;
+const find = selector => [...document.querySelectorAll(selector)].find(shown);
+
 // Moves focus to a page's heading when another page opens, as a browser does on loading one: a screen reader then reads
 // where it is, and Tab carries on from there. A heading that's still to load gets it when it comes, unless the person
 // has moved on. Focus on something in the page that's still there (a link to the next photo, say) is left alone.
@@ -9,11 +13,12 @@ export function useFocusOnNavigation(pathname) {
   useEffect(() => {
     if (previous.current === pathname) return undefined;
     previous.current = pathname;
-    if (document.activeElement?.closest('main')) return undefined;
+    const inPage = document.activeElement?.closest('main');
+    if (inPage && shown(inPage)) return undefined;
 
     let placed = null;
     function place() {
-      const found = document.querySelector('main h1') ?? document.querySelector('main');
+      const found = find('main h1') ?? find('main');
       if (!found || found === placed) return;
       found.tabIndex = -1;
       found.focus({ preventScroll: true });

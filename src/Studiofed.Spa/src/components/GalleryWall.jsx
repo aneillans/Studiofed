@@ -28,11 +28,19 @@ function GalleryTile({ post, index, columnWidth, token, showAuthor, showVisibili
   const text = sensitivity.hideText ? `CW · ${sensitivity.warning}` : post.caption;
   // Hidden media has no image to take its height from, so it keeps the square Masonry placed it as.
   const sized = hasDimensions(post) || post.mediaHidden;
+  const visibility = !post.boostedBy && showVisibility && post.visibility && post.visibility !== 'Public' ? visibilityLabel(formatVisibility(post.visibility)) : '';
+  // Replaces what's in the link for a screen reader, so it has what the badges say.
+  const label = [
+    postLabel(post, sensitivity),
+    post.mediaCount > 1 && `${post.mediaCount} images`,
+    post.boostedBy && `boosted, by @${post.username}`,
+    visibility,
+  ].filter(Boolean).join(', ');
   return (
     <Link
       to={postPath(post)}
       className="gallery-tile"
-      aria-label={postLabel(post, sensitivity)}
+      aria-label={label}
       {...hover}
     >
       <div
@@ -62,9 +70,7 @@ function GalleryTile({ post, index, columnWidth, token, showAuthor, showVisibili
             <svg width="12" height="12" aria-hidden="true"><use href="#i-boost" /></svg> @{post.username}
           </span>
         )}
-        {!post.boostedBy && showVisibility && post.visibility && post.visibility !== 'Public' && (
-          <span className="gallery-badge">{visibilityLabel(formatVisibility(post.visibility))}</span>
-        )}
+        {visibility && <span className="gallery-badge">{visibility}</span>}
         {showAuthor && (
           <div className="photo__meta">
             {text && <strong>{text.slice(0, 40)}{text.length > 40 ? '…' : ''}</strong>}

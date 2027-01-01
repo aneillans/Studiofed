@@ -85,6 +85,35 @@ jobs:
       lint_command: npm run lint
       test_command: npm test
 
+  spa-browser:
+    name: SPA browser tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/Studiofed.Spa
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: src/Studiofed.Spa/package-lock.json
+
+      - run: npm ci
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm run build
+      - run: npm run test:browser
+
+      - name: Keep traces of failed tests
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: spa-browser-traces
+          path: src/Studiofed.Spa/test-results
+          retention-days: 7
+
   client:
     name: Client library build & test
     uses: aneillans/github-templates/.github/workflows/node-ci.yml@v1
@@ -111,7 +140,7 @@ jobs:
 
   images:
     name: Docker image
-    needs: [api, api-tests, spa, version]
+    needs: [api, api-tests, spa, spa-browser, version]
     permissions:
       contents: read
       packages: write

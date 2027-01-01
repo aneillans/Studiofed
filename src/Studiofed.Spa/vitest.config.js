@@ -13,6 +13,8 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     dir: '../../tests/Studiofed.Spa.Tests',
+    // Those in its browser folder are Playwright's.
+    include: ['**/*.test.{js,jsx}'],
     setupFiles: ['../../tests/Studiofed.Spa.Tests/setup.js'],
     restoreMocks: true,
     unstubGlobals: true

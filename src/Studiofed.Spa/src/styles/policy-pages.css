@@ -142,7 +142,7 @@
   font-size: 0.9rem;
 }
 
-.register-agreement a { color: var(--accent); }
+.register-agreement a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 
 /* Small links to the policies under the navigation rail and the sign-in form. */
 .policy-links {

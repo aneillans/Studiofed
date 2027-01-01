@@ -20,7 +20,7 @@ function PolicyNav({ current }) {
     ['/terms-of-service', 'Terms of service'],
   ];
   return (
-    <nav className="policy-nav" aria-label="Server policies">
+    <nav className="policy-nav" aria-label="About this server">
       {links.map(([to, label]) => (
         <Link key={to} to={to} className={`chip${current === to ? ' is-on' : ''}`} aria-current={current === to ? 'page' : undefined}>{label}</Link>
       ))}
