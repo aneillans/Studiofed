@@ -16,6 +16,9 @@ namespace Studiofed.Web.Services;
 /// </summary>
 public static class RemoteActorIds
 {
+    // Keeps the locks on handles apart from other advisory locks of two numbers. Those of ClusterLock have one.
+    private const int MoveLock = 1;
+
     /// <summary>
     /// A context of its own on the same database, so nothing half done is left in the caller's to be saved with
     /// something else, and nothing the caller is working on is lost.
@@ -43,6 +46,14 @@ public static class RemoteActorIds
     {
         await using var db = NewContext(caller);
         await using var transaction = db.Database.IsNpgsql() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+
+        // One move of an actor at a time, by its handle as the ids differ: other requests that meet the change wait, and
+        // find it done.
+        if (transaction is not null)
+        {
+            var handle = $"{actor.Username}@{actor.Domain}".ToLowerInvariant();
+            await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({MoveLock}, hashtext({handle}))", cancellationToken);
+        }
 
         // Locked, so a post or follow being saved for either row waits, rather than being removed along with it.
         var newUri = actor.Uri;

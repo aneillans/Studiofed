@@ -8,6 +8,7 @@ using Studiofed.Web.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 
 namespace Studiofed.Web.Tests;
 
@@ -610,6 +611,71 @@ public sealed class FederationHttpTests
         db.ChangeTracker.Clear();
         Assert.Equal(Carol, Assert.Single(db.RemoteActors).Uri);
         Assert.Equal(Carol, Assert.Single(db.LikeActivities).RemoteActorId);
+    }
+
+    [Fact]
+    public async Task Actor_StoredByAnotherRequestMeanwhile_IsThatOne_AndTheCallersChangesAreKept()
+    {
+        var before = new SaveHook();
+        var db = Hooked(before);
+        var stored = new RemoteActor { Uri = Carol, Username = "carol", Domain = "remote.example", Inbox = $"{Carol}/inbox" };
+        before.Saving = context =>
+        {
+            if (!context.ChangeTracker.Entries<RemoteActor>().Any(x => x.State == EntityState.Added))
+            {
+                return;
+            }
+
+            before.Saving = null;
+            using var other = RemoteActorIds.NewContext((AppDbContext)context);
+            other.RemoteActors.Add(stored);
+            other.SaveChanges();
+            throw new DbUpdateException("refused", new PostgresException("refused", "ERROR", "ERROR", PostgresErrorCodes.UniqueViolation));
+        };
+        db.LocalUsers.Add(new LocalUser { Username = "alice" });
+
+        var actor = await Actors(db, new Web().Page(Carol, Actor(Carol, "KEY"), ActivityJson)).GetAsync(Carol);
+
+        Assert.Equal(stored.Id, actor!.Id);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.Equal(stored.Id, Assert.Single(db.RemoteActors).Id);
+        Assert.Equal("alice", Assert.Single(db.LocalUsers).Username);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Actor_WhoseRowIsMergedWhileItsFetched_IsTheOneThatStays(bool newInbox)
+    {
+        var before = new SaveHook();
+        var db = Hooked(before);
+        var (row, kept) = (new RemoteActor { Uri = Carol, Username = "carol", Domain = "remote.example", Inbox = newInbox ? "https://remote.example/old" : $"{Carol}/inbox" }, OldRow());
+        db.RemoteActors.Add(row);
+        await db.SaveChangesAsync();
+        before.Saving = context =>
+        {
+            before.Saving = null;
+            using var other = RemoteActorIds.NewContext((AppDbContext)context);
+            other.RemoteActors.Remove(other.RemoteActors.Single());
+            other.SaveChanges();
+            kept.Uri = Carol;
+            other.RemoteActors.Add(kept);
+            other.SaveChanges();
+        };
+        var actors = Actors(db, new Web().Page(Carol, Actor(Carol, "KEY"), ActivityJson));
+
+        // With a new inbox it's all in one transaction, which only Postgres has.
+        if (newInbox)
+        {
+            await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => actors.GetAsync(Carol, refresh: true));
+            Assert.Empty(db.ChangeTracker.Entries<RemoteActor>());
+            return;
+        }
+
+        Assert.Equal(kept.Id, (await actors.GetAsync(Carol, refresh: true))!.Id);
+        db.ChangeTracker.Clear();
+        Assert.Equal(kept.Id, Assert.Single(db.RemoteActors).Id);
     }
 
     [Fact]
