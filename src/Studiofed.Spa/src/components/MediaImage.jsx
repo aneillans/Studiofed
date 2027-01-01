@@ -15,6 +15,26 @@ function fittingWidth(shown, max) {
   return Math.min(fits, max);
 }
 
+// Stands in for an image that couldn't be loaded. Small ones (in a grid, or a link) show an icon, with the words for
+// screen readers; `detailed` ones say it. An empty alt means the image is decorative or covered, so nothing is said of it.
+function MediaFailed({ alt, missing, onRetry, detailed }) {
+  const text = missing ? 'This image isn’t available any more.' : 'This image couldn’t be loaded.';
+  const icon = <svg aria-hidden="true"><use href="#i-image" /></svg>;
+  if (!detailed) {
+    return alt
+      ? <span className="media-failed" role="img" aria-label={`${alt} (${text})`} title={text}>{icon}</span>
+      : <span className="media-failed" aria-hidden="true">{icon}</span>;
+  }
+  return (
+    <span className="media-failed">
+      {icon}
+      <span>{text}</span>
+      {alt && <span className="media-failed__alt">{alt}</span>}
+      {onRetry && <button className="btn btn--sm" type="button" onClick={onRetry}>Try again</button>}
+    </span>
+  );
+}
+
 // Public and unlisted media loads directly, letting the browser pick a rendition from srcset using `sizes`.
 // Restricted media (followers-only / private) needs the owner's bearer token, which an <img> tag cannot send,
 // so one rendition is fetched and shown from a blob URL: the smallest that fills the image's box, at most `width`.
@@ -22,8 +42,10 @@ function fittingWidth(shown, max) {
 // With a blurHash, its blurred picture shows behind the image until the image has loaded.
 // An animated image shows its first frame (the ordinary renditions) until `playing`, then its moving copy, which
 // only comes in two widths (ANIMATED_WIDTHS). With `video` (a GIF another server sent as an MP4) it's a LoopingVideo.
+// An image that can't be loaded is replaced by a note saying so, with its alt text: see MediaFailed. Set `retry` where
+// there's room for a button to try again, and not inside a link.
 // `title` is the hover tooltip, usually the alt text; leave it out where the alt text should stay unseen.
-export function MediaImage({ url, alt, title, restricted = false, token = '', loading, sizes = '100vw', width = 960, blurHash, playing = false, video = false }) {
+export function MediaImage({ url, alt, title, restricted = false, token = '', loading, sizes = '100vw', width = 960, blurHash, playing = false, video = false, retry = false }) {
   const [blobUrl, setBlobUrl] = useState('');
   // The blob on screen stays until its replacement (the moving copy, say) has arrived, then is released.
   const shownBlob = useRef('');
@@ -37,6 +59,9 @@ export function MediaImage({ url, alt, title, restricted = false, token = '', lo
   const near = useNearViewport(element, { enabled: lazy && Boolean(url) });
   const ready = fetches && (!lazy || near);
   const [fetchWidth, setFetchWidth] = useState(null);
+  // The last failure: { url, missing }, missing when the server says the image isn't there.
+  const [failure, setFailure] = useState(null);
+  const [attempt, setAttempt] = useState(0);
 
   // Measured once, when it's time to fetch: the box the placeholder takes is the box the image will fill.
   useEffect(() => {
@@ -50,38 +75,53 @@ export function MediaImage({ url, alt, title, restricted = false, token = '', lo
 
     const source = playing ? animatedUrlAt(url, fetchWidth) : mediaUrlAt(url, fetchWidth);
     fetch(source, { headers: { Authorization: `Bearer ${token}` } })
-      .then(res => (res.ok ? res.blob() : null))
+      .then(res => {
+        if (res.ok) return res.blob();
+        throw Object.assign(new Error(`Request failed (${res.status})`), { status: res.status });
+      })
       .then(blob => {
-        if (!blob || cancelled) return;
+        if (cancelled) return;
         const previous = shownBlob.current;
         shownBlob.current = URL.createObjectURL(blob);
         setBlobUrl(shownBlob.current);
         if (previous) URL.revokeObjectURL(previous);
       })
-      .catch(() => {});
+      .catch(err => {
+        // With a picture on screen already, that stays.
+        if (!cancelled && !shownBlob.current) setFailure({ url, missing: err.status === 404 || err.status === 410 });
+      });
 
     return () => { cancelled = true; };
-  }, [ready, url, token, fetchWidth, playing]);
+  }, [ready, url, token, fetchWidth, playing, attempt]);
 
   useEffect(() => () => {
     if (shownBlob.current) URL.revokeObjectURL(shownBlob.current);
   }, []);
 
   if (!url) return null;
-  if (video) return <LoopingVideo url={url} alt={alt} title={title} playing={playing} blurHash={blurHash} lazy={lazy} />;
+  if (failure?.url === url) {
+    const tryAgain = () => {
+      setFailure(null);
+      setAttempt(n => n + 1);
+    };
+    return <MediaFailed alt={alt} missing={failure.missing} onRetry={retry && !failure.missing ? tryAgain : null} detailed={retry} />;
+  }
+  // The browser doesn't say why an image it loads itself failed.
+  const onError = () => setFailure({ url, missing: false });
+  if (video) return <LoopingVideo url={url} alt={alt} title={title} playing={playing} blurHash={blurHash} lazy={lazy} onError={onError} />;
   const placeholder = loadedUrl === url ? null : blurHashUrl(blurHash);
   const style = placeholder ? { backgroundImage: `url(${placeholder})`, backgroundSize: '100% 100%' } : undefined;
   const onLoad = () => setLoadedUrl(url);
   if (!restricted && lazy && !near) return <img ref={setElement} src={placeholder || BLANK} alt="" aria-hidden="true" />;
   if (!restricted) {
     // Remote images: no srcset (there's one size), and no referrer sent to the other server.
-    if (isExternalUrl(url)) return <img src={url} alt={alt} title={title} loading={loading} decoding="async" referrerPolicy="no-referrer" style={style} onLoad={onLoad} />;
+    if (isExternalUrl(url)) return <img src={url} alt={alt} title={title} loading={loading} decoding="async" referrerPolicy="no-referrer" style={style} onLoad={onLoad} onError={onError} />;
     if (playing) {
       const moving = Math.min(width, ANIMATED_WIDTHS[ANIMATED_WIDTHS.length - 1]);
-      return <img src={animatedUrlAt(url, moving)} srcSet={animatedSrcSet(url)} sizes={sizes} alt={alt} title={title} decoding="async" style={style} onLoad={onLoad} />;
+      return <img src={animatedUrlAt(url, moving)} srcSet={animatedSrcSet(url)} sizes={sizes} alt={alt} title={title} decoding="async" style={style} onLoad={onLoad} onError={onError} />;
     }
-    return <img src={mediaUrlAt(url, width)} srcSet={mediaSrcSet(url)} sizes={sizes} alt={alt} title={title} loading={loading} decoding="async" style={style} onLoad={onLoad} />;
+    return <img src={mediaUrlAt(url, width)} srcSet={mediaSrcSet(url)} sizes={sizes} alt={alt} title={title} loading={loading} decoding="async" style={style} onLoad={onLoad} onError={onError} />;
   }
-  if (blobUrl) return <img src={blobUrl} alt={alt} title={title} decoding="async" style={style} onLoad={onLoad} />;
+  if (blobUrl) return <img src={blobUrl} alt={alt} title={title} decoding="async" style={style} onLoad={onLoad} onError={onError} />;
   return <img ref={setElement} src={placeholder || BLANK} alt="" aria-hidden="true" />;
 }

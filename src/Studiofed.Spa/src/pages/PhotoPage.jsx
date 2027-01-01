@@ -237,6 +237,7 @@ export function PhotoPage({ remote = false }) {
                     width={2400}
                     playing={playback.playing}
                     video={image.kind === 'gif'}
+                    retry={!sensitivity.hideMedia}
                   />
                 </SensitiveCover>
               )}
