@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { finishSecondFactor } from '../api/twoFactor';
+import { secondFactorInput } from '../utils/secondFactorInput';
 
 // The second sign-in step: a code from the authenticator app, a recovery code, or the passkey.
 // prompt is { challenge, methods, passkeyOptions } from the password step.
@@ -35,9 +36,7 @@ export function SecondFactorForm({ prompt, onSignedIn, onCancel }) {
         <input
           className="input"
           id="second-factor-code"
-          type="text"
-          inputMode={hasApp ? 'numeric' : 'text'}
-          autoComplete="one-time-code"
+          {...secondFactorInput}
           autoFocus={!hasPasskey}
           value={code}
           onChange={e => setCode(e.target.value)}
