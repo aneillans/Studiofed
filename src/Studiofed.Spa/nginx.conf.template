@@ -51,6 +51,15 @@ server {
     include /etc/nginx/conf.d/snippets/page-headers.conf;
   }
 
+  # Scripts and styles, named after their content. One from before an update has to be a 404 rather than index.html, so
+  # a tab that's still open can tell and reload (src/pages/lazyPages.js).
+  location /assets/ {
+    root /usr/share/nginx/html;
+    try_files $uri =404;
+    add_header Cache-Control "public, max-age=31536000, immutable";
+    include /etc/nginx/conf.d/snippets/page-headers.conf;
+  }
+
   # Written at container start (API address, version), so caches must not keep an old copy.
   location = /env-config.js {
     root /usr/share/nginx/html;
