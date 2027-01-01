@@ -559,6 +559,14 @@ public static class RemoteActorIds
             post.RemoteActorId = to.Id;
         }
 
+        // Apps know the account by either key.
+        foreach (var alias in await db.RemoteActorAliases.Where(x => x.RemoteActorId == from.Id).ToListAsync(cancellationToken))
+        {
+            alias.RemoteActorId = to.Id;
+        }
+
+        db.RemoteActorAliases.Add(new RemoteActorAlias { Id = from.Id, RemoteActorId = to.Id });
+
         var follows = await db.RemoteFollows.IgnoreQueryFilters().Where(x => x.RemoteActorId == from.Id || x.RemoteActorId == to.Id).ToListAsync(cancellationToken);
         foreach (var follow in follows.Where(x => x.RemoteActorId == from.Id).ToList())
         {

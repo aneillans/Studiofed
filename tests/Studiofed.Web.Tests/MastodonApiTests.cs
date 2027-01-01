@@ -602,6 +602,44 @@ public sealed class MastodonApiTests
     }
 
     [Fact]
+    public async Task ARemoteAccount_IsFoundByTheIdsOfRowsMergedIntoIts()
+    {
+        const string current = "https://remote.example/ap/carol";
+        var db = TestInbox.NewDb();
+        var alice = AddUser(db, "alice");
+        var rows = new[] { "first", "second", current }
+            .Select(x => new RemoteActor { Uri = x, Username = "carol", Domain = "remote.example", Inbox = "https://remote.example/inbox" }).ToArray();
+        db.AddRange(rows);
+        db.RemotePosts.Add(new RemotePost { RemoteActorId = rows[2].Id, Uri = "https://remote.example/notes/1", Media = [new RemotePostMedia { Url = "https://remote.example/a.jpg" }] });
+        db.RemoteFollows.Add(new RemoteFollow { LocalUserId = alice.Id, RemoteActorId = rows[2].Id, State = RemoteFollowState.Accepted, FollowActivityId = "https://studiofed.example/follows/1" });
+        await db.SaveChangesAsync();
+
+        // The newest row goes into the second, and that into the first.
+        foreach (var (old, uri) in new[] { ("second", current), ("first", current) })
+        {
+            await RemoteActorIds.MoveAsync(db, old, new RemoteActor { Uri = uri, Username = "carol", Domain = "remote.example", Inbox = "https://remote.example/inbox" },
+                new ActivityPubService(InteractionKit.Options()), null, []);
+            db.ChangeTracker.Clear();
+        }
+
+        var kept = Assert.Single(db.RemoteActors).Id;
+        Assert.Equal(rows[0].Id, kept);
+        foreach (var id in rows.Select(x => x.Id))
+        {
+            Assert.Equal(kept.ToString(), Json(await Accounts(db, alice).Get(id, default)).GetProperty("id").GetString());
+            Assert.Single(JsonArray(await Accounts(db, alice).Statuses(id, cancellationToken: default)));
+            // An app matches the answer by the id it asked for.
+            var relationship = Json(await Accounts(db, alice, $"?id[]={id}").Relationships(default))[0];
+            Assert.Equal(id.ToString(), relationship.GetProperty("id").GetString());
+            Assert.True(relationship.GetProperty("following").GetBoolean());
+        }
+
+        // They go with the account.
+        await RemoteActors.RemoveAsync(db, await db.RemoteActors.SingleAsync());
+        Assert.Equal(StatusCodes.Status404NotFound, ((ObjectResult)await Accounts(db, alice).Get(rows[2].Id, default)).StatusCode);
+    }
+
+    [Fact]
     public async Task AccountStatuses_ForLocalAndRemoteAccounts_AndPinnedIsEmpty()
     {
         var db = TestInbox.NewDb();

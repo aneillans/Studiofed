@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261226115924_DeliveryRecipients";
+    public override string LastMigrationId => "20270101203041_RemoteActorAliases";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1682,6 +1682,21 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("RemoteActors");
             });
 
+        modelBuilder.Entity("Studiofed.Web.Models.RemoteActorAlias", b =>
+            {
+                b.Property<Guid>("Id")
+                    .HasColumnType("uuid");
+
+                b.Property<Guid>("RemoteActorId")
+                    .HasColumnType("uuid");
+
+                b.HasKey("Id");
+
+                b.HasIndex("RemoteActorId");
+
+                b.ToTable("RemoteActorAliases");
+            });
+
         modelBuilder.Entity("Studiofed.Web.Models.RemoteBoost", b =>
             {
                 b.Property<Guid>("Id")
@@ -2487,6 +2502,17 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsRequired();
 
                 b.Navigation("LocalUser");
+            });
+
+        modelBuilder.Entity("Studiofed.Web.Models.RemoteActorAlias", b =>
+            {
+                b.HasOne("Studiofed.Web.Models.RemoteActor", "RemoteActor")
+                    .WithMany()
+                    .HasForeignKey("RemoteActorId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("RemoteActor");
             });
 
         modelBuilder.Entity("Studiofed.Web.Models.RemoteBoost", b =>
