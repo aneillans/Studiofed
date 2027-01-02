@@ -208,7 +208,7 @@ public sealed class FederationOutputTests
         await delivery.DeliverPendingAsync();
 
         var update = await db.FederatedActivities.SingleAsync(x => x.Type == "Update");
-        var payload = JsonDocument.Parse(update.PayloadJson).RootElement;
+        var payload = JsonElement.Parse(update.PayloadJson);
         Assert.Equal($"{Base}/users/alice", payload.GetProperty("actor").GetString());
         Assert.Equal($"{Base}/users/alice", payload.GetProperty("object").GetProperty("id").GetString());
         Assert.True(payload.TryGetProperty("@context", out _));
@@ -227,7 +227,7 @@ public sealed class FederationOutputTests
     public void EveryBuiltDocument_StartsWithAContext_WhenStoredForDelivery(string builder)
     {
         var stored = JsonSerializer.Serialize(Build(builder));
-        var root = JsonDocument.Parse(stored).RootElement;
+        var root = JsonElement.Parse(stored);
 
         AssertContext(root);
         Assert.StartsWith("{\"@context\":", stored);
@@ -353,7 +353,7 @@ public sealed class FederationOutputTests
             @object = $"{Base}/actor"
         }));
 
-        var answer = JsonDocument.Parse((await db.FederatedActivities.SingleAsync()).PayloadJson).RootElement;
+        var answer = JsonElement.Parse((await db.FederatedActivities.SingleAsync()).PayloadJson);
         AssertContext(answer);
         Assert.Equal($"{Base}/actor", answer.GetProperty("actor").GetString());
     }

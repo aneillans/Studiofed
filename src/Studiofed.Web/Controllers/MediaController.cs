@@ -209,13 +209,11 @@ public sealed class MediaController(
         Response.Headers[HeaderNames.CacheControl] = cacheControl;
         Response.Headers["X-Content-Type-Options"] = "nosniff";
 
-        EntityTagHeaderValue.TryParse(media.ETag, out var entityTag);
-
         return new FileStreamResult(media.Content, inline ? contentType : "application/octet-stream")
         {
             FileDownloadName = inline ? null : Path.GetFileName(objectKey),
             LastModified = media.LastModified,
-            EntityTag = entityTag
+            EntityTag = EntityTagHeaderValue.TryParse(media.ETag, out var entityTag) ? entityTag : null
         };
     }
 

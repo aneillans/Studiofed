@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -559,7 +560,7 @@ public sealed class MastodonInteropTests
         again.HttpContext.SignedBy(Frank);
 
         Assert.IsType<AcceptedResult>(await again.RelayInbox(CancellationToken.None));
-        Assert.Equal("Follow", JsonDocument.Parse(Assert.Single(relay.Processed)).RootElement.GetProperty("type").GetString());
+        Assert.Equal("Follow", JsonElement.Parse(Assert.Single(relay.Processed)).GetProperty("type").GetString());
     }
 
     // ---- helpers ----
@@ -624,10 +625,10 @@ public sealed class MastodonInteropTests
                 "content-digest" => contentDigest,
                 _ => throw new ArgumentException(name)
             };
-            lines.Append($"\"{name}\": {value}\n");
+            lines.Append(CultureInfo.InvariantCulture, $"\"{name}\": {value}\n");
         }
 
-        lines.Append($"\"@signature-params\": {parameters}");
+        lines.Append(CultureInfo.InvariantCulture, $"\"@signature-params\": {parameters}");
         var data = Encoding.UTF8.GetBytes(lines.ToString());
         var signature = alg == "rsa-pss-sha512"
             ? rsa.SignData(data, HashAlgorithmName.SHA512, RSASignaturePadding.Pss)

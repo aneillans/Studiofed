@@ -223,7 +223,7 @@ public sealed class HardeningTests
         await db.SaveChangesAsync();
         var context = new DefaultHttpContext();
         context.SignedBy("https://relay.example/actor");
-        var activity = JsonDocument.Parse("""{"type":"Create","actor":"https://remote.example/users/carol"}""").RootElement;
+        var activity = JsonElement.Parse("""{"type":"Create","actor":"https://remote.example/users/carol"}""");
 
         // Not a relay: what it sends counts as forwarded, applied only once the actor's server confirms it.
         Assert.Equal(InboxSender.Forwarded, await TestInbox.Trust(db).ClassifyAsync(context, activity));

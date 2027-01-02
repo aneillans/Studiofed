@@ -37,6 +37,7 @@ RUN rm -rf /usr/local/lib/*.a /usr/local/lib/pkgconfig /usr/local/lib/cmake \
 FROM mcr.microsoft.com/dotnet/sdk:11.0-alpine3.25 AS build
 WORKDIR /src
 
+COPY ["Directory.Build.props", ".editorconfig", "./"]
 COPY ["src/Studiofed.Web/Studiofed.Web.csproj", "src/Studiofed.Web/"]
 RUN dotnet restore "src/Studiofed.Web/Studiofed.Web.csproj"
 

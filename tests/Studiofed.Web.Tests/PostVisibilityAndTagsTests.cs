@@ -77,7 +77,7 @@ public sealed class PostVisibilityAndTagsTests
         await harness.With(post).UpdatePostAsync(NewRequest(), post, new PostEdits(Caption: "Now with #Grain"));
 
         Assert.Equal(["film", "grain"], post.Tags);
-        var note = JsonDocument.Parse(harness.Activities.Outbound.Last(a => a.DestinationInbox is null).PayloadJson).RootElement.GetProperty("object");
+        var note = JsonElement.Parse(harness.Activities.Outbound.Last(a => a.DestinationInbox is null).PayloadJson).GetProperty("object");
         Assert.Contains("class=\"mention hashtag\" rel=\"tag\">#<span>Grain</span></a>", note.GetProperty("content").GetString());
         Assert.Contains("/explore?tag=grain", note.GetProperty("content").GetString());
     }
@@ -145,8 +145,8 @@ public sealed class PostVisibilityAndTagsTests
         Assert.Equal((true, "Needles"), (warned.Sensitive, warned.ContentWarning));
         Assert.Equal((false, (string?)null), (plain.Sensitive, plain.ContentWarning));
         Assert.Equal((true, (string?)null), (flagged.Sensitive, flagged.ContentWarning));
-        var note = JsonDocument.Parse(harness.Activities.Outbound.First(a => a.DestinationInbox is null && a.ActivityId == $"{warned.Id}:create").PayloadJson)
-            .RootElement.GetProperty("object");
+        var note = JsonElement.Parse(harness.Activities.Outbound.First(a => a.DestinationInbox is null && a.ActivityId == $"{warned.Id}:create").PayloadJson)
+            .GetProperty("object");
         Assert.Equal("Needles", note.GetProperty("summary").GetString());
         Assert.True(note.GetProperty("sensitive").GetBoolean());
     }
@@ -217,7 +217,7 @@ public sealed class PostVisibilityAndTagsTests
         Assert.All(post.Media, m => Assert.Equal(post.Id, m.PostId));
         Assert.Equal(3, harness.Renditions.Queued.Count);
         var create = Assert.Single(harness.Activities.Outbound, a => a.DestinationInbox is null);
-        Assert.Equal(3, JsonDocument.Parse(create.PayloadJson).RootElement.GetProperty("object").GetProperty("attachment").GetArrayLength());
+        Assert.Equal(3, JsonElement.Parse(create.PayloadJson).GetProperty("object").GetProperty("attachment").GetArrayLength());
     }
 
     [Fact]
@@ -561,7 +561,7 @@ public sealed class PostVisibilityAndTagsTests
 
         await harness.With(post).UpdatePostAsync(NewRequest(), post, new PostEdits(Caption: "edited"));
 
-        var update = JsonDocument.Parse(harness.Activities.Outbound.First(a => a.Type == "Update").PayloadJson).RootElement;
+        var update = JsonElement.Parse(harness.Activities.Outbound.First(a => a.Type == "Update").PayloadJson);
         Assert.Equal("Update", update.GetProperty("type").GetString());
         Assert.Equal("<p>edited</p>", update.GetProperty("object").GetProperty("content").GetString());
         Assert.Equal(post.UpdatedUtc, update.GetProperty("object").GetProperty("updated").GetDateTimeOffset());
@@ -575,7 +575,7 @@ public sealed class PostVisibilityAndTagsTests
 
         await harness.With(post).UpdatePostAsync(NewRequest(), post, new PostEdits(Visibility: PostVisibility.Private));
 
-        var delete = JsonDocument.Parse(harness.Activities.Outbound.First().PayloadJson).RootElement;
+        var delete = JsonElement.Parse(harness.Activities.Outbound.First().PayloadJson);
         Assert.Contains("https://www.w3.org/ns/activitystreams#Public", delete.GetProperty("to").EnumerateArray().Select(x => x.GetString()));
         Assert.Equal("Tombstone", delete.GetProperty("object").GetProperty("type").GetString());
         Assert.Equal($"https://gallery.example/posts/{post.Id}", delete.GetProperty("object").GetProperty("id").GetString());

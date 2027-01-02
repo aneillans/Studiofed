@@ -1,0 +1,11 @@
+<Project>
+
+  <PropertyGroup>
+    <!-- .editorconfig turns off the rules that don't suit this code. -->
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- A newly published advisory about a package shouldn't stop the build: CI reports those on their own. -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
+  </PropertyGroup>
+
+</Project>

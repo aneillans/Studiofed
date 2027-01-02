@@ -1,3 +1,4 @@
+using System.Globalization;
 using Studiofed.Web.Data;
 using Studiofed.Web.Models;
 using Studiofed.Web.Services;
@@ -332,7 +333,7 @@ public sealed class RepositoryQueryTests
         var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
         var alice = new LocalUser { Username = "alice" };
         db.LocalUsers.Add(alice);
-        var start = DateTimeOffset.Parse("2026-01-01T00:00:00Z");
+        var start = DateTimeOffset.Parse("2026-01-01T00:00:00Z", CultureInfo.InvariantCulture);
         for (var i = 0; i < 5; i++)
         {
             db.ImagePosts.Add(new ImagePost { OwnerId = alice.Id, Caption = $"p{i}", CreatedUtc = start.AddMinutes(i) });

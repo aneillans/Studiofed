@@ -18,7 +18,7 @@ public static class PixelfedSource
     /// Nothing about other accounts, likes, follows or the server is read.
     /// </param>
     public static async Task<PixelfedData> ReadAsync(
-        DbConnection connection, IReadOnlyCollection<string>? usernames, CancellationToken cancellationToken = default, bool postsOnly = false)
+        DbConnection connection, IReadOnlyCollection<string>? usernames, bool postsOnly = false, CancellationToken cancellationToken = default)
     {
         if (connection.State != System.Data.ConnectionState.Open)
         {

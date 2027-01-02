@@ -85,7 +85,7 @@ public sealed class BrandingTests
 
         Assert.Null(error);
         Assert.Equal((null, null), (saved!.ContactUsername, saved.ContactEmail));
-        Assert.DoesNotContain(await db.InstanceSettings.Select(x => x.Key).ToListAsync(), k => k.StartsWith("branding.contact"));
+        Assert.DoesNotContain(await db.InstanceSettings.Select(x => x.Key).ToListAsync(), k => k.StartsWith("branding.contact", StringComparison.Ordinal));
     }
 
     [Theory]

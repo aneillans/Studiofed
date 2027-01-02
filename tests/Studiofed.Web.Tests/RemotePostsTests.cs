@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Studiofed.Web.Controllers;
 using Studiofed.Web.Data;
@@ -164,7 +165,7 @@ public sealed class RemotePostsTests
         edited["updated"] = "2026-12-01T10:00:00Z";
         remote.Objects["https://remote.example/notes/1"] = edited.ToJsonString();
         await posts.RefreshAsync("https://remote.example/notes/1");
-        Assert.Equal(DateTimeOffset.Parse("2026-12-01T10:00:00Z"), (await db.RemotePosts.AsNoTracking().SingleAsync()).UpdatedUtc);
+        Assert.Equal(DateTimeOffset.Parse("2026-12-01T10:00:00Z", CultureInfo.InvariantCulture), (await db.RemotePosts.AsNoTracking().SingleAsync()).UpdatedUtc);
     }
 
     [Fact]
@@ -683,7 +684,7 @@ public sealed class RemotePostsTests
         // The first edit arrives last. It had no images, which would remove the post.
         await posts.HandleAsync(Activity("Update", Carol, Edited("first", "2026-12-01T09:59:59Z", images: 0)), false);
         var post = await db.RemotePosts.AsNoTracking().SingleAsync();
-        Assert.Equal(("second", DateTimeOffset.Parse("2026-12-01T10:00:00Z")), (post.Content, post.OriginUpdatedUtc));
+        Assert.Equal(("second", DateTimeOffset.Parse("2026-12-01T10:00:00Z", CultureInfo.InvariantCulture)), (post.Content, post.OriginUpdatedUtc));
 
         // One from the same second counts, as does a later one, and one that gives no time.
         await posts.HandleAsync(Activity("Update", Carol, Edited("same second", "2026-12-01T10:00:00Z")), false);
@@ -691,7 +692,7 @@ public sealed class RemotePostsTests
         await posts.HandleAsync(Activity("Update", Carol, Edited("third", "2026-12-01T12:00:00+01:00")), false);
         await posts.HandleAsync(Activity("Update", Carol, Edited("undated", null)), false);
         post = await db.RemotePosts.AsNoTracking().SingleAsync();
-        Assert.Equal(("undated", DateTimeOffset.Parse("2026-12-01T11:00:00Z")), (post.Content, post.OriginUpdatedUtc));
+        Assert.Equal(("undated", DateTimeOffset.Parse("2026-12-01T11:00:00Z", CultureInfo.InvariantCulture)), (post.Content, post.OriginUpdatedUtc));
     }
 
     [Fact]
@@ -1595,7 +1596,7 @@ public sealed class RemotePostsTests
         return [.. JsonSerializer.SerializeToElement(result.Value, JsonSerializerOptions.Web).EnumerateArray()];
     }
 
-    private static string? Caption(JsonElement post) => post.GetProperty("caption").GetString() is { } c && c.StartsWith("Golden") ? post.GetProperty("url").GetString()!.Split('/').Last() : post.GetProperty("caption").GetString();
+    private static string? Caption(JsonElement post) => post.GetProperty("caption").GetString() is { } c && c.StartsWith("Golden", StringComparison.Ordinal) ? post.GetProperty("url").GetString()!.Split('/').Last() : post.GetProperty("caption").GetString();
 
     private static ApiRemotePostsController RemoteApi(AppDbContext db, LocalUser? viewer, RemoteContentAccess access = RemoteContentAccess.Public)
         => new(db, new FixedViewer(viewer), TestLikes.For(db), TestBoosts.For(db), Microsoft.Extensions.Options.Options.Create(new FederationOptions { RemoteContentAccess = access }))

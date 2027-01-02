@@ -47,7 +47,7 @@ public sealed class WatermarkTests
     [Fact]
     public void Licenses_ReadAnObjectsLicense_AsAUriAListOrALink()
     {
-        static PhotoLicense? Read(string json) => PhotoLicenses.FromActivityPub(JsonDocument.Parse(json).RootElement);
+        static PhotoLicense? Read(string json) => PhotoLicenses.FromActivityPub(JsonElement.Parse(json));
 
         Assert.Equal(PhotoLicense.CcBySa, Read("""{"license":"https://creativecommons.org/licenses/by-sa/4.0"}"""));
         Assert.Equal(PhotoLicense.Cc0, Read("""{"license":["https://example.com/x","https://creativecommons.org/publicdomain/zero/1.0/"]}"""));

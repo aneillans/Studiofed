@@ -421,7 +421,7 @@ public sealed partial class RemoteActors(
 
     private async Task<List<OtherId>> OthersNamedAsync(RemoteActor actor, CancellationToken cancellationToken)
     {
-        var (username, domain, uri) = (actor.Username.ToLower(), actor.Domain, actor.Uri);
+        var (username, domain, uri) = (actor.Username.ToLowerInvariant(), actor.Domain, actor.Uri);
         return await db.RemoteActors.AsNoTracking()
             .Where(x => x.Username.ToLower() == username && x.Domain == domain && x.Uri != uri)
             .OrderBy(x => x.OldIdAskedUtc != null)

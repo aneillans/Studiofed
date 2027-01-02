@@ -1,3 +1,4 @@
+using System.Globalization;
 using Studiofed.Web.Data;
 using Studiofed.Web.Models;
 using Studiofed.Web.Options;
@@ -23,7 +24,7 @@ public sealed class EmailNotificationServiceTests
         await service.QueuePasswordResetAsync(
             new LocalUser { Username = "alice", Email = "alice@example.com" },
             "token-1",
-            DateTimeOffset.Parse("2026-07-08T12:00:00Z"));
+            DateTimeOffset.Parse("2026-07-08T12:00:00Z", CultureInfo.InvariantCulture));
 
         var message = Assert.Single(Queued(db));
         Assert.Equal("alice@example.com", message.Recipient);

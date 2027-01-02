@@ -400,7 +400,7 @@ public sealed class Follows(
 
     public Task<bool> IsApprovedFollowerAsync(string ownerUsername, Guid viewerId, CancellationToken cancellationToken = default)
     {
-        var lowered = ownerUsername.ToLower();
+        var lowered = ownerUsername.ToLowerInvariant();
         return db.FollowRequests.AnyAsync(x => x.LocalUser!.Username.ToLower() == lowered && x.FollowerUserId == viewerId && x.Approved && !x.Rejected, cancellationToken);
     }
 
@@ -444,7 +444,7 @@ public sealed class Follows(
 
     private async Task<FollowTarget?> LocalAsync(string username, CancellationToken cancellationToken)
     {
-        var lowered = username.ToLower();
+        var lowered = username.ToLowerInvariant();
         var user = await db.LocalUsers.FirstOrDefaultAsync(x => x.Username.ToLower() == lowered, cancellationToken);
         return user is null ? null : new FollowTarget(user, null);
     }

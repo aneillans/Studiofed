@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -101,9 +102,7 @@ public sealed class ActivityPubSignatureService : IActivityPubSignatureService
 
     public string CalculateDigest(string body)
     {
-        using var sha256 = SHA256.Create();
-        var bodyBytes = Encoding.UTF8.GetBytes(body);
-        var hashBytes = sha256.ComputeHash(bodyBytes);
+        var hashBytes = SHA256.HashData(Encoding.UTF8.GetBytes(body));
         return "SHA-256=" + Convert.ToBase64String(hashBytes);
     }
 
@@ -139,11 +138,11 @@ public sealed class ActivityPubSignatureService : IActivityPubSignatureService
     {
         var lines = new StringBuilder();
 
-        lines.AppendLine($"(request-target): {method.ToLower()} {path}");
-        lines.AppendLine($"host: {host.ToLowerInvariant()}");
-        lines.AppendLine($"date: {date}");
-        lines.AppendLine($"digest: {digest}");
-        lines.Append($"content-type: {contentType}");
+        lines.AppendLine(CultureInfo.InvariantCulture, $"(request-target): {method.ToLowerInvariant()} {path}");
+        lines.AppendLine(CultureInfo.InvariantCulture, $"host: {host.ToLowerInvariant()}");
+        lines.AppendLine(CultureInfo.InvariantCulture, $"date: {date}");
+        lines.AppendLine(CultureInfo.InvariantCulture, $"digest: {digest}");
+        lines.Append(CultureInfo.InvariantCulture, $"content-type: {contentType}");
 
         return lines.ToString();
     }

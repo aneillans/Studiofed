@@ -428,7 +428,7 @@ public sealed class MastodonEntities(AppDbContext db, PublicUrls urls, ILikes li
             emojis: Emojis(request, comment.Emojis));
     }
 
-    private object ReblogStatus(StatusReblog reblog, object status, bool reblogged, StatusContext context)
+    private static object ReblogStatus(StatusReblog reblog, object status, bool reblogged, StatusContext context)
     {
         return new
         {

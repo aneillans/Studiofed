@@ -27,7 +27,7 @@ public sealed class PostgresPublicProfiles(AppDbContext db) : IPublicProfiles
 {
     public async Task<PublicProfile?> FindAsync(string username, PostAudience audience, CancellationToken cancellationToken = default)
     {
-        var lowered = username.ToLower();
+        var lowered = username.ToLowerInvariant();
         var user = await db.LocalUsers.AsNoTracking().FirstOrDefaultAsync(x => x.Username.ToLower() == lowered, cancellationToken);
         if (user is null)
         {

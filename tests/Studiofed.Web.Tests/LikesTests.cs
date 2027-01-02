@@ -90,7 +90,7 @@ public sealed class LikesTests
         Assert.Equal(like.ActivityId, sent.ActivityId);
         Assert.StartsWith($"{Base}/users/alice#likes/", like.ActivityId);
 
-        var payload = JsonDocument.Parse(sent.PayloadJson).RootElement;
+        var payload = JsonElement.Parse(sent.PayloadJson);
         Assert.Equal("Like", payload.GetProperty("type").GetString());
         Assert.Equal(like.ActivityId, payload.GetProperty("id").GetString());
         Assert.Equal($"{Base}/users/alice", payload.GetProperty("actor").GetString());
@@ -113,7 +113,7 @@ public sealed class LikesTests
         var undo = await db.FederatedActivities.SingleAsync(x => x.Type == "Undo");
         Assert.Equal($"{Carol}/inbox", undo.DestinationInbox);
         Assert.Equal($"{likeId}/undo", undo.ActivityId);
-        var obj = JsonDocument.Parse(undo.PayloadJson).RootElement.GetProperty("object");
+        var obj = JsonElement.Parse(undo.PayloadJson).GetProperty("object");
         Assert.Equal(likeId, obj.GetProperty("id").GetString());
         Assert.Equal("Like", obj.GetProperty("type").GetString());
         Assert.Equal($"{Base}/users/alice", obj.GetProperty("actor").GetString());

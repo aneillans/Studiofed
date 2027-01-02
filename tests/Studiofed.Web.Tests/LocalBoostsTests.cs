@@ -43,7 +43,7 @@ public sealed class LocalBoostsTests
         Assert.All(sent, x => Assert.Equal("Announce", x.Type));
         Assert.All(sent, x => Assert.Equal("bob", x.Username));
 
-        var announce = JsonDocument.Parse(sent[0].PayloadJson).RootElement;
+        var announce = JsonElement.Parse(sent[0].PayloadJson);
         Assert.Equal("Announce", announce.GetProperty("type").GetString());
         Assert.Equal(boost.ActivityId, announce.GetProperty("id").GetString());
         Assert.Equal($"{Base}/users/bob", announce.GetProperty("actor").GetString());
@@ -63,7 +63,7 @@ public sealed class LocalBoostsTests
 
         Assert.Equal(new BoostStats(1, true), await boosts.BoostAsync(Request(), Viewer(alice), post));
 
-        var announce = JsonDocument.Parse((await db.FederatedActivities.SingleAsync()).PayloadJson).RootElement;
+        var announce = JsonElement.Parse((await db.FederatedActivities.SingleAsync()).PayloadJson);
         Assert.Equal([$"{Base}/users/alice/followers"], Strings(announce, "cc"));
     }
 
@@ -78,7 +78,7 @@ public sealed class LocalBoostsTests
 
         await boosts.BoostAsync(Request(), Viewer(bob), post);
 
-        var announce = JsonDocument.Parse((await db.FederatedActivities.SingleAsync()).PayloadJson).RootElement;
+        var announce = JsonElement.Parse((await db.FederatedActivities.SingleAsync()).PayloadJson);
         Assert.Equal([$"{Base}/users/bob/followers"], Strings(announce, "to"));
         Assert.Equal([Public, $"{Base}/users/alice"], Strings(announce, "cc"));
     }
@@ -100,7 +100,7 @@ public sealed class LocalBoostsTests
         Assert.Empty(db.AnnounceActivities);
         var undo = await db.FederatedActivities.SingleAsync(x => x.Type == "Undo");
         Assert.Equal($"{Carol}/inbox", undo.DestinationInbox);
-        var undone = JsonDocument.Parse(undo.PayloadJson).RootElement.GetProperty("object");
+        var undone = JsonElement.Parse(undo.PayloadJson).GetProperty("object");
         Assert.Equal(first, undone.GetProperty("id").GetString());
         Assert.Equal("Announce", undone.GetProperty("type").GetString());
         Assert.Equal($"{Base}/users/bob", undone.GetProperty("actor").GetString());
@@ -148,7 +148,7 @@ public sealed class LocalBoostsTests
         // Carol wrote the post and follows bob: her inbox gets it once.
         var sent = await db.FederatedActivities.ToListAsync();
         Assert.Equal([$"{Dave}/inbox", $"{Carol}/inbox"], sent.Select(x => x.DestinationInbox).Order());
-        var announce = JsonDocument.Parse(sent[0].PayloadJson).RootElement;
+        var announce = JsonElement.Parse(sent[0].PayloadJson);
         Assert.Equal(post.Uri, announce.GetProperty("object").GetString());
         Assert.Equal([$"{Base}/users/bob/followers", Carol], Strings(announce, "cc"));
         Assert.Equal((await db.RemotePostBoosts.SingleAsync()).ActivityId, announce.GetProperty("id").GetString());

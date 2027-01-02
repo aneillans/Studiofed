@@ -59,7 +59,7 @@ public static class PixelfedImportCommand
         await using (var connection = Connect(parsed.SourceType, parsed.Source!))
         {
             Console.WriteLine($"Reading Pixelfed's database ({parsed.SourceType})…");
-            data = await PixelfedSource.ReadAsync(connection, parsed.Users, cancellationToken, parsed.PostsOnly);
+            data = await PixelfedSource.ReadAsync(connection, parsed.Users, parsed.PostsOnly, cancellationToken);
         }
 
         Console.WriteLine(parsed.PostsOnly

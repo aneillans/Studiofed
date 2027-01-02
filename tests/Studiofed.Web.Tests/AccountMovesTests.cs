@@ -105,7 +105,7 @@ public sealed class AccountMovesTests
 
         var moves = kit.Db.FederatedActivities.Where(x => x.Type == "Move").ToList();
         Assert.Equal(["https://relay.example/inbox", $"{Carol}/inbox"], moves.Select(x => x.DestinationInbox).Order());
-        var move = JsonDocument.Parse(moves[0].PayloadJson).RootElement;
+        var move = JsonElement.Parse(moves[0].PayloadJson);
         Assert.Equal($"{Base}/users/alice", move.GetProperty("actor").GetString());
         Assert.Equal($"{Base}/users/alice", move.GetProperty("object").GetString());
         Assert.Equal(NewHome, move.GetProperty("target").GetString());

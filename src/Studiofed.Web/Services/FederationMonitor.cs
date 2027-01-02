@@ -163,8 +163,10 @@ public sealed class PostgresFederationMonitor(AppDbContext dbContext) : IFederat
                 Fanout = g.Key,
                 Total = g.Count(),
                 Pending = g.Count(x => x.DeliveryStatus == "pending"),
+#pragma warning disable CA1310 // Becomes SQL, which has no comparison to choose.
                 Failed = g.Count(x => x.DeliveryStatus.StartsWith("failed:")),
                 DeadLetter = g.Count(x => x.DeliveryStatus.StartsWith("dead_letter:")),
+#pragma warning restore CA1310
                 Delivered = g.Count(x => x.DeliveryStatus == "delivered")
             })
             .ToListAsync(cancellationToken);

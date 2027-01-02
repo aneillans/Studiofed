@@ -150,7 +150,7 @@ public sealed class MastodonSearchController(
         {
             var segments = url.AbsolutePath.Trim('/').Split('/');
             return segments is ["photo" or "posts", var raw] && Guid.TryParse(raw, out var id)
-                ? await lookup.FindStatusAsync(id, viewer, remoteAllowed, cancellationToken)
+                ? await lookup.FindStatusAsync(id, viewer, remoteAllowed, cancellationToken: cancellationToken)
                 : null;
         }
 

@@ -60,7 +60,7 @@ public sealed class FederationDeliveryQueueTests
             InterlockedMax(ref peak, now);
             var onHost = perHost.AddOrUpdate(host, 1, (_, n) => n + 1);
             perHostPeak.AddOrUpdate(host, onHost, (_, n) => Math.Max(n, onHost));
-            await Task.Delay(10);
+            await Task.Delay(10, CancellationToken.None);
             perHost.AddOrUpdate(host, 0, (_, n) => n - 1);
             Interlocked.Decrement(ref running);
             return true;
@@ -88,7 +88,7 @@ public sealed class FederationDeliveryQueueTests
             {
                 overlapped |= Interlocked.Increment(ref onInbox) > 1;
                 seen.Enqueue(activity.Type);
-                await Task.Delay(15);
+                await Task.Delay(15, CancellationToken.None);
                 Interlocked.Decrement(ref onInbox);
             }
 

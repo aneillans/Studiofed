@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using System.Net;
 using System.Text;
@@ -762,7 +763,7 @@ public sealed class FederationHttpTests
     [Fact]
     public async Task APost_WhoseAuthorTurnsOutToHaveANewIdAsItsSaved_IsntStoredTwice()
     {
-        var published = DateTimeOffset.Parse("2026-12-01T10:00:00Z");
+        var published = DateTimeOffset.Parse("2026-12-01T10:00:00Z", CultureInfo.InvariantCulture);
         var before = new SaveHook();
         var db = Hooked(before);
         var (alice, row, kept) = (new LocalUser { Username = "alice" }, new RemoteActor { Uri = Carol, Username = "carol", Domain = "remote.example", Inbox = $"{Carol}/inbox" }, OldRow());
@@ -1283,7 +1284,7 @@ public sealed class FederationHttpTests
         await Delivery(db, new Web().Answer($"{Carol}/inbox", status)).Service.DeliverPendingAsync();
 
         var row = db.FederatedActivities.AsNoTracking().Single();
-        Assert.Equal(permanent, row.DeliveryStatus.StartsWith("dead_letter:"));
+        Assert.Equal(permanent, row.DeliveryStatus.StartsWith("dead_letter:", StringComparison.Ordinal));
         Assert.Equal(permanent, row.NextRetryUtc is null);
         // A server that refuses can be reached.
         Assert.Equal(permanent ? null : 4, db.ServerFailures.SingleOrDefault()?.Days);

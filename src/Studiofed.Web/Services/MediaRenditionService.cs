@@ -10,6 +10,8 @@ namespace Studiofed.Web.Services;
 /// </summary>
 public sealed class MediaRenditionService(IMediaStorage storage, IImageProcessor processor, ILogger<MediaRenditionService> logger)
 {
+    private static readonly System.Buffers.SearchValues<char> LowerHex = System.Buffers.SearchValues.Create("0123456789abcdef");
+
     /// <summary>The widths served. Requests snap up to one of these so clients can't make the server render arbitrary sizes.</summary>
     public static readonly IReadOnlyList<int> Widths = [480, 960, 1600, 2400];
 
@@ -107,7 +109,7 @@ public sealed class MediaRenditionService(IMediaStorage storage, IImageProcessor
         var width = dot < 0 ? middle : middle[..dot];
         var tag = dot < 0 ? [] : middle[(dot + 1)..];
         return width.Length > 0 && int.TryParse(width, out _)
-            && (dot < 0 || (tag.Length == 10 && !tag.ContainsAnyExcept("0123456789abcdef")));
+            && (dot < 0 || (tag.Length == 10 && !tag.ContainsAnyExcept(LowerHex)));
     }
 
     /// <summary>
@@ -235,7 +237,9 @@ public sealed class MediaRenditionService(IMediaStorage storage, IImageProcessor
     }
 
     // S3 reports an object's ETag as the MD5 of its bytes, so a freshly rendered response matches later stored ones.
+#pragma warning disable CA5351 // Names the content for caches; nothing relies on it for security.
     private static string ETagFor(byte[] bytes) => $"\"{Convert.ToHexStringLower(MD5.HashData(bytes))}\"";
+#pragma warning restore CA5351
 
     private static async Task<byte[]> ReadAllAsync(Stream stream, CancellationToken cancellationToken)
     {

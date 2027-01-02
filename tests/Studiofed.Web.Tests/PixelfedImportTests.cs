@@ -502,7 +502,7 @@ public sealed class PixelfedImportTests
         Assert.False(await kit.Db.RemoteActors.AnyAsync());
         Assert.False(await kit.Db.BlockedDomains.AnyAsync());
         Assert.Equal(["images", "posts"], report.Imported.Keys);
-        Assert.DoesNotContain(report.Skipped.Keys, x => x.StartsWith("comments") || x.StartsWith("likes") || x.StartsWith("follows") || x.StartsWith("account blocks"));
+        Assert.DoesNotContain(report.Skipped.Keys, x => x.StartsWith("comments", StringComparison.Ordinal) || x.StartsWith("likes", StringComparison.Ordinal) || x.StartsWith("follows", StringComparison.Ordinal) || x.StartsWith("account blocks", StringComparison.Ordinal));
     }
 
     [Fact]

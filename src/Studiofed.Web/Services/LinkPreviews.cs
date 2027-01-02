@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -119,12 +120,12 @@ public sealed partial class LinkPreviews(IImageRepository images, IUserRepositor
         {
             if (!string.IsNullOrEmpty(value))
             {
-                html.Append($"<meta {attribute}=\"{name}\" content=\"{Encode(value)}\" />\n");
+                html.Append(CultureInfo.InvariantCulture, $"<meta {attribute}=\"{name}\" content=\"{Encode(value)}\" />\n");
             }
         }
 
         var siteName = preview.SiteName;
-        html.Append($"<title>{Encode(preview.Title == siteName ? $"{siteName} — gallery-first photography" : $"{preview.Title} · {siteName}")}</title>\n");
+        html.Append(CultureInfo.InvariantCulture, $"<title>{Encode(preview.Title == siteName ? $"{siteName} — gallery-first photography" : $"{preview.Title} · {siteName}")}</title>\n");
         // The web app reads its name from here before the rest of the branding has loaded.
         Meta("name", "application-name", siteName);
         Meta("name", "description", preview.Description);
@@ -154,10 +155,10 @@ public sealed partial class LinkPreviews(IImageRepository images, IUserRepositor
         if (preview.HasOEmbed)
         {
             var oembed = urls.Absolute(request, $"/api/oembed?format=json&url={Uri.EscapeDataString(preview.Url)}");
-            html.Append($"<link rel=\"alternate\" type=\"application/json+oembed\" href=\"{Encode(oembed)}\" title=\"{Encode(preview.Title)}\" />\n");
+            html.Append(CultureInfo.InvariantCulture, $"<link rel=\"alternate\" type=\"application/json+oembed\" href=\"{Encode(oembed)}\" title=\"{Encode(preview.Title)}\" />\n");
         }
 
-        html.Append($"<link rel=\"canonical\" href=\"{Encode(preview.Url)}\" />\n");
+        html.Append(CultureInfo.InvariantCulture, $"<link rel=\"canonical\" href=\"{Encode(preview.Url)}\" />\n");
         return html.ToString();
     }
 

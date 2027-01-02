@@ -209,7 +209,7 @@ public sealed class ActivityPubServiceTests
         var note = System.Text.Json.JsonSerializer.SerializeToElement(service.BuildImageObject(request, post, 0, 0, 0));
         var create = System.Text.Json.JsonSerializer.SerializeToElement(service.BuildCreateActivity(request, post));
 
-        static string?[] Of(System.Text.Json.JsonElement e, string field) => [.. e.GetProperty(field).EnumerateArray().Select(x => x.GetString())];
+        static string[] Of(System.Text.Json.JsonElement e, string field) => [.. e.GetProperty(field).EnumerateArray().Select(x => x.GetString()!)];
         Assert.Equal([to], Of(note, "to"));
         Assert.Equal(cc is null ? [] : [cc], Of(note, "cc"));
         Assert.Equal(Of(create, "to"), Of(create.GetProperty("object"), "to"));

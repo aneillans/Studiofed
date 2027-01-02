@@ -54,7 +54,7 @@ public sealed class MentionsTests
 
         var sent = Assert.Single(await SentAsync());
         Assert.Equal(("Create", $"{Carol}/inbox"), (sent.Type, sent.DestinationInbox));
-        var create = JsonDocument.Parse(sent.PayloadJson).RootElement;
+        var create = JsonElement.Parse(sent.PayloadJson);
         var note = create.GetProperty("object");
         Assert.Equal(
             [("Hashtag", "#fur"), ("Mention", "@carol@remote.example"), ("Mention", "@Bob@studiofed.example")],
@@ -110,10 +110,10 @@ public sealed class MentionsTests
         var post = await CreateAsync("@carol@remote.example");
         await ClearAsync();
 
-        post = await _posting.UpdatePostAsync(Request(), await StoredAsync(post), new PostEdits(Caption: "@dave@other.example"));
+        post = (await _posting.UpdatePostAsync(Request(), await StoredAsync(post), new PostEdits(Caption: "@dave@other.example")))!;
 
         Assert.Equal([("Create", $"{Dave}/inbox"), ("Update", $"{Carol}/inbox")], await SummaryAsync());
-        var note = JsonDocument.Parse((await SentAsync())[0].PayloadJson).RootElement.GetProperty("object");
+        var note = JsonElement.Parse((await SentAsync())[0].PayloadJson).GetProperty("object");
         Assert.Equal("@dave@other.example", Assert.Single(note.GetProperty("tag").EnumerateArray()).GetProperty("name").GetString());
         await ClearAsync();
 
@@ -135,7 +135,7 @@ public sealed class MentionsTests
         var post = await CreateAsync("@carol@remote.example");
         await ClearAsync();
 
-        post = await _posting.UpdatePostAsync(Request(), await StoredAsync(post), new PostEdits(Visibility: to));
+        post = (await _posting.UpdatePostAsync(Request(), await StoredAsync(post), new PostEdits(Visibility: to)))!;
 
         Assert.Empty(post.Mentions);
         Assert.Equal(deleted, (await SummaryAsync()).Contains(("Delete", $"{Carol}/inbox")));
