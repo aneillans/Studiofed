@@ -171,6 +171,11 @@ server {
     include /etc/nginx/snippets/api-headers.conf;
   }
 
+  location = /i/actor/inbox {
+    proxy_pass http://api/i/actor/inbox;
+    include /etc/nginx/snippets/api-headers.conf;
+  }
+
   location /i/web/ {
     proxy_pass http://api/i/web/;
     include /etc/nginx/snippets/api-headers.conf;

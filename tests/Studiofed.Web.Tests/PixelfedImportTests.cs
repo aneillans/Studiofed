@@ -762,6 +762,15 @@ public sealed class PixelfedImportTests
         Assert.IsType<NotFoundResult>(await image.Moved(CancellationToken.None));
     }
 
+    [Fact]
+    public async Task PixelfedsServerActorInbox_AcceptsAndIgnores_OnlyWithCompatibility()
+    {
+        await using var db = NewDb();
+
+        Assert.IsType<AcceptedResult>(Compat(db).InstanceActorInbox());
+        Assert.IsType<NotFoundResult>(Compat(db, enabled: false).InstanceActorInbox());
+    }
+
     [Theory]
     [InlineData("/f/inbox", false, false)]
     [InlineData("/f/inbox", true, true)]
